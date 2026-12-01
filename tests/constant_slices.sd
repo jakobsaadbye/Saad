@@ -1,0 +1,55 @@
+// Slices whose elements are known when compiling: in constants, in the members of structs in them, and as the start
+// value of a global. Their elements are static data that the slice points at
+use fmt;
+
+Line :: struct {
+    keys: string;
+    what: string;
+}
+
+Group :: struct {
+    title: string;
+    lines: []Line;
+}
+
+Groups :: [
+    Group{"Hero", [Line{"Q", "Ability"}, Line{"S", "Stop"}]},
+    Group{"Camera", [Line{"Space", "To the hero"}]},
+    Group{"Nothing", []},
+];
+
+One :: Group{"One", [Line{"F1", "Console"}]};
+
+Grid :: struct {
+    rows: [][]int;
+}
+
+Rows :: Grid{[[1, 2, 3], [4], []]};
+
+primes: []int = [2, 3, 5, 7];
+words: []string = ["alpha", "beta"];
+
+main :: () {
+    // In a constant array of structs
+    assert(Groups.count == 3);
+    assert(Groups[0].lines.count == 2 && Groups[0].lines[1].keys == "S" && Groups[0].lines[1].what == "Stop");
+    assert(Groups[1].title == "Camera" && Groups[1].lines[0].what == "To the hero");
+    assert(Groups[2].lines.count == 0);
+    total := 0;
+    for group in Groups { for line in group.lines { total += line.keys.len as int; } }
+    assert(total == 7);
+
+    // In a constant struct
+    assert(One.lines.count == 1 && One.lines[0].keys == "F1");
+
+    // Slices of slices
+    assert(Rows.rows.count == 3 && Rows.rows[0][2] == 3 && Rows.rows[1][0] == 4 && Rows.rows[2].count == 0);
+
+    // A global slice can be read and written, like one made in a function
+    assert(primes.count == 4 && primes[3] == 7);
+    primes[0] = 11;
+    assert(primes[0] == 11);
+    assert(words[1] == "beta");
+
+    print("constant slices ok");
+}
