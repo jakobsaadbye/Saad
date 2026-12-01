@@ -1,8 +1,8 @@
 {
   "name": "saad",
   "displayName": "Saad",
-  "description": "The Saad language: highlighting, errors as you type, go to definition, find references, hover, outline and debugging",
-  "version": "0.5.0",
+  "description": "The Saad language: highlighting, errors as you type, go to definition, find references, hover, outline, debugging and Xcode-style themes",
+  "version": "0.6.0",
   "publisher": "jakobsaadbye",
   "license": "MIT",
   "repository": {
@@ -25,7 +25,8 @@
   },
   "categories": [
     "Programming Languages",
-    "Debuggers"
+    "Debuggers",
+    "Themes"
   ],
   "main": "./extension.js",
   "activationEvents": [
@@ -57,6 +58,18 @@
         "language": "saad",
         "scopeName": "source.saad",
         "path": "./syntaxes/saad.tmLanguage.json"
+      }
+    ],
+    "themes": [
+      {
+        "label": "Xcode Dark (Saad)",
+        "uiTheme": "vs-dark",
+        "path": "./themes/xcode-dark-color-theme.json"
+      },
+      {
+        "label": "Xcode Light (Saad)",
+        "uiTheme": "vs",
+        "path": "./themes/xcode-light-color-theme.json"
       }
     ],
     "configurationDefaults": {

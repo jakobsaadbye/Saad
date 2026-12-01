@@ -3,3 +3,4 @@
 node_modules/**/*.d.ts
 node_modules/**/*.map
 node_modules/**/.github/**
+themes/generate.py

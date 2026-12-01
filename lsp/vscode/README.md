@@ -42,6 +42,29 @@ For arguments or the LLVM backend, add a configuration to `.vscode/launch.json`:
 * `backend`: `x64` (the default) or `llvm`, when the compiler is built with LLVM. `optimization`: the `-O` of LLVM.
 * `stopOnEntry`: stop at the start of the program.
 
+## Themes
+
+**Xcode Dark (Saad)** and **Xcode Light (Saad)** are Xcode's Default (Dark) and Default (Light), for every language.
+Pick one with *Preferences: Color Theme* (Ctrl+K Ctrl+T). In Saad files the language server tells the program's own
+names (teal) from the standard library's (purple), like Xcode does for project and SDK symbols. `themes/generate.py`
+writes the two themes from one table of Xcode's colors.
+
+For Xcode's font and editor look, add to the user settings:
+
+```jsonc
+"workbench.colorTheme": "Xcode Dark (Saad)",
+"editor.fontFamily": "'SF Mono', SFMono-Regular, Menlo, Consolas, monospace",
+"editor.fontSize": 13,
+"editor.lineHeight": 1.35,
+"editor.fontLigatures": false,
+"editor.semanticHighlighting.enabled": true,
+"editor.bracketPairColorization.enabled": false,
+"editor.guides.indentation": false,
+"editor.renderLineHighlight": "line",
+"editor.cursorBlinking": "blink",
+"editor.minimap.renderCharacters": false
+```
+
 ## Settings
 
 * `saad.compilerPath`: the compiler. By default `bin/saad.exe` of the workspace, or `saad` on the PATH.

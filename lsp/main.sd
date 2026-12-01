@@ -1093,7 +1093,7 @@ signatureHelp :: (m: rpc.Message) {
 //
 
 TokenTypes     :: ["namespace", "type", "struct", "enum", "enumMember", "function", "method", "property", "variable", "parameter", "typeParameter", "operator"];
-TokenModifiers :: ["declaration", "readonly", "overloaded"];
+TokenModifiers :: ["declaration", "readonly", "overloaded", "defaultLibrary"];
 
 // The index of the token type of a kind of symbol in TokenTypes
 tokenType :: (kind: string) -> int {
@@ -1434,17 +1434,24 @@ semanticTokens :: (m: rpc.Message) {
     p    := projects.indexRef(i);
     file := p.fileNumber(key);
 
+    // The files of the standard library. Its names get the modifier defaultLibrary, so a theme can color them apart
+    // from the program's own names, like Xcode does
+    library: [..]bool;
+    for k in p.keys {
+        library.add(isInStandardLibrary(k));
+    }
+
     tokens: [..]Token;
     for sym in p.index.symbols {
         if sym.file == file {
-            tokens.add(tokenOf(sym.nameRange, &sym, 1));
+            tokens.add(tokenOf(sym.nameRange, &sym, 1, isFromLibrary(library.elements(), sym.file)));
         }
     }
     for ref in p.index.references {
         if ref.file == file {
             sym := p.symbol(ref.symbol);
             if sym != null {
-                tokens.add(tokenOf(ref.range, sym, 0));
+                tokens.add(tokenOf(ref.range, sym, 0, isFromLibrary(library.elements(), sym.file)));
             }
         }
     }
@@ -1482,7 +1489,15 @@ semanticTokens :: (m: rpc.Message) {
     rpc.respond(m.id, fmt.sprint("{\"data\":[%]}", sb.toString()));
 }
 
-tokenOf :: (r: project.Range, sym: *project.Symbol, declaration: int) -> Token {
+// If a symbol is declared in a file of the standard library
+isFromLibrary :: (library: []bool, file: int) -> bool {
+    if file < 0 || file >= library.count {
+        return false;
+    }
+    return library[file];
+}
+
+tokenOf :: (r: project.Range, sym: *project.Symbol, declaration: int, fromLibrary: bool) -> Token {
     t: Token;
     t.line  = r.start.line;
     t.start = r.start.character;
@@ -1497,6 +1512,9 @@ tokenOf :: (r: project.Range, sym: *project.Symbol, declaration: int) -> Token {
     }
     if sym.kind == "operator" {
         t.modifiers += 4;  // overloaded: an operator of the program, e.g the + of a + b of two Vec2, which VS Code colors like a function
+    }
+    if fromLibrary {
+        t.modifiers += 8;  // defaultLibrary
     }
     return t;
 }

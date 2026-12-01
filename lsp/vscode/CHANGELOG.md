@@ -3,6 +3,14 @@
 The changes of the language and the language server are in the
 [changelog of Saad](https://github.com/jakobsaadbye/Saad/blob/main/CHANGELOG.md).
 
+## 0.6.0
+
+* Two themes in the colors of Xcode's Default (Dark) and Default (Light): **Xcode Dark (Saad)** and **Xcode Light (Saad)**.
+  Like Xcode, the program's own names are teal and the names of the standard library are purple, from the language
+  server's new `defaultLibrary` modifier of semantic tokens. Rebuild the server with *Saad: Build the language server*
+* The grammar marks declarations of types, functions and constants apart from their uses, and shows `// MARK:`,
+  `// TODO:` and `// FIXME:` comments in bold
+
 ## 0.5.0
 
 * Formatting with `saad fmt`: Format Document (Shift+Alt+F), and on every save, as the extension turns on
