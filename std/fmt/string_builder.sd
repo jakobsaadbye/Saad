@@ -367,6 +367,7 @@ addValueIn :: method (sb: *StringBuilder, arg: any, inside: bool) {
             }
             else if arg.type.isUnion() { sb.addUnion(arg); }
             else if arg.type.isList()  { sb.addElements(arg); }
+            else if arg.type.isMap()   { sb.addMap(arg); }
             else                       { sb.addStruct(arg); }
         }
         else {
@@ -401,6 +402,27 @@ addElements :: method (sb: *StringBuilder, value: any) {
             sb.addString(", ");
         }
         sb.addValueIn(value.element(i), true);
+    }
+    sb.addChar(']');
+}
+
+// The entries of a Map like a map literal, in the order of the map, e.g ["alice": 31, "bob": 27], or [:] when it is empty
+@private
+addMap :: method (sb: *StringBuilder, value: any) {
+    count := value.count();
+    if count == 0 {
+        sb.addString("[:]");
+        return;
+    }
+    sb.addChar('[');
+    for i in 0..count {
+        if i > 0 {
+            sb.addString(", ");
+        }
+        key, entryValue := value.entry(i);
+        sb.addValueIn(key, true);
+        sb.addString(": ");
+        sb.addValueIn(entryValue, true);
     }
     sb.addChar(']');
 }

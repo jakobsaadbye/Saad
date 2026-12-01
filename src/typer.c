@@ -5927,9 +5927,11 @@ AstCast *generate_cast_to_any(Typer *typer, AstExpr *expr) {
         return NULL;
     }
 
-    // A collection is passed as its elements e.g to fmt.print("%", xs)
-    AstExpr *slice = collection_as_slice(typer, expr, NULL);
-    if (slice) expr = slice;
+    // A collection is passed as its elements e.g to fmt.print("%", xs). Not a Map, which print and json show as a map
+    if (!is_standard_collection(expr->type, "Map")) {
+        AstExpr *slice = collection_as_slice(typer, expr, NULL);
+        if (slice) expr = slice;
+    }
 
     AstCast *any_cast = ast_allocate(typer->parser, sizeof(AstCast));
     any_cast->head.head.kind      = AST_CAST;
@@ -7968,6 +7970,8 @@ Type *check_collection_index(Typer *typer, AstArrayAccess *array_ac, TypeStruct 
 AstExpr *collection_as_slice(Typer *typer, AstExpr *expr, Type *wanted) {
     if (expr->type == NULL || expr->type->kind != TYPE_STRUCT) return NULL;
     if (wanted && !(wanted->kind == TYPE_ARRAY && ((TypeArray *)wanted)->array_kind == ARRAY_SLICE) && wanted->kind != TYPE_ANY) return NULL;
+    // A Map is an any as itself, not as its entries, so print and json see a map e.g ["a": 1]
+    if (wanted && wanted->kind == TYPE_ANY && is_standard_collection(expr->type, "Map")) return NULL;
     if (!find_method((TypeStruct *)expr->type, "elements")) return NULL;
 
     AstFunctionCall *call = generate_method_call(typer, expr, "elements", NULL, 0);

@@ -156,7 +156,7 @@ List :: struct <T> {
     allocator: Allocator; // Null until it has memory: then the allocator of the thread, which it keeps
 
     // An empty list with room for 'capacity' values, so that adding them doesn't need to allocate e.g List<int>.make(64)
-    make :: (capacity := 4, allocator := currentAllocator()) -> List<T> {
+    make :: (capacity: i64 = 4, allocator := currentAllocator()) -> List<T> {
         result: List<T>;
         result.allocator = allocator;
         result.reserve(capacity);
@@ -496,6 +496,42 @@ Map :: struct <K, V> {
             result.add(entry.value);
         }
         return result;
+    }
+
+    //
+    // Order. The map iterates its entries in the order they were added, and these change it. The slots point to the
+    // entries by their index, so each one puts the entries in the slots again. That is why a Map has its own sortBy,
+    // reverse and swap: those methods of slices would move the entries of m.elements() and leave the slots behind
+    //
+
+    // Sorts the entries by their values with <, smallest first, or largest first when reverse is true, e.g
+    // counts.sortByValue(reverse: true) for the most common words first. Only for values that have <
+    sortByValue :: method * (reverse: bool = false) {
+        self.sortBy((a, b) => a.value < b.value, reverse);
+    }
+
+    // Sorts the entries by their keys with <, like sortByValue
+    sortByKey :: method * (reverse: bool = false) {
+        self.sortBy((a, b) => a.key < b.key, reverse);
+    }
+
+    // Sorts the entries with less, which is true when a goes before b, e.g by a member of the values:
+    // users.sortBy((a, b) => a.value.age < b.value.age)
+    sortBy :: method * (less: (Entry<K, V>, Entry<K, V>) -> bool, reverse: bool = false) {
+        self.entries.sortBy(less, reverse);
+        self.rebuildSlots(self.slots.count);
+    }
+
+    // Reverses the order of the entries
+    reverse :: method * () {
+        self.entries.reverse();
+        self.rebuildSlots(self.slots.count);
+    }
+
+    // Swaps the entries at the indexes i and j in the order of the map
+    swap :: method * (i: i64, j: i64) {
+        self.entries.swap(i, j);
+        self.rebuildSlots(self.slots.count);
     }
 
     // Makes room for 'count' entries, so that adding them doesn't need to allocate

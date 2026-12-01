@@ -1,4 +1,37 @@
 import fmt;
+import cli;
+
+CompilerBackend :: enum {
+    x64,
+    llvm,
+    arm
+}
+
+@cli.Options(name: "test", about: "Compiler options")
+Options :: struct {
+    x: int;
+    y: CompilerBackend;
+    backend := CompilerBackend.llvm;
+    @cli.Arg(min: 0, max: 3, short: "O", help: "Sets the optimization level of the compiler. A higher optimzation level means the compiler will take longer to compile your programs")
+    optimizationLevel: u8;
+}
 
 main :: () {
+    options, err := cli.parseArguments<Options>();
+    if err != null {
+        fmt.print("%", err.message);
+    }
+
+    fmt.print("%", options);
+}
+
+use fmt;
+
+Rect :: struct {
+    width:  int;
+    height: int;
+
+    area :: method () -> i64 {
+        return self.width * self.height;
+    }
 }
