@@ -4341,6 +4341,19 @@ bool is_constant_value(AstExpr *expr) {
         }
         return true;
     }
+    case AST_ARRAY_LITERAL: {
+        // A fixed array, or a slice whose elements are static data. Not a dynamic array or a collection, which are made
+        // with malloc when the program runs
+        AstArrayLiteral *lit = (AstArrayLiteral *)expr;
+        Type *type = expr->type;
+        if (!type || type->kind != TYPE_ARRAY) return false;
+        ArrayKind kind = ((TypeArray *)type)->array_kind;
+        if (kind != ARRAY_FIXED && kind != ARRAY_SLICE) return false;
+        for (int i = 0; i < lit->expressions.count; i++) {
+            if (!is_constant_value(((AstExpr **)lit->expressions.items)[i])) return false;
+        }
+        return true;
+    }
     default:
         return false;
     }
@@ -10843,6 +10856,7 @@ void pop_enclosing_function(Typer *typer) {
 }
 
 void reserve_local_storage(AstFunctionDefn *func_defn, int size) {
+    if (func_defn == NULL) return; // Outside a function, e.g a slice literal in a constant: it is static data instead
     func_defn->num_bytes_locals += size;
 
     // @Todo: We should reserve the same amount of local-storage the same way as the codegenerator 

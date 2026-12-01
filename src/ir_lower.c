@@ -827,7 +827,23 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
     }
     case AST_ARRAY_LITERAL: {
         AstArrayLiteral *lit = (AstArrayLiteral *) expr;
-        if (storage->kind != TYPE_ARRAY || ((TypeArray *) storage)->array_kind != ARRAY_FIXED) break;
+        if (storage->kind != TYPE_ARRAY) break;
+        if (((TypeArray *) storage)->array_kind == ARRAY_SLICE) {
+            // A slice, e.g of a member of a struct in a constant: its elements in a global of their own, and the slice
+            // ({ data, count }) points at them. As writable as the global the slice is in
+            Type *elem = ((TypeArray *) storage)->elem_type;
+            int count = lit->expressions.count;
+            if (count == 0) return;     // An empty slice: null and 0, already zero
+            IrGlobal *elements = ir_global_data(L->module, "slice", NULL, count * elem->size, type_alignment(elem), global->readonly);
+            for (int i = 0; i < count; i++) {
+                write_constant(L, elements, i * elem->size, da_get_deref(lit->expressions, i), elem);
+            }
+            IrReloc reloc = { offset, elements->index };
+            ir_array_push(global->relocs, reloc);
+            write_int_bytes(&global->data[offset + 8], count, 8);
+            return;
+        }
+        if (((TypeArray *) storage)->array_kind != ARRAY_FIXED) break;
         Type *elem = ((TypeArray *) storage)->elem_type;
         for (int i = 0; i < lit->expressions.count; i++) {
             write_constant(L, global, offset + i * elem->size, da_get_deref(lit->expressions, i), elem);
