@@ -37,6 +37,9 @@
       "include": "#calls"
     },
     {
+      "include": "#members"
+    },
+    {
       "include": "#operators"
     }
   ],
@@ -233,6 +236,15 @@
           "name": "string.quoted.single.saad"
         }
       ]
+    },
+    "members": {
+      "comment": "A member after a '.', e.g err.message or .llvm, when the language server doesn't know it. Not a call or a type",
+      "match": "(?<=\\.)([a-z_][A-Za-z0-9_]*)\\b(?!\\s*[(<])",
+      "captures": {
+        "1": {
+          "name": "variable.other.property.saad"
+        }
+      }
     }
   }
 }

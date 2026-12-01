@@ -6,8 +6,8 @@ The changes of the language and the language server are in the
 ## 0.6.0
 
 * Two themes in the colors of Xcode's Default (Dark) and Default (Light): **Xcode Dark (Saad)** and **Xcode Light (Saad)**.
-  Like Xcode, the program's own names are teal and the names of the standard library are purple, from the language
-  server's new `defaultLibrary` modifier of semantic tokens. Rebuild the server with *Saad: Build the language server*
+  Calls, fields and types are Xcode's green and teal whether they are the program's or the standard library's. The
+  language server now marks names of the standard library with the `defaultLibrary` modifier of semantic tokens
 * The grammar marks declarations of types, functions and constants apart from their uses, and shows `// MARK:`,
   `// TODO:` and `// FIXME:` comments in bold
 

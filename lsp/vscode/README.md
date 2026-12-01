@@ -45,9 +45,9 @@ For arguments or the LLVM backend, add a configuration to `.vscode/launch.json`:
 ## Themes
 
 **Xcode Dark (Saad)** and **Xcode Light (Saad)** are Xcode's Default (Dark) and Default (Light), for every language.
-Pick one with *Preferences: Color Theme* (Ctrl+K Ctrl+T). In Saad files the language server tells the program's own
-names (teal) from the standard library's (purple), like Xcode does for project and SDK symbols. `themes/generate.py`
-writes the two themes from one table of Xcode's colors.
+Pick one with *Preferences: Color Theme* (Ctrl+K Ctrl+T). In Saad files the colors come from the compiler's index (semantic
+tokens): functions and fields are green, types teal, also those of the standard library. `themes/generate.py` writes
+the two themes from one table of Xcode's colors.
 
 For Xcode's font and editor look, add to the user settings:
 

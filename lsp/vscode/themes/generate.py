@@ -28,6 +28,9 @@ P = {
 }
 
 def theme(name, c):
+    # Names from the standard library get the same colors as the program's own (Xcode's "Project" colors), so a
+    # call is green wherever the function is declared. Delete this line for Xcode's purple "Other" colors of std
+    c = dict(c, sysType=c["projType"], sysFunc=c["projFunc"])
     def r(scope, color, style=None):
         s = {"foreground": color}
         if style is not None: s["fontStyle"] = style
@@ -64,7 +67,8 @@ def theme(name, c):
         # Uses of the program's own names (the grammar's guess; semantic tokens refine it)
         r(["entity.name.type", "entity.name.class", "entity.other.inherited-class"], c["projType"], ""),
         r(["entity.name.function", "entity.name.function.call", "entity.name.function.member",
-           "variable.other.constant", "variable.other.enummember", "entity.name.constant"], c["projFunc"], ""),
+           "variable.other.constant", "variable.other.enummember", "entity.name.constant",
+           "variable.other.property", "variable.other.member"], c["projFunc"], ""),
         # Library names (other languages' grammars mark these as support.*)
         r(["support.type", "support.class", "entity.name.type.library"], c["sysType"], ""),
         r(["support.function", "support.constant", "support.other", "variable.other.property.library"], c["sysFunc"], ""),
@@ -82,24 +86,28 @@ def theme(name, c):
     # the project's own (teal) or a library's (purple), and declarations by kind
     sem = {}
     typeKinds = ["type", "struct", "enum", "class", "interface", "typeParameter"]
-    valueKinds = ["function", "method", "property", "enumMember"]
     for k in typeKinds:
         sem[k] = c["projType"]
         sem[k + ".defaultLibrary"] = c["sysType"]
         sem[k + ".declaration"] = c["declType"]
         sem[k + ".declaration.defaultLibrary"] = c["declType"]
-    for k in valueKinds:
+    # Functions and methods: Xcode's declaration color where declared, teal (or purple from std) where used
+    for k in ["function", "method"]:
         sem[k] = c["projFunc"]
         sem[k + ".defaultLibrary"] = c["sysFunc"]
         sem[k + ".declaration"] = c["declOther"]
         sem[k + ".declaration.defaultLibrary"] = c["declOther"]
+    # Fields, enum values and constants: one color wherever the name is, so 'x: int;' and 'p.x' match
+    for k in ["property", "enumMember", "variable.readonly"]:
+        sem[k] = c["projFunc"]
+        sem[k + ".defaultLibrary"] = c["sysFunc"]
+        sem[k + ".declaration"] = c["projFunc"]
+        sem[k + ".declaration.defaultLibrary"] = c["sysFunc"]
+    # Locals and parameters: plain text, declared or used, like Xcode shows C
     for k in ["variable", "parameter"]:
         sem[k] = c["fg"]
-        sem[k + ".declaration"] = c["declOther"]
-        sem[k + ".declaration.defaultLibrary"] = c["declOther"]
-    # Constants (globals marked readonly) are colored like Xcode's project/other constants
-    sem["variable.readonly"] = c["projFunc"]
-    sem["variable.readonly.defaultLibrary"] = c["sysFunc"]
+        sem[k + ".declaration"] = c["fg"]
+        sem[k + ".declaration.defaultLibrary"] = c["fg"]
     sem["namespace"] = c["fg"]
     sem["operator"] = c["fg"]
     sem["operator.overloaded"] = c["projFunc"]
