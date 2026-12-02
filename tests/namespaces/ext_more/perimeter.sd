@@ -1,0 +1,6 @@
+namespace ext_more;
+
+import ext_shapes;
+
+// An extension of ext_shapes.Box: seen in ext_more and where ext_more is imported or used
+perimeter :: method (b: ext_shapes.Box) -> int { return 2 * (b.w + b.h); }

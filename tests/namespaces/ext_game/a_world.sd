@@ -1,0 +1,6 @@
+namespace ext_game;
+
+use ext_shapes;
+
+// An extension through 'use', in the file of the namespace that is checked first
+double :: method (b: Box) -> Box { return Box{b.w * 2, b.h * 2}; }

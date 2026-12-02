@@ -1,0 +1,6 @@
+namespace ext_shapes;
+
+Box :: struct { w: int; h: int; }
+
+// Declared with its type: seen wherever a Box is
+area :: method (b: Box) -> int { return b.w * b.h; }
