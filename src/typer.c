@@ -1663,7 +1663,10 @@ static AstIdentifier *receiver_type_identifier(Typer *typer, AstFile *file, char
     char *dot = strrchr(name, '.');
     if (dot == NULL) return lookup_from_scope(typer->parser, file->scope, name);
 
-    char *prefix = strndup(name, dot - name);
+    size_t prefix_length = dot - name;   // Not strndup, which MinGW doesn't have
+    char  *prefix = malloc(prefix_length + 1);
+    memcpy(prefix, name, prefix_length);
+    prefix[prefix_length] = '\0';
     Namespace *ns = NULL;
     AstIdentifier *ns_ident = strchr(prefix, '.') ? NULL : lookup_from_scope(typer->parser, file->scope, prefix);
     if (ns_ident && (ns_ident->flags & IDENTIFIER_IS_NAMESPACE)) ns = ns_ident->ns;   // e.g import math as m; ... m.Vec2
