@@ -452,6 +452,12 @@ def main():
     m = client.request("textDocument/hover", {"textDocument": {"uri": encode_uri}, "position": position_of(encode_text, encode_line, "encode")})
     value = m["result"]["contents"]["value"] if m["result"] else ""
     check("options := Options{}" in value, f"hover of json.encode shows its default: {value!r}")
+    # The attributes of a declaration are shown above its signature, as they are written
+    for name, attribute in [("Field", "@attribute"), ("Writer", "@private")]:
+        line = next(i + 1 for i, l in enumerate(encode_text.split("\n")) if l.startswith(name + " ::"))
+        m = client.request("textDocument/hover", {"textDocument": {"uri": encode_uri}, "position": position_of(encode_text, line, name)})
+        value = m["result"]["contents"]["value"] if m["result"] else ""
+        check(f"{attribute}\n{name} :: struct" in value, f"hover of {name} shows {attribute}: {value!r}")
     m = client.request("textDocument/documentSymbol", {"textDocument": {"uri": encode_uri}})
     names = [s["name"] for s in m["result"] or []]
     check("Writer" in names and "writeAny" in names, f"the outline of encode.sd: {names[:12]}")

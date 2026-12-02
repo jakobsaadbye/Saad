@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A hover in the editor shows the attributes of a declaration above its signature, as they are written, e.g
+  `@Route("/posts")` of a function, `@attribute` of a struct or `@json.Field(name: "id")` of a member. `saad index`
+  gives them with each symbol (docs/lsp.md)
 * The methods on slices work on a collection through a pointer too, e.g `self.sort()` in a method of the collection, or
   `p.sort()` of a `*List<int>`: it was "'sort' is not a member", and `self.elements().sort()` was needed
 * Completion on `self.` in a method of a generic struct, e.g of `List<T>`, gives its members and methods (it gave

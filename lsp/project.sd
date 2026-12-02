@@ -23,15 +23,16 @@ Range :: struct {
 }
 
 Symbol :: struct {
-    id:        int;
-    name:      string;
-    kind:      string;     // e.g "function", "struct" or "field"
-    file:      int;        // In files
-    nameRange: Range;
-    range:     Range;
-    detail:    string;     // The signature or the type
-    container: int = -1;   // The symbol it is in, e.g the struct of a field
-    doc:       string;
+    id:         int;
+    name:       string;
+    kind:       string;    // e.g "function", "struct" or "field"
+    file:       int;       // In files
+    nameRange:  Range;
+    range:      Range;
+    detail:     string;    // The signature or the type
+    container:  int = -1;   // The symbol it is in, e.g the struct of a field
+    doc:        string;
+    attributes: string;     // As they are written on it, one per line, e.g @Route("/posts")
 }
 
 Reference :: struct {
@@ -240,6 +241,7 @@ free :: method (index: *Index) {
         sym.name.free();       // The kind is one of kinds, which are kept
         sym.detail.free();
         sym.doc.free();
+        sym.attributes.free();
     }
     for file in index.files {
         file.free();
@@ -524,6 +526,7 @@ decodeIndex :: (text: string) -> (Index, string) {
                 r.expect(',');
                 sym.container = r.readInt();
                 if r.next(',') { sym.doc = r.readString(); }
+                if r.next(',') { sym.attributes = r.readString(); }
                 r.expect(']');
                 index.symbols.add(sym);
                 r.next(',');

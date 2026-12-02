@@ -75,8 +75,9 @@ array, and the references are one array of numbers, six for each:
                  "message": "...", "related": [...]}]}
 ```
 
-* A symbol is `[name, kind, file, nameRange, range, detail, container, doc]`, where each range is four numbers (the
-  line and character of its start, then of its end, from 0) and `doc` is left out when there is none. Its id is its
+* A symbol is `[name, kind, file, nameRange, range, detail, container, doc, attributes]`, where each range is four numbers
+  (the line and character of its start, then of its end, from 0). `doc` and `attributes` are left out when there are
+  none, and `doc` is empty when there are attributes but no doc. Its id is its
   place in `symbols`. A reference is `file, range, symbol`. `file` is a place in `files`. `tools/linux/saad_index.py`
   reads it into objects, e.g for the checks of the tools; the server reads it with `project.decodeIndex`, without
   json.Values or reflection, which is about 15 times as quick as `json.decode` of the objects.
@@ -85,7 +86,9 @@ array, and the references are one array of numbers, six for each:
   `nameRange` is its name and `range` the whole declaration, e.g a function with its body. `detail` is its signature
   or type. `container` is the symbol it is in (the struct of a field or method, the enum of a value), or -1. `doc` is
   the `//` lines right above it, when there are any. A field, variant or enum value without them has the `//` comment
-  at the end of its line instead, e.g `x: f32;   // Across, in pixels`.
+  at the end of its line instead, e.g `x: f32;   // Across, in pixels`. `attributes` are the attributes written on it,
+  one per line as they are written: the lines that start with `@` right above it, then the ones before its name on its
+  line, e.g `@Route("/posts")` or `@json.Field(name: "id")`. A hover shows them above the signature.
 * A **reference** is a use of a symbol: go to definition is the symbol of the reference under the cursor, and find
   references is every reference of a symbol. A declaration is not a reference of itself.
 * By default the index has the program's files, and the symbols of the standard library that the program uses.
