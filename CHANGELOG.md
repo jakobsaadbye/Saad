@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A function of a generic struct that doesn't use the struct's type parameters can be called on the generic struct
+  itself, e.g `List.makeStatic<int>()` with `makeStatic :: <U>(...) -> List<U>` inside `List :: struct <T>`. One that
+  uses `T` still needs type arguments, e.g `List<int>.make()`, and the error says which parameter it uses
+  (docs/generics.md, `tests/generic_struct_functions.sd`)
 * Where a method can be called has a rule of its own, which doesn't depend on the order of the files (docs/namespaces.md):
   a method declared with its type is seen wherever the type is, and one that another namespace declares (an extension,
   e.g `xz :: method (v: raylib.Vector3)` in a namespace game) is seen in that namespace and where it is imported or used.

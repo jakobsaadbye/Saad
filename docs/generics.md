@@ -169,7 +169,22 @@ ys := IntList.make(8);
   constant used by another constant, e.g `Two :: [Empty, Empty]`, is checked first.
 * `List<int>.make` in an expression: `parse_leaf()` reads `Name<...>` followed by a `.` as an identifier that names an
   alias of the instance, which the compiler declares there (`parse_generic_instance_name()`). Its static members are then
-  found like those of `IntList :: List<int>;`. `List.make` without type arguments is an error with a hint.
+  found like those of `IntList :: List<int>;`. `List.make` without type arguments is an error with a hint, as `make`
+  uses `T`.
+* A function that doesn't use the type parameters of the struct is the same for every instance, so it is a function of
+  the generic struct itself, and is called without type arguments of the struct:
+
+  ```odin
+  List :: struct <T> {
+      ...
+      makeStatic :: <U>(capacity := 4) -> List<U> {...}   // only its own U
+  }
+  xs := List.makeStatic<int>(16);
+  ```
+
+  Whether it uses them is found in the text of its declaration (`declaration_uses_type_param()`), as the declaration
+  of a generic struct isn't checked, and it is checked once in the scope of the generic struct
+  (`check_generic_struct_function()`). One that uses `T` is still a function of each instance, and the error says so.
 * A function declared inside a struct (`AstFunctionDefn.static_struct`) is named after the struct, e.g `Vec.make`, or
   `List$int.make` for an instance, so the instances don't clash. It can have type parameters of its own, e.g
   `convert :: <U>(value: U) -> Box<T>`, but not one with the name of a type parameter of the struct.
