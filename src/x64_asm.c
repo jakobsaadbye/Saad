@@ -134,11 +134,23 @@ static int asm_symbol(AsmObject *obj, const char *name) {
         obj->table_size = obj->table_size ? obj->table_size * 2 : 1024;
         obj->table = realloc(obj->table, obj->table_size * sizeof(int));
         for (int i = 0; i < obj->table_size; i++) obj->table[i] = -1;
-        for (int i = 0; i < obj->symbol_count; i++) asm_table_insert(obj, i);
+        for (int i = 0; i < obj->symbol_count; i++) if (obj->symbols[i].name[0]) asm_table_insert(obj, i);   // Not the unnamed ones
     }
     int index = obj->symbol_count++;
     obj->symbols[index] = (AsmSymbol){ .name = strdup(name), .section = -1 };
     asm_table_insert(obj, index);
+    return index;
+}
+
+// A symbol without a name, e.g a label of the code of a function: it isn't written to the program, and isn't found by
+// its name, so no name is made, hashed or put in the table
+static int asm_unnamed_symbol(AsmObject *obj) {
+    if (obj->symbol_count == obj->symbol_capacity) {
+        obj->symbol_capacity = obj->symbol_capacity ? obj->symbol_capacity * 2 : 256;
+        obj->symbols = realloc(obj->symbols, obj->symbol_capacity * sizeof(AsmSymbol));
+    }
+    int index = obj->symbol_count++;
+    obj->symbols[index] = (AsmSymbol){ .name = "", .section = -1 };
     return index;
 }
 
@@ -818,6 +830,7 @@ typedef struct Assembler {
     // The text section is made of items, as jumps get their size at the end
     AsmItem   *items;
     int        item_count;
+    int        label_before_item; // The item a label was last defined in front of: the next instruction starts an item
     int        item_capacity;
     AsmBytes   item_bytes;
     AsmReloc  *pending;      // The relocations of the items, with offsets in item_bytes
@@ -880,6 +893,7 @@ static bool asm_define_label(Assembler *as, int symbol) {
     }
     if (as->section == ASM_TEXT) {
         asm_set_label_item(as, symbol, as->item_count);
+        as->label_before_item = as->item_count;
     } else {
         obj->symbols[symbol].section = as->section;
         obj->symbols[symbol].offset  = obj->sections[as->section].size;
@@ -925,14 +939,22 @@ static bool asm_emit(Assembler *as, AsmOp op, int cc, AsmOperand *ops, int n) {
     }
     enc_finish(&e);
 
-    AsmItem item = { .start = as->item_bytes.size, .size = e.size, .condition = -1, .reloc_start = as->pending_count, .reloc_count = e.reloc_count };
     for (int i = 0; i < e.reloc_count; i++) {
         AsmReloc r = e.relocs[i];
         r.offset += as->item_bytes.size;
         asm_add_pending(as, r);
     }
+
+    // Instructions after each other are one item, until a jump or a label: only those need items of their own, as the
+    // jumps are sized and the labels placed in asm_layout, which goes over the items several times
+    AsmItem *last = as->item_count > 0 ? &as->items[as->item_count - 1] : NULL;
+    if (last && !last->is_jump && as->label_before_item != as->item_count) {
+        last->size        += e.size;
+        last->reloc_count += e.reloc_count;
+    } else {
+        asm_add_item(as, (AsmItem){ .start = as->item_bytes.size, .size = e.size, .condition = -1, .reloc_start = as->pending_count - e.reloc_count, .reloc_count = e.reloc_count });
+    }
     asm_put(&as->item_bytes, e.bytes, e.size);
-    asm_add_item(as, item);
     return true;
 }
 

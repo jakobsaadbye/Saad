@@ -145,6 +145,7 @@ typedef struct X64Emitter {
     int             frame_size;
     int             saved_gpr_offset[X64_REG_COUNT];
     int             next_local_label;
+    int            *block_symbols;  // The label of each block of the current function by its id, or -1 until it is used
     IrBlock        *next_block;     // Block emitted after the current one (for fall-through)
 } X64Emitter;
 
@@ -259,8 +260,22 @@ static int x64_global_symbol(X64Emitter *x, int global) {
     return x->global_symbols[global];
 }
 
-// A label of the code of the current function, e.g 'main.L3' of block 3: kind L, number 3
+// A label of the code of the current function. It has a name, e.g 'main.L3' of block 3 (kind L, number 3), only with
+// --dump, whose listing of the code shows it: the labels of a function aren't written to the program, and a symbol
+// without a name is quicker to make (asm_unnamed_symbol)
+static int x64_named_local_symbol(X64Emitter *x, const char *kind, int number);
 static int x64_local_symbol(X64Emitter *x, const char *kind, int number) {
+    if (!x->dump) return asm_unnamed_symbol(x->obj);
+    return x64_named_local_symbol(x, kind, number);
+}
+
+// The label of a block of the current function, made the first time it is asked for
+static int x64_block_symbol(X64Emitter *x, IrBlock *block) {
+    if (x->block_symbols[block->id] < 0) x->block_symbols[block->id] = x64_local_symbol(x, "L", block->id);
+    return x->block_symbols[block->id];
+}
+
+static int x64_named_local_symbol(X64Emitter *x, const char *kind, int number) {
     // Made by hand: snprintf took a tenth of the time of the backend, for the many labels of a big program
     char name[256];
     const char *function = x->module->globals.items[x->func->global]->name;
@@ -1020,18 +1035,18 @@ static void x64_emit_terminator(X64Emitter *x, IrBlock *block) {
     IrTerm *term = &block->term;
     switch (term->kind) {
     case IR_TERM_JMP:
-        if (term->target != x->next_block) x64_jmp(x, x64_local_symbol(x, "L", term->target->id));
+        if (term->target != x->next_block) x64_jmp(x, x64_block_symbol(x, term->target));
         return;
     case IR_TERM_BR: {
         int cond = x64_use(x, term->cond, X64_R10);
         x64_2(x, ASM_OP_TEST, x64_r(cond, 1), x64_r(cond, 1));
         if (term->target == x->next_block) {
-            x64_jcc(x, X64_CC_E, x64_local_symbol(x, "L", term->else_target->id));
+            x64_jcc(x, X64_CC_E, x64_block_symbol(x, term->else_target));
         } else if (term->else_target == x->next_block) {
-            x64_jcc(x, X64_CC_NE, x64_local_symbol(x, "L", term->target->id));
+            x64_jcc(x, X64_CC_NE, x64_block_symbol(x, term->target));
         } else {
-            x64_jcc(x, X64_CC_NE, x64_local_symbol(x, "L", term->target->id));
-            x64_jmp(x, x64_local_symbol(x, "L", term->else_target->id));
+            x64_jcc(x, X64_CC_NE, x64_block_symbol(x, term->target));
+            x64_jmp(x, x64_block_symbol(x, term->else_target));
         }
         return;
     }
@@ -1052,7 +1067,7 @@ static void x64_emit_terminator(X64Emitter *x, IrBlock *block) {
 // A label for the debug information, at the current place in the code
 static int x64_debug_label(X64Emitter *x) {
     int label = x->next_debug_label++;
-    x64_place(x, x64_local_symbol(x, "Ldbg", label));
+    x64_place(x, x64_named_local_symbol(x, "Ldbg", label));   // dwarf.c finds it by its name
     return label;
 }
 
@@ -1060,6 +1075,8 @@ static void x64_emit_function(X64Emitter *x, IrFunction *func) {
     x->func = func;
     x->ra   = regalloc_function(func, &x->target);
     x->next_local_label = 0;
+    x->block_symbols = realloc(x->block_symbols, sizeof(int) * (func->next_block_id + 1));
+    for (int i = 0; i <= func->next_block_id; i++) x->block_symbols[i] = -1;
     for (int r = 0; r < X64_REG_COUNT; r++) x->saved_gpr_offset[r] = 0;
 
     if (x->dump) regalloc_dump(func, &x->ra, &x->target, &x->regalloc_dump);
@@ -1117,7 +1134,7 @@ static void x64_emit_function(X64Emitter *x, IrFunction *func) {
         IrBlock *block = func->blocks.items[b];
         x->next_block = b + 1 < func->blocks.count ? func->blocks.items[b + 1] : NULL;
 
-        x64_place(x, x64_local_symbol(x, "L", block->id));
+        x64_place(x, x64_block_symbol(x, block));
         for (int i = 0; i < block->insts.count; i++) {
             IrInst *inst = &block->insts.items[i];
             if (debug && inst->line > 0 && (inst->line != line || inst->scope != scope)) {
