@@ -261,8 +261,25 @@ static int x64_global_symbol(X64Emitter *x, int global) {
 
 // A label of the code of the current function, e.g 'main.L3' of block 3: kind L, number 3
 static int x64_local_symbol(X64Emitter *x, const char *kind, int number) {
+    // Made by hand: snprintf took a tenth of the time of the backend, for the many labels of a big program
     char name[256];
-    snprintf(name, sizeof(name), "%s.%s%d", x->module->globals.items[x->func->global]->name, kind, number);
+    const char *function = x->module->globals.items[x->func->global]->name;
+    size_t function_length = strlen(function), kind_length = strlen(kind);
+    if (function_length + kind_length + 13 > sizeof(name)) {
+        snprintf(name, sizeof(name), "%s.%s%d", function, kind, number);
+        return asm_symbol(x->obj, name);
+    }
+    char *at = name;
+    memcpy(at, function, function_length); at += function_length;
+    *at++ = '.';
+    memcpy(at, kind, kind_length); at += kind_length;
+    char digits[12];
+    int count = 0;
+    unsigned int n = number < 0 ? (unsigned int) -(long long) number : (unsigned int) number;
+    do { digits[count++] = (char) ('0' + n % 10); n /= 10; } while (n);
+    if (number < 0) *at++ = '-';
+    while (count) *at++ = digits[--count];
+    *at = '\0';
     return asm_symbol(x->obj, name);
 }
 

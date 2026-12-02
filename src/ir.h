@@ -265,6 +265,7 @@ typedef struct IrFunction {
     IrArray(IrLocal)   locals;     // The variables of the program, for the debug information
     IrArray(IrBlock *) blocks;     // Layout order. blocks.items[0] is the entry block
     int                next_block_id;
+    struct IrLiveness *liveness;   // Made by ir_function_liveness() once the IR is done, for the verifier and regalloc.c
 } IrFunction;
 
 typedef struct IrReloc {
@@ -355,6 +356,7 @@ typedef struct IrLiveness {
 } IrLiveness;
 
 IrLiveness ir_compute_liveness(IrFunction *func);
+IrLiveness *ir_function_liveness(IrFunction *func);   // ir_compute_liveness() once per function: the IR doesn't change after it is verified
 
 //
 // Debugging
