@@ -452,99 +452,121 @@ void make_keyword(Lexer *lexer, TokenType kw_type, Pos start) {
     push_token(lexer, token);
 }
 
+// The longest keyword, e.g namespace. A longer word is a name
+#define LONGEST_KEYWORD 9
+
+// The keyword the word is, or TOKEN_NONE. The first letter picks the few keywords that start with it, and a word that
+// starts with another letter, e.g an uppercase one, is a name right away
+static TokenType keyword_of(const char *word, int length) {
+#define KEYWORD(text, token) if (length == (int) sizeof(text) - 1 && memcmp(word, text, sizeof(text) - 1) == 0) return token
+    switch (word[0]) {
+    case 'a':
+        KEYWORD("as", TOKEN_AS);
+        KEYWORD("any", TOKEN_ANY);
+        KEYWORD("assert", TOKEN_ASSERT);
+        break;
+    case 'b':
+        KEYWORD("bool", TOKEN_TYPE_BOOL);
+        KEYWORD("break", TOKEN_BREAK);
+        break;
+    case 'c':
+        KEYWORD("case", TOKEN_CASE);
+        KEYWORD("char", TOKEN_TYPE_CHAR);
+        KEYWORD("catch", TOKEN_CATCH);
+        KEYWORD("continue", TOKEN_CONTINUE);
+        break;
+    case 'd':
+        KEYWORD("defer", TOKEN_DEFER);
+        KEYWORD("default", TOKEN_DEFAULT);
+        break;
+    case 'e':
+        KEYWORD("else", TOKEN_ELSE);
+        KEYWORD("enum", TOKEN_ENUM);
+        KEYWORD("extern", TOKEN_EXTERN);
+        KEYWORD("enumflags", TOKEN_ENUMFLAGS);
+        break;
+    case 'f':
+        KEYWORD("f32", TOKEN_TYPE_F32);
+        KEYWORD("f64", TOKEN_TYPE_F64);
+        KEYWORD("for", TOKEN_FOR);
+        KEYWORD("false", TOKEN_LITERAL_FALSE);
+        KEYWORD("float", TOKEN_TYPE_FLOAT);
+        break;
+    case 'i':
+        KEYWORD("i8", TOKEN_TYPE_I8);
+        KEYWORD("if", TOKEN_IF);
+        KEYWORD("in", TOKEN_IN);
+        KEYWORD("i16", TOKEN_TYPE_I16);
+        KEYWORD("i32", TOKEN_TYPE_I32);
+        KEYWORD("i64", TOKEN_TYPE_I64);
+        KEYWORD("int", TOKEN_TYPE_INT);
+        KEYWORD("import", TOKEN_IMPORT);
+        KEYWORD("interface", TOKEN_INTERFACE);
+        break;
+    case 'm':
+        KEYWORD("method", TOKEN_METHOD);
+        break;
+    case 'n':
+        KEYWORD("new", TOKEN_NEW);
+        KEYWORD("null", TOKEN_LITERAL_NULL);
+        KEYWORD("newtype", TOKEN_NEWTYPE);
+        KEYWORD("namespace", TOKEN_NAMESPACE);
+        break;
+    case 'o':
+        KEYWORD("operator", TOKEN_OPERATOR);
+        break;
+    case 'r':
+        KEYWORD("return", TOKEN_RETURN);
+        break;
+    case 's':
+        KEYWORD("sizeof", TOKEN_SIZEOF);
+        KEYWORD("string", TOKEN_STRING);
+        KEYWORD("struct", TOKEN_STRUCT);
+        KEYWORD("switch", TOKEN_SWITCH);
+        break;
+    case 't':
+        KEYWORD("try", TOKEN_TRY);
+        KEYWORD("true", TOKEN_LITERAL_TRUE);
+        KEYWORD("throw", TOKEN_THROW);
+        KEYWORD("typeof", TOKEN_TYPEOF);
+        break;
+    case 'u':
+        KEYWORD("u8", TOKEN_TYPE_U8);
+        KEYWORD("u16", TOKEN_TYPE_U16);
+        KEYWORD("u32", TOKEN_TYPE_U32);
+        KEYWORD("u64", TOKEN_TYPE_U64);
+        KEYWORD("use", TOKEN_USE);
+        KEYWORD("uint", TOKEN_TYPE_UINT);
+        KEYWORD("union", TOKEN_UNION);
+        break;
+    case 'v':
+        KEYWORD("void", TOKEN_TYPE_VOID);
+        break;
+    case 'w':
+        KEYWORD("while", TOKEN_WHILE);
+        break;
+    default:
+        break;
+    }
+#undef KEYWORD
+    return TOKEN_NONE;
+}
+
 KeywordMatch match_keyword(Lexer *lexer) {
-    int i = 0;
-    while (true) {
-        // A keyword ends where an identifier would, e.g 'int>' in List<int> is the keyword 'int' followed by '>'
-        char c = peek_char(lexer, i);
+    // A keyword ends where an identifier would, e.g 'int>' in List<int> is the keyword 'int' followed by '>'. Counting
+    // stops after the length of the longest keyword, as a longer word can't be one
+    int length = 0;
+    while (length <= LONGEST_KEYWORD) {
+        char c = peek_char(lexer, length);
         if (!starts_identifier(c) && !is_digit(c)) break;
+        length++;
+    }
+    if (length > LONGEST_KEYWORD) return (KeywordMatch){.matched = false};
 
-        i++;
-    }
-    
-    int keyword_start = lexer->char_idx;
-    int keyword_len   = i;
-
-    // Compared in place, as most words are names: each length has its own keywords, so the first letter and then the
-    // bytes decide it without a copy of the word
-    char *src   = &lexer->file_text[keyword_start];
-
-    TokenType token = TOKEN_NONE;
-    if (keyword_len == 2) {
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "if", 2) == 0) token = TOKEN_IF;
-        if (token == TOKEN_NONE && src[0] == 'a' && memcmp(src, "as", 2) == 0) token = TOKEN_AS;
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "in", 2) == 0) token = TOKEN_IN;
-        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "u8", 2) == 0) token = TOKEN_TYPE_U8;
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "i8", 2) == 0) token = TOKEN_TYPE_I8;
-    }
-    if (keyword_len == 3) {
-        if (token == TOKEN_NONE && src[0] == 't' && memcmp(src, "try", 3) == 0) token = TOKEN_TRY;
-        if (token == TOKEN_NONE && src[0] == 'n' && memcmp(src, "new", 3) == 0) token = TOKEN_NEW;
-        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "use", 3) == 0) token = TOKEN_USE;
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "int", 3) == 0) token = TOKEN_TYPE_INT;
-        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "for", 3) == 0) token = TOKEN_FOR;
-        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "u16", 3) == 0) token = TOKEN_TYPE_U16;
-        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "u32", 3) == 0) token = TOKEN_TYPE_U32;
-        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "u64", 3) == 0) token = TOKEN_TYPE_U64;
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "i16", 3) == 0) token = TOKEN_TYPE_I16;
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "i32", 3) == 0) token = TOKEN_TYPE_I32;
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "i64", 3) == 0) token = TOKEN_TYPE_I64;
-        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "f32", 3) == 0) token = TOKEN_TYPE_F32;
-        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "f64", 3) == 0) token = TOKEN_TYPE_F64;
-        if (token == TOKEN_NONE && src[0] == 'a' && memcmp(src, "any", 3) == 0) token = TOKEN_ANY;
-    }
-    if (keyword_len == 4) {
-        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "uint", 4) == 0) token = TOKEN_TYPE_UINT;
-        if (token == TOKEN_NONE && src[0] == 'n' && memcmp(src, "null", 4) == 0) token = TOKEN_LITERAL_NULL;
-        if (token == TOKEN_NONE && src[0] == 'c' && memcmp(src, "char", 4) == 0) token = TOKEN_TYPE_CHAR;
-        if (token == TOKEN_NONE && src[0] == 'b' && memcmp(src, "bool", 4) == 0) token = TOKEN_TYPE_BOOL;
-        if (token == TOKEN_NONE && src[0] == 'v' && memcmp(src, "void", 4) == 0) token = TOKEN_TYPE_VOID;
-        if (token == TOKEN_NONE && src[0] == 't' && memcmp(src, "true", 4) == 0) token = TOKEN_LITERAL_TRUE;
-        if (token == TOKEN_NONE && src[0] == 'c' && memcmp(src, "case", 4) == 0) token = TOKEN_CASE;
-        if (token == TOKEN_NONE && src[0] == 'e' && memcmp(src, "else", 4) == 0) token = TOKEN_ELSE;
-        if (token == TOKEN_NONE && src[0] == 'e' && memcmp(src, "enum", 4) == 0) token = TOKEN_ENUM;
-    }
-    if (keyword_len == 5) {
-        if (token == TOKEN_NONE && src[0] == 'c' && memcmp(src, "catch", 5) == 0) token = TOKEN_CATCH;
-        if (token == TOKEN_NONE && src[0] == 't' && memcmp(src, "throw", 5) == 0) token = TOKEN_THROW;
-        if (token == TOKEN_NONE && src[0] == 'd' && memcmp(src, "defer", 5) == 0) token = TOKEN_DEFER;
-        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "float", 5) == 0) token = TOKEN_TYPE_FLOAT;
-        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "false", 5) == 0) token = TOKEN_LITERAL_FALSE;
-        if (token == TOKEN_NONE && src[0] == 'b' && memcmp(src, "break", 5) == 0) token = TOKEN_BREAK;
-        if (token == TOKEN_NONE && src[0] == 'w' && memcmp(src, "while", 5) == 0) token = TOKEN_WHILE;
-        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "union", 5) == 0) token = TOKEN_UNION;
-    }
-    if (keyword_len == 6) {
-        if (token == TOKEN_NONE && src[0] == 's' && memcmp(src, "struct", 6) == 0) token = TOKEN_STRUCT;
-        if (token == TOKEN_NONE && src[0] == 'm' && memcmp(src, "method", 6) == 0) token = TOKEN_METHOD;
-        if (token == TOKEN_NONE && src[0] == 's' && memcmp(src, "switch", 6) == 0) token = TOKEN_SWITCH;
-        if (token == TOKEN_NONE && src[0] == 's' && memcmp(src, "string", 6) == 0) token = TOKEN_STRING;
-        if (token == TOKEN_NONE && src[0] == 'r' && memcmp(src, "return", 6) == 0) token = TOKEN_RETURN;
-        if (token == TOKEN_NONE && src[0] == 'a' && memcmp(src, "assert", 6) == 0) token = TOKEN_ASSERT;
-        if (token == TOKEN_NONE && src[0] == 't' && memcmp(src, "typeof", 6) == 0) token = TOKEN_TYPEOF;
-        if (token == TOKEN_NONE && src[0] == 's' && memcmp(src, "sizeof", 6) == 0) token = TOKEN_SIZEOF;
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "import", 6) == 0) token = TOKEN_IMPORT;
-        if (token == TOKEN_NONE && src[0] == 'e' && memcmp(src, "extern", 6) == 0) token = TOKEN_EXTERN;
-    }
-    if (keyword_len == 7) {
-        if (token == TOKEN_NONE && src[0] == 'n' && memcmp(src, "newtype", 7) == 0) token = TOKEN_NEWTYPE;
-        if (token == TOKEN_NONE && src[0] == 'd' && memcmp(src, "default", 7) == 0) token = TOKEN_DEFAULT;
-    }
-    if (keyword_len == 8) {
-        if (token == TOKEN_NONE && src[0] == 'c' && memcmp(src, "continue", 8) == 0) token = TOKEN_CONTINUE;
-        if (token == TOKEN_NONE && src[0] == 'o' && memcmp(src, "operator", 8) == 0) token = TOKEN_OPERATOR;
-    }
-    if (keyword_len == 9) {
-        if (token == TOKEN_NONE && src[0] == 'n' && memcmp(src, "namespace", 9) == 0) token = TOKEN_NAMESPACE;
-        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "interface", 9) == 0) token = TOKEN_INTERFACE;
-        if (token == TOKEN_NONE && src[0] == 'e' && memcmp(src, "enumflags", 9) == 0) token = TOKEN_ENUMFLAGS;
-    }
-
-    if (token == TOKEN_NONE) {
-        return (KeywordMatch){.matched = false};
-    } else {
-        return (KeywordMatch){.token = token, .length = keyword_len, .matched = true};
-    }
+    // Compared in place, without a copy of the word
+    TokenType token = keyword_of(&lexer->file_text[lexer->char_idx], length);
+    if (token == TOKEN_NONE) return (KeywordMatch){.matched = false};
+    return (KeywordMatch){.token = token, .length = length, .matched = true};
 }
 
 void make_identifier(Lexer *lexer, Pos pos_start) {
