@@ -298,6 +298,18 @@ def main():
     check("private" in labels and "deprecated" in labels and "embed" not in labels, f"the attributes over a function: {labels}")
     labels = complete_at_end(["Later :: struct {", "    @e", "    x: int;", "}"], 1, 6)
     check(labels[:1] == ["embed"] and "private" not in labels, f"the attributes over a member: {labels}")
+    print("self in a method of a generic collection")
+    stack = ["Stack :: struct <T> {", "    items: [..]T;", "    elements :: method () -> []T { return self.items.toSlice(); }",
+             "    tidy :: method * () {", "        self.", "    }", "}"]
+    changed = text + "\n" + "\n".join(stack) + "\n"
+    client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 33}, "contentChanges": [{"text": changed}]})
+    first = changed.count("\n") - len(stack)
+    m = client.request("textDocument/completion", {"textDocument": doc, "position": {"line": first + 4, "character": 13}})
+    items = {i["label"]: i for i in m["result"]}
+    check("items" in items and "elements" in items and "sort" in items, f"self of a generic struct has its members and the methods on slices: {sorted(items)}")
+    sort_doc = items.get("sort", {}).get("documentation", {})
+    sort_doc = sort_doc.get("value", "") if isinstance(sort_doc, dict) else str(sort_doc)
+    check("A method of slices" in sort_doc and "A method of slices" not in str(items.get("elements", {}).get("documentation", "")), f"the methods on slices say that they work on elements(): {sort_doc!r}")
     client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 32}, "contentChanges": [{"text": text}]})
 
     print("completion of calls and of namespaces that aren't imported")

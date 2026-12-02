@@ -19,6 +19,7 @@ See `docs/arrays_slices_lists.md` for how a list differs from a fixed array and 
 | `for x in c`, `for x, i in c`, `for *x in c` | loops over `c.elements()` | `elements :: method () -> []T` |
 | `for key, value in c` | loops over `c.elements()`, taking the `key` and `value` members of each element | `elements` and `set`, with elements that have `key` and `value` members |
 | `c` where a `[]T` is wanted, `print`, `any` | `c.elements()` | `elements` |
+| `c.sort()`, `c.filter(f)`, ... (a method on slices, unless `c` has its own) | `sort(c.elements())`, also through a pointer and on `self` in the collection's methods | `elements` |
 | `[a, b, c]` where a collection is wanted | `tmp.reserve(3); tmp.add(a); ...` | `add :: method * (value: T)`, `reserve` is optional |
 | `[k1: v1, k2: v2]` | `tmp.reserve(2); tmp.set(k1, v1); ...` | `set :: method * (key: K, value: V)` |
 

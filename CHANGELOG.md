@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* The methods on slices work on a collection through a pointer too, e.g `self.sort()` in a method of the collection, or
+  `p.sort()` of a `*List<int>`: it was "'sort' is not a member", and `self.elements().sort()` was needed
+* Completion on `self.` in a method of a generic struct, e.g of `List<T>`, gives its members and methods (it gave
+  nothing), and the methods on slices that it offers on a collection say that they work on its `elements()`
 * The collections of the prelude are the namespace `collections`, a file for each: `std/prelude/collections/list.sd`,
   `map.sd`, `optional.sd`, `hash.sd` and `interfaces.sd`, instead of one `collections.sd`. Every file has them as if it
   had `use collections;`: its own declarations and its uses win over them, and `collections.List<int>` names one with
