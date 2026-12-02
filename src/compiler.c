@@ -186,6 +186,46 @@ static char *directory_of(const char *path) {
     return dir;
 }
 
+// The folder of the main file, when its namespaces aren't found yet. A build looks for them only when the program needs
+// one: scanning opens every file of the folder and its subfolders to read its namespace, and for a file in tests/ that is
+// every test. 'saad check' and the editor scan it right away, as they also list the namespaces of the project
+static char *unscanned_project_dir;
+
+static void scan_project_if_needed(CompilerConfig *config, Parser *parser) {
+    if (unscanned_project_dir == NULL) return;
+    char *dir = unscanned_project_dir;
+    unscanned_project_dir = NULL;
+    scan_namespaces(config, parser, dir, false, 0);
+}
+
+// If the name is a namespace or a part of one, e.g game of game.physics
+static bool is_namespace_root(Parser *parser, const char *root) {
+    size_t length = strlen(root);
+    for (int j = 0; j < parser->namespaces.count; j++) {
+        Namespace *ns = ((Namespace **)parser->namespaces.items)[j];
+        if (strncmp(ns->name, root, length) == 0 && (ns->name[length] == '\0' || ns->name[length] == '.')) return true;
+    }
+    return false;
+}
+
+// If an import of the file gives the name, e.g windows of 'import os.windows;', m of 'import math as m;' or sin of
+// 'import math.sin;'
+static bool is_imported_name(AstFile *file, const char *name) {
+    for (int i = 0; i < file->imports.count; i++) {
+        AstImport *import = ((AstImport **)file->imports.items)[i];
+        if (import->alias && strcmp(import->alias, name) == 0) return true;
+        if (import->name && strcmp(import->name, name) == 0) return true;
+        if (import->path) {
+            const char *last = strrchr(import->path, '.');
+            if (strcmp(last ? last + 1 : import->path, name) == 0) return true;
+        }
+    }
+    return false;
+}
+
+// Queues the namespaces of the qualified names of the file without an import e.g math.sin(x)
+static void visit_referenced_roots(Parser *parser, AstFile *file, DynamicArray *paths_to_visit);
+
 // Queues the files of a namespace to be parsed, once: every file that uses it would queue them again
 static void visit_namespace(DynamicArray *paths_to_visit, Namespace *ns) {
     if (ns->queued) return;
@@ -431,7 +471,9 @@ static bool parse_all_files(CompilerConfig *config, Parser *parser, const char *
         }
     }
 
-    for (int cursor = 0; cursor < paths_to_visit.count; cursor++) {
+    int cursor = 0;
+    for (;;) {
+    for (; cursor < paths_to_visit.count; cursor++) {
         char *path = ((char **)paths_to_visit.items)[cursor];
         char *absolute = get_absolute_path(path);
         if (absolute == NULL) absolute = path;
@@ -467,7 +509,8 @@ static bool parse_all_files(CompilerConfig *config, Parser *parser, const char *
             }
         }
 
-        // The other files of the same namespace
+        // The other files of the same namespace, which can be in the project
+        if (file->ns && !file->ns->is_standard) scan_project_if_needed(config, parser);
         if (file->ns) visit_namespace(&paths_to_visit, file->ns);
 
         // Visit the imported files next
@@ -475,6 +518,7 @@ static bool parse_all_files(CompilerConfig *config, Parser *parser, const char *
             AstImport *import = ((AstImport **)file->imports.items)[i];
 
             if (import->kind != IMPORT_FILE) {
+                if (!find_namespace(parser, import->path)) scan_project_if_needed(config, parser);   // e.g import game.physics;   // e.g import game.physics;
                 if (!resolve_namespace_import(parser, import)) { drop_failed_import(parser, file, i); i--; continue; }
                 visit_namespace(&paths_to_visit, import->ns);
                 continue;
@@ -490,21 +534,44 @@ static bool parse_all_files(CompilerConfig *config, Parser *parser, const char *
             da_append(&paths_to_visit, import->resolved_path);
         }
 
-        // Namespaces used by a qualified name without an import e.g math.sin(x)
-        for (int i = 0; i < file->referenced_roots.count; i++) {
-            char  *root   = ((char **)file->referenced_roots.items)[i];
-            size_t length = strlen(root);
-            for (int j = 0; j < parser->namespaces.count; j++) {
-                Namespace *ns = ((Namespace **)parser->namespaces.items)[j];
-                if (strncmp(ns->name, root, length) == 0 && (ns->name[length] == '\0' || ns->name[length] == '.')) {
-                    visit_namespace(&paths_to_visit, ns);
-                }
-            }
+        visit_referenced_roots(parser, file, &paths_to_visit);
+    }
+
+    // A qualified name whose first name is neither a namespace found so far nor declared anywhere, e.g game of
+    // game.score() without an import, can be a namespace of the project. Then the project is scanned, and the qualified
+    // names of all the files are looked at again. p of p.x is a local, so it doesn't need the scan
+    if (unscanned_project_dir == NULL) break;
+    bool unknown_root = false;
+    for (int k = 0; k < parsed_files->count && !unknown_root; k++) {
+        AstFile *parsed = ((AstFile **)parsed_files->items)[k];
+        if (is_in_stdlib(config, parsed->absolute_path)) continue;   // The standard library doesn't use the project
+        for (int i = 0; i < parsed->referenced_roots.count; i++) {
+            char *root = ((char **)parsed->referenced_roots.items)[i];
+            if (strcmp(root, "self") == 0 || is_namespace_root(parser, root) || is_declared_name(parser, root) || is_imported_name(parsed, root)) continue;
+            unknown_root = true;
+            break;
         }
+    }
+    if (!unknown_root) break;
+    scan_project_if_needed(config, parser);
+    for (int k = 0; k < parsed_files->count; k++) visit_referenced_roots(parser, ((AstFile **)parsed_files->items)[k], &paths_to_visit);
     }
 
     da_free(&paths_to_visit);
     return true;
+}
+
+static void visit_referenced_roots(Parser *parser, AstFile *file, DynamicArray *paths_to_visit) {
+    for (int i = 0; i < file->referenced_roots.count; i++) {
+        char  *root   = ((char **)file->referenced_roots.items)[i];
+        size_t length = strlen(root);
+        for (int j = 0; j < parser->namespaces.count; j++) {
+            Namespace *ns = ((Namespace **)parser->namespaces.items)[j];
+            if (strncmp(ns->name, root, length) == 0 && (ns->name[length] == '\0' || ns->name[length] == '.')) {
+                visit_namespace(paths_to_visit, ns);
+            }
+        }
+    }
 }
 
 // Points every import at the parsed file it refers to
@@ -852,7 +919,12 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     scan_namespaces(config, &parser, config->stdlib_path, true, 0);
     // The folder of the main file is the project, unless the main file is in the standard library, e.g when an editor
     // asks about a file of it. That folder was scanned above
-    if (!is_in_stdlib(config, main_path)) scan_namespaces(config, &parser, directory_of(main_path), false, 0);
+    unscanned_project_dir = NULL;
+    if (!is_in_stdlib(config, main_path)) {
+        bool lazy = !config->check_only && !program_index.enabled;
+        if (lazy) unscanned_project_dir = get_absolute_path(directory_of(main_path));   // The compiler changes its folder while parsing
+        else      scan_namespaces(config, &parser, directory_of(main_path), false, 0);
+    }
     if (!parse_all_files(config, &parser, main_path, &parsed_files) || !link_imports(&parser, parsed_files)) {
         cleanup();
         return false;

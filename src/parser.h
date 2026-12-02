@@ -57,6 +57,12 @@ typedef struct Parser {
     int          skipped_statements; // How many statements with syntax errors were skipped
     DynamicArray poisoned_names; // of char *. Names declared by statements with syntax errors. See is_poisoned_name()
 
+    // Every name declared in a scope of the parsed files, e.g locals, parameters and types. A set with open addressing.
+    // The compiler asks it if the first name of a qualified name, e.g the p of p.x, may be a namespace of the project
+    char **declared_names;
+    int    declared_names_capacity; // A power of two
+    int    declared_names_count;
+
     char *(*read_source)(const char *path); // Reads a file to parse. NULL means read_entire_file(), 'saad index --overlay' gives the text of an editor
 } Parser;
 
