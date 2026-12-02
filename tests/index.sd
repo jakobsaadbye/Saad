@@ -99,3 +99,10 @@ doubled :: (c: Circle) -> Circle {
 evens :: (xs: []int) -> int {
     return xs.filter(x => x % 2 == 0).count as int;
 }
+
+// Hover shows the types of the prelude by their short names, e.g List<int>, not collections.List<int>
+listLength :: () -> i64 {
+    numbers: [..]int = [1, 2];
+    ages := ["ada": 36];
+    return numbers.count + ages.count;
+}

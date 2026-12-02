@@ -250,6 +250,13 @@ def main():
     check(loc and loc["uri"].endswith("/std/prelude/slices.sd"), f"definition of the filter of a slice: {loc}")
     m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, 100, "filter")})
     check(m["result"] and "filter :: method <T>" in m["result"]["contents"]["value"], f"hover of filter: {m['result']}")
+    print("short names of the prelude's types")
+    lines = text.split("\n")
+    for name, wanted in [("numbers", "numbers: List<int>"), ("ages", "ages: Map<string, int>")]:
+        line = next(i for i, l in enumerate(lines) if l.strip().startswith(name + ":") or l.strip().startswith(name + " :"))
+        m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, line + 1, name)})
+        value = m["result"]["contents"]["value"] if m["result"] else ""
+        check(wanted in value and "collections." not in value, f"hover of {name} without the namespace of the prelude: {value!r}")
     labels = [i["label"] for i in complete_at("    nums: [..]int; k := nums.|")]
     check("filter" in labels and "map" in labels and "add" in labels, f"a list has the methods on slices: {labels}")
     labels = [i["label"] for i in complete_at("    nums: [..]int; k := nums.filter(v => v > 1).map(v => v * 2).|")]
