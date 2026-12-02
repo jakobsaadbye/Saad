@@ -6343,6 +6343,11 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
     Type *type = check_expression(typer, ma->left, NULL);
     if (!type) return false;
 
+    // A collection is also reached through a pointer, e.g self in its own methods, or a *List<int>: p.sort() is
+    // sort(p.elements())
+    bool through_pointer = type->kind == TYPE_POINTER && ((TypePointer *)type)->pointer_to && ((TypePointer *)type)->pointer_to->kind == TYPE_STRUCT;
+    if (through_pointer) type = ((TypePointer *)type)->pointer_to;
+
     if (type->kind == TYPE_STRUCT) {
         AstStruct *node = ((TypeStruct *)type)->node;
         if (get_struct_member(node, name)) return true;
@@ -6352,7 +6357,7 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
         bool is_collection = get_struct_method(node, "elements") || (node->generic_struct && get_struct_method(node->generic_struct, "elements"));
         if (!is_collection) return true;
     }
-    else if (type->kind != TYPE_ARRAY) {
+    else if (type->kind != TYPE_ARRAY || through_pointer) {
         return true;
     }
 
@@ -6361,7 +6366,8 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
 
     call->expression = (AstExpr *)make_resolved_identifier_literal(typer, method->identifier, (Ast *)ma->right);
     call->is_slice_method_call = true;
-    AstArgument *receiver = generate_argument_from_expr(typer, ma->left);
+    AstExpr *slice = through_pointer ? (AstExpr *)generate_method_call(typer, ma->left, "elements", NULL, 0) : ma->left;
+    AstArgument *receiver = generate_argument_from_expr(typer, slice);
     da_insert(&call->arguments, receiver, 0);
     return true;
 }

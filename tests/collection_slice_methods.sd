@@ -1,0 +1,41 @@
+// The methods on slices work on a collection (a struct with elements()), on its elements: also through a pointer, and on
+// self in the collection's own methods, e.g self.sort() is sort(self.elements())
+
+Bag :: struct {
+    items: [4]int;
+
+    elements :: method () -> []int { return self.items.toSlice(); }
+    sortAll  :: method () { self.sort(); }
+    hasThree :: method () -> bool { return self.contains(3); }
+}
+
+Box :: struct <T> {
+    items: [..]T;
+
+    elements :: method () -> []T { return self.items.toSlice(); }
+    sortAll  :: method () { self.sort(reverse: true); }
+    largest  :: method () -> T { return self.sorted()[self.items.count - 1]; }
+}
+
+sortThrough :: (bag: *Bag) { bag.sort(); }
+
+main :: () {
+    bag := Bag{[4, 3, 1, 2]};
+    bag.sortAll();
+    assert(bag.items[0] == 1 && bag.items[3] == 4 && bag.hasThree());
+
+    other := Bag{[9, 7, 8, 6]};
+    sortThrough(&other);
+    assert(other.items[0] == 6 && other.items[3] == 9);
+
+    box: Box<int>;
+    box.items = [2, 5, 1];
+    box.sortAll();
+    assert(box.items[0] == 5 && box.items[2] == 1 && box.largest() == 5);
+
+    // A pointer to a list too
+    list: [..]int = [3, 1, 2];
+    p := &list;
+    p.sort();
+    assert(list[0] == 1 && p.contains(3));
+}

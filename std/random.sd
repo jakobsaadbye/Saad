@@ -192,7 +192,7 @@ sample :: method <T>(r: *Random, population: []T, count: int) -> [..]T {
     }
     for i in 0..count {
         j := r.between(i, (pool.count - 1) as int);
-        pool.elements().swap(i, j);
+        pool.swap(i, j);
     }
     pool.count = count;
     return pool;
