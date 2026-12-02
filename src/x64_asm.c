@@ -1,7 +1,11 @@
 //////////////////////////////////////////////////////////////////////////////////////////
 //
-// The assembler of the compiler. It turns the assembly that x64_emit.c writes into machine code, so no assembler (nasm)
-// has to be installed and run. It only knows the part of NASM's syntax that x64_emit.c uses:
+// The assembler of the compiler. It makes the machine code of the program, so no assembler (nasm) has to be installed
+// and run. x64_emit.c gives it the instructions directly, as an AsmOp and its operands (asm_emit), with the labels
+// (asm_define_label) and the data (asm_data, asm_data_address). No text is written and read in between.
+//
+// It also reads text, in the part of NASM's syntax that 'saad build --dump' writes to build/out.asm (x64_assemble,
+// asm_text), e.g for the runtime functions of x64_emit.c and tools/linux/asm_driver.c:
 //
 //     section .text / .data / .rdata, extern $name, global $name, bits 64, default rel
 //     labels:      $name:  .L3:  __float2:      (a label starting with '.' belongs to the label before it)
@@ -11,9 +15,9 @@
 // The result is an AsmObject: the bytes of the sections, the symbols, and the relocations that a linker (or the
 // writers of object_writer.c) fills in. Jumps to labels are made as short as they can be (rel8), like nasm does.
 //
-// The instructions are the ones x64_emit.c writes: integer arithmetic, moves, compares and setcc, jumps and calls,
-// shifts, division, and the SSE instructions for f32 and f64. A new instruction in x64_emit.c needs a case here too,
-// otherwise the assembler reports it.
+// The instructions are the ones x64_emit.c uses: integer arithmetic, moves, compares and setcc, jumps and calls,
+// shifts, division, and the SSE instructions for f32 and f64. A new one needs an AsmOp, its name in asm_op_names and a
+// case in asm_encode()
 //
 //////////////////////////////////////////////////////////////////////////////////////////
 
@@ -168,7 +172,7 @@ typedef struct AsmOperand {
     int     base;      // -1 for rip-relative
     int     index;     // -1 for none
     int64_t disp;
-    char    symbol[160];  // rip-relative, or ASM_LABEL
+    int     symbol;    // rip-relative memory, or ASM_LABEL: the index of the symbol in the AsmObject
     int64_t imm;       // ASM_IMM
 } AsmOperand;
 
@@ -269,12 +273,12 @@ static void asm_symbol_name(const char *s, int length, const char *scope, char *
 }
 
 // The inside of [...]: 'rbp-8', 'rax', 'r8 + r9', 'rel $name+8'
-static bool asm_parse_memory(const char *s, int length, AsmOperand *op, const char *scope) {
+static bool asm_parse_memory(AsmObject *obj, const char *s, int length, AsmOperand *op, const char *scope) {
     op->kind  = ASM_MEM;
     op->base  = -1;
     op->index = -1;
     op->disp  = 0;
-    op->symbol[0] = 0;
+    op->symbol = -1;
 
     char text[256];
     int n = 0;
@@ -289,7 +293,9 @@ static bool asm_parse_memory(const char *s, int length, AsmOperand *op, const ch
         p += 3;
         char *end = p;
         while (*end && *end != '+' && *end != '-') end++;
-        asm_symbol_name(p, (int)(end - p), scope, op->symbol, sizeof(op->symbol));
+        char name[160];
+        asm_symbol_name(p, (int)(end - p), scope, name, sizeof(name));
+        op->symbol = asm_symbol(obj, name);
         if (*end) {
             if (!asm_parse_number(end + (*end == '+'), (int)strlen(end + (*end == '+')), &op->disp)) return false;
         }
@@ -321,7 +327,7 @@ static bool asm_parse_memory(const char *s, int length, AsmOperand *op, const ch
     return true;
 }
 
-static bool asm_parse_operand(const char *s, int length, AsmOperand *op, const char *scope) {
+static bool asm_parse_operand(AsmObject *obj, const char *s, int length, AsmOperand *op, const char *scope) {
     memset(op, 0, sizeof(*op));
     while (length > 0 && (s[length - 1] == ' ' || s[length - 1] == '\t')) length--;
     while (length > 0 && (*s == ' ' || *s == '\t')) { s++; length--; }
@@ -343,7 +349,7 @@ static bool asm_parse_operand(const char *s, int length, AsmOperand *op, const c
 
     if (s[0] == '[') {
         if (s[length - 1] != ']') return false;
-        if (!asm_parse_memory(s + 1, length - 2, op, scope)) return false;
+        if (!asm_parse_memory(obj, s + 1, length - 2, op, scope)) return false;
         op->width = width;
         return true;
     }
@@ -354,7 +360,9 @@ static bool asm_parse_operand(const char *s, int length, AsmOperand *op, const c
         return true;
     }
     op->kind = ASM_LABEL;
-    asm_symbol_name(s, length, scope, op->symbol, sizeof(op->symbol));
+    char name[160];
+    asm_symbol_name(s, length, scope, name, sizeof(name));
+    op->symbol = asm_symbol(obj, name);
     return true;
 }
 
@@ -425,7 +433,7 @@ static bool enc_modrm(AsmEncoder *e, int prefix, bool rex_w, const uint8_t *opco
         enc_byte(e, (uint8_t)(0x05 | (r << 3)));
         e->rip_field = e->size;
         e->relocs[e->reloc_count++] = (AsmReloc){ .offset = e->size, .kind = ASM_RELOC_REL32,
-                                                   .symbol = asm_symbol(e->obj, rm->symbol), .addend = rm->disp };
+                                                   .symbol = rm->symbol, .addend = rm->disp };
         enc_imm(e, 0, 4);
         return true;
     }
@@ -482,6 +490,48 @@ static bool enc_gpr(AsmEncoder *e, int width, uint8_t opcode8, uint8_t opcode, i
     return enc_modrm(e, width == 2 ? 0x66 : 0, width == 8, &op, 1, reg, reg_high8, rm);
 }
 
+//
+// The instructions, by number: x64_emit.c gives them as an AsmOp and operands, and the text of an out.asm is read into
+// the same (asm_mnemonic)
+//
+
+typedef enum AsmOp {
+    // No operands
+    ASM_OP_RET, ASM_OP_LEAVE, ASM_OP_CQO, ASM_OP_CDQ, ASM_OP_NOP,
+    // add, or, adc, sbb, and, sub, xor, cmp: in the order of their opcodes (op * 8)
+    ASM_OP_ADD, ASM_OP_OR, ASM_OP_ADC, ASM_OP_SBB, ASM_OP_AND, ASM_OP_SUB, ASM_OP_XOR, ASM_OP_CMP,
+    ASM_OP_TEST, ASM_OP_MOV, ASM_OP_LEA, ASM_OP_MOVZX, ASM_OP_MOVSX, ASM_OP_MOVSXD, ASM_OP_IMUL,
+    // Unary on a register or memory
+    ASM_OP_NOT, ASM_OP_NEG, ASM_OP_MUL, ASM_OP_DIV, ASM_OP_IDIV, ASM_OP_INC, ASM_OP_DEC,
+    // Shifts by cl or a number
+    ASM_OP_ROL, ASM_OP_ROR, ASM_OP_SHL, ASM_OP_SAL, ASM_OP_SHR, ASM_OP_SAR,
+    ASM_OP_BT, ASM_OP_BTS, ASM_OP_BTR, ASM_OP_BTC,
+    ASM_OP_SETCC, ASM_OP_PUSH, ASM_OP_POP, ASM_OP_CALL, ASM_OP_JMP, ASM_OP_JCC,
+    // SSE
+    ASM_OP_MOVSD, ASM_OP_MOVSS, ASM_OP_MOVAPS, ASM_OP_MOVUPS, ASM_OP_MOVQ, ASM_OP_MOVD,
+    ASM_OP_ADDSD, ASM_OP_ADDSS, ASM_OP_SUBSD, ASM_OP_SUBSS, ASM_OP_MULSD, ASM_OP_MULSS, ASM_OP_DIVSD, ASM_OP_DIVSS,
+    ASM_OP_UCOMISD, ASM_OP_UCOMISS, ASM_OP_XORPS, ASM_OP_CVTSS2SD, ASM_OP_CVTSD2SS, ASM_OP_SQRTSD, ASM_OP_SQRTSS,
+    ASM_OP_CVTSI2SD, ASM_OP_CVTSI2SS, ASM_OP_CVTTSD2SI, ASM_OP_CVTTSS2SI,
+    ASM_OP_COUNT,
+} AsmOp;
+
+static const char *asm_op_names[ASM_OP_COUNT] = {
+    "ret", "leave", "cqo", "cdq", "nop",
+    "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp",
+    "test", "mov", "lea", "movzx", "movsx", "movsxd", "imul",
+    "not", "neg", "mul", "div", "idiv", "inc", "dec",
+    "rol", "ror", "shl", "sal", "shr", "sar",
+    "bt", "bts", "btr", "btc",
+    "set", "push", "pop", "call", "jmp", "j",
+    "movsd", "movss", "movaps", "movups", "movq", "movd",
+    "addsd", "addss", "subsd", "subss", "mulsd", "mulss", "divsd", "divss",
+    "ucomisd", "ucomiss", "xorps", "cvtss2sd", "cvtsd2ss", "sqrtsd", "sqrtss",
+    "cvtsi2sd", "cvtsi2ss", "cvttsd2si", "cvttss2si",
+};
+
+// The conditions of jcc and setcc by their number, as they are written
+static const char *asm_condition_names[16] = { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" };
+
 static int asm_condition(const char *cc) {
     static const struct { const char *name; int code; } codes[] = {
         {"o", 0}, {"no", 1}, {"b", 2}, {"c", 2}, {"nae", 2}, {"ae", 3}, {"nb", 3}, {"nc", 3}, {"e", 4}, {"z", 4},
@@ -494,39 +544,53 @@ static int asm_condition(const char *cc) {
     return -1;
 }
 
-// The SSE instructions: a prefix, 0F and an opcode, with xmm registers and memory
-typedef struct AsmSse {
-    const char *name;
-    int     prefix;
-    uint8_t opcode;
-} AsmSse;
+// The instruction of a mnemonic of the text, and the condition of a jcc or setcc. False if it isn't known
+static bool asm_mnemonic(const char *m, AsmOp *op, int *cc) {
+    *cc = -1;
+    if (strncmp(m, "set", 3) == 0) {
+        *cc = asm_condition(m + 3);
+        *op = ASM_OP_SETCC;
+        return *cc >= 0;
+    }
+    if (m[0] == 'j' && strcmp(m, "jmp") != 0) {
+        *cc = asm_condition(m + 1);
+        *op = ASM_OP_JCC;
+        return *cc >= 0;
+    }
+    for (int i = 0; i < ASM_OP_COUNT; i++) {
+        if (i == ASM_OP_SETCC || i == ASM_OP_JCC) continue;
+        if (strcmp(m, asm_op_names[i]) == 0) { *op = (AsmOp) i; return true; }
+    }
+    return false;
+}
 
-static const AsmSse asm_sse_arith[] = {
-    {"addsd", 0xF2, 0x58}, {"addss", 0xF3, 0x58}, {"subsd", 0xF2, 0x5C}, {"subss", 0xF3, 0x5C},
-    {"mulsd", 0xF2, 0x59}, {"mulss", 0xF3, 0x59}, {"divsd", 0xF2, 0x5E}, {"divss", 0xF3, 0x5E},
-    {"ucomisd", 0x66, 0x2E}, {"ucomiss", 0, 0x2E}, {"xorps", 0, 0x57},
-    {"cvtss2sd", 0xF3, 0x5A}, {"cvtsd2ss", 0xF2, 0x5A}, {"sqrtsd", 0xF2, 0x51}, {"sqrtss", 0xF3, 0x51},
+// The SSE instructions on xmm registers and memory: a prefix, 0F and an opcode
+static const struct { int prefix; uint8_t opcode; } asm_sse_arith[] = {
+    [ASM_OP_ADDSD - ASM_OP_ADDSD] = {0xF2, 0x58}, [ASM_OP_ADDSS - ASM_OP_ADDSD] = {0xF3, 0x58},
+    [ASM_OP_SUBSD - ASM_OP_ADDSD] = {0xF2, 0x5C}, [ASM_OP_SUBSS - ASM_OP_ADDSD] = {0xF3, 0x5C},
+    [ASM_OP_MULSD - ASM_OP_ADDSD] = {0xF2, 0x59}, [ASM_OP_MULSS - ASM_OP_ADDSD] = {0xF3, 0x59},
+    [ASM_OP_DIVSD - ASM_OP_ADDSD] = {0xF2, 0x5E}, [ASM_OP_DIVSS - ASM_OP_ADDSD] = {0xF3, 0x5E},
+    [ASM_OP_UCOMISD - ASM_OP_ADDSD] = {0x66, 0x2E}, [ASM_OP_UCOMISS - ASM_OP_ADDSD] = {0, 0x2E},
+    [ASM_OP_XORPS - ASM_OP_ADDSD] = {0, 0x57},
+    [ASM_OP_CVTSS2SD - ASM_OP_ADDSD] = {0xF3, 0x5A}, [ASM_OP_CVTSD2SS - ASM_OP_ADDSD] = {0xF2, 0x5A},
+    [ASM_OP_SQRTSD - ASM_OP_ADDSD] = {0xF2, 0x51}, [ASM_OP_SQRTSS - ASM_OP_ADDSD] = {0xF3, 0x51},
 };
 
-// Encodes one instruction. Returns false if it isn't known
-static bool asm_encode(AsmEncoder *e, const char *m, AsmOperand *ops, int n) {
+// Encodes one instruction. 'cc' is the condition of a setcc. Returns false if the operands don't fit the instruction
+static bool asm_encode(AsmEncoder *e, AsmOp m, int cc, AsmOperand *ops, int n) {
     AsmOperand *a = n > 0 ? &ops[0] : NULL;
     AsmOperand *b = n > 1 ? &ops[1] : NULL;
 
-    // No operands
-    if (n == 0) {
-        if (strcmp(m, "ret") == 0)   { enc_byte(e, 0xC3); return true; }
-        if (strcmp(m, "leave") == 0) { enc_byte(e, 0xC9); return true; }
-        if (strcmp(m, "cqo") == 0)   { enc_byte(e, 0x48); enc_byte(e, 0x99); return true; }
-        if (strcmp(m, "cdq") == 0)   { enc_byte(e, 0x99); return true; }
-        if (strcmp(m, "nop") == 0)   { enc_byte(e, 0x90); return true; }
-        return false;
-    }
+    switch (m) {
+    case ASM_OP_RET:   if (n) return false; enc_byte(e, 0xC3); return true;
+    case ASM_OP_LEAVE: if (n) return false; enc_byte(e, 0xC9); return true;
+    case ASM_OP_CQO:   if (n) return false; enc_byte(e, 0x48); enc_byte(e, 0x99); return true;
+    case ASM_OP_CDQ:   if (n) return false; enc_byte(e, 0x99); return true;
+    case ASM_OP_NOP:   if (n) return false; enc_byte(e, 0x90); return true;
 
-    // add, or, and, sub, xor, cmp
-    static const char *alu[8] = { "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp" };
-    for (int op = 0; op < 8; op++) {
-        if (strcmp(m, alu[op]) != 0) continue;
+    case ASM_OP_ADD: case ASM_OP_OR: case ASM_OP_ADC: case ASM_OP_SBB:
+    case ASM_OP_AND: case ASM_OP_SUB: case ASM_OP_XOR: case ASM_OP_CMP: {
+        int op = m - ASM_OP_ADD;
         if (n != 2) return false;
         int width = asm_width(a, b);
         if (is_rm(a) && is_gpr(b)) return enc_gpr(e, width, (uint8_t)(op * 8), (uint8_t)(op * 8 + 1), b->reg, b->high8, a);
@@ -555,11 +619,12 @@ static bool asm_encode(AsmEncoder *e, const char *m, AsmOperand *ops, int n) {
         return false;
     }
 
-    if (strcmp(m, "test") == 0 && n == 2 && is_rm(a) && is_gpr(b)) {
-        return enc_gpr(e, asm_width(a, b), 0x84, 0x85, b->reg, b->high8, a);
-    }
+    case ASM_OP_TEST:
+        if (n == 2 && is_rm(a) && is_gpr(b)) return enc_gpr(e, asm_width(a, b), 0x84, 0x85, b->reg, b->high8, a);
+        return false;
 
-    if (strcmp(m, "mov") == 0 && n == 2) {
+    case ASM_OP_MOV: {
+        if (n != 2) return false;
         int width = asm_width(a, b);
         if (is_rm(a) && is_gpr(b)) return enc_gpr(e, width, 0x88, 0x89, b->reg, b->high8, a);
         if (is_gpr(a) && is_mem(b)) return enc_gpr(e, width, 0x8A, 0x8B, a->reg, a->high8, b);
@@ -588,51 +653,58 @@ static bool asm_encode(AsmEncoder *e, const char *m, AsmOperand *ops, int n) {
         return false;
     }
 
-    if (strcmp(m, "lea") == 0 && n == 2 && is_gpr(a) && is_mem(b)) {
+    case ASM_OP_LEA: {
+        if (n != 2 || !is_gpr(a) || !is_mem(b)) return false;
         uint8_t op = 0x8D;
         return enc_modrm(e, a->width == 2 ? 0x66 : 0, a->width == 8, &op, 1, a->reg, false, b);
     }
 
-    if ((strcmp(m, "movzx") == 0 || strcmp(m, "movsx") == 0) && n == 2 && is_gpr(a) && is_rm(b)) {
-        int from = b->kind == ASM_REG ? b->width : b->width;
+    case ASM_OP_MOVZX:
+    case ASM_OP_MOVSX: {
+        if (n != 2 || !is_gpr(a) || !is_rm(b)) return false;
+        int from = b->width;
         if (from != 1 && from != 2) return false;
-        uint8_t op[2] = { 0x0F, (uint8_t)((m[3] == 'z' ? 0xB6 : 0xBE) + (from == 2 ? 1 : 0)) };
-        return enc_modrm(e, a->width == 2 ? 0x66 : 0, a->width == 8, op, 2, a->reg, false, b) ;
+        uint8_t op[2] = { 0x0F, (uint8_t)((m == ASM_OP_MOVZX ? 0xB6 : 0xBE) + (from == 2 ? 1 : 0)) };
+        return enc_modrm(e, a->width == 2 ? 0x66 : 0, a->width == 8, op, 2, a->reg, false, b);
     }
-    if (strcmp(m, "movsxd") == 0 && n == 2 && is_gpr(a) && is_rm(b)) {
+    case ASM_OP_MOVSXD: {
+        if (n != 2 || !is_gpr(a) || !is_rm(b)) return false;
         uint8_t op = 0x63;
         return enc_modrm(e, 0, true, &op, 1, a->reg, false, b);
     }
 
-    if (strcmp(m, "imul") == 0 && n == 2 && is_gpr(a) && is_rm(b)) {
+    case ASM_OP_IMUL: {
+        if (n != 2 || !is_gpr(a) || !is_rm(b)) return false;
         uint8_t op[2] = { 0x0F, 0xAF };
         return enc_modrm(e, a->width == 2 ? 0x66 : 0, a->width == 8, op, 2, a->reg, false, b);
     }
 
-    // neg, not, mul, div, idiv, inc, dec
-    static const struct { const char *name; uint8_t opcode8, opcode; int ext; } unary[] = {
-        {"not", 0xF6, 0xF7, 2}, {"neg", 0xF6, 0xF7, 3}, {"mul", 0xF6, 0xF7, 4}, {"div", 0xF6, 0xF7, 6},
-        {"idiv", 0xF6, 0xF7, 7}, {"inc", 0xFE, 0xFF, 0}, {"dec", 0xFE, 0xFF, 1},
-    };
-    for (size_t i = 0; i < sizeof(unary) / sizeof(unary[0]); i++) {
-        if (strcmp(m, unary[i].name) != 0) continue;
+    case ASM_OP_NOT: case ASM_OP_NEG: case ASM_OP_MUL: case ASM_OP_DIV:
+    case ASM_OP_IDIV: case ASM_OP_INC: case ASM_OP_DEC: {
+        static const struct { uint8_t opcode8, opcode; int ext; } unary[] = {
+            [ASM_OP_NOT - ASM_OP_NOT] = {0xF6, 0xF7, 2}, [ASM_OP_NEG - ASM_OP_NOT] = {0xF6, 0xF7, 3},
+            [ASM_OP_MUL - ASM_OP_NOT] = {0xF6, 0xF7, 4}, [ASM_OP_DIV - ASM_OP_NOT] = {0xF6, 0xF7, 6},
+            [ASM_OP_IDIV - ASM_OP_NOT] = {0xF6, 0xF7, 7}, [ASM_OP_INC - ASM_OP_NOT] = {0xFE, 0xFF, 0},
+            [ASM_OP_DEC - ASM_OP_NOT] = {0xFE, 0xFF, 1},
+        };
         if (n != 1 || !is_rm(a)) return false;
         int width = asm_width(a, NULL);
         if (width == 0) return false;
+        int i = m - ASM_OP_NOT;
         return enc_gpr(e, width, unary[i].opcode8, unary[i].opcode, unary[i].ext, false, a);
     }
 
-    // shl, shr, sar by cl or by a number
-    static const struct { const char *name; int ext; } shifts[] = { {"rol", 0}, {"ror", 1}, {"shl", 4}, {"sal", 4}, {"shr", 5}, {"sar", 7} };
-    for (size_t i = 0; i < sizeof(shifts) / sizeof(shifts[0]); i++) {
-        if (strcmp(m, shifts[i].name) != 0) continue;
+    case ASM_OP_ROL: case ASM_OP_ROR: case ASM_OP_SHL: case ASM_OP_SAL: case ASM_OP_SHR: case ASM_OP_SAR: {
+        static const int ext[] = { [ASM_OP_ROL - ASM_OP_ROL] = 0, [ASM_OP_ROR - ASM_OP_ROL] = 1, [ASM_OP_SHL - ASM_OP_ROL] = 4,
+                                   [ASM_OP_SAL - ASM_OP_ROL] = 4, [ASM_OP_SHR - ASM_OP_ROL] = 5, [ASM_OP_SAR - ASM_OP_ROL] = 7 };
         if (n != 2 || !is_rm(a)) return false;
         int width = asm_width(a, NULL);
         if (width == 0) return false;
-        if (b->kind == ASM_REG && b->reg == 1 && b->width == 1) return enc_gpr(e, width, 0xD2, 0xD3, shifts[i].ext, false, a);
-        if (b->kind == ASM_IMM && b->imm == 1) return enc_gpr(e, width, 0xD0, 0xD1, shifts[i].ext, false, a);
+        int x = ext[m - ASM_OP_ROL];
+        if (b->kind == ASM_REG && b->reg == 1 && b->width == 1) return enc_gpr(e, width, 0xD2, 0xD3, x, false, a);
+        if (b->kind == ASM_IMM && b->imm == 1) return enc_gpr(e, width, 0xD0, 0xD1, x, false, a);
         if (b->kind == ASM_IMM) {
-            if (!enc_gpr(e, width, 0xC0, 0xC1, shifts[i].ext, false, a)) return false;
+            if (!enc_gpr(e, width, 0xC0, 0xC1, x, false, a)) return false;
             enc_imm(e, b->imm, 1);
             enc_finish(e);
             return true;
@@ -640,102 +712,108 @@ static bool asm_encode(AsmEncoder *e, const char *m, AsmOperand *ops, int n) {
         return false;
     }
 
-    // bt, bts, btr, btc with a number
-    static const struct { const char *name; int ext; } bits[] = { {"bt", 4}, {"bts", 5}, {"btr", 6}, {"btc", 7} };
-    for (size_t i = 0; i < sizeof(bits) / sizeof(bits[0]); i++) {
-        if (strcmp(m, bits[i].name) != 0) continue;
+    case ASM_OP_BT: case ASM_OP_BTS: case ASM_OP_BTR: case ASM_OP_BTC: {
         if (n != 2 || !is_rm(a) || b->kind != ASM_IMM) return false;
         int width = asm_width(a, NULL);
         uint8_t op[2] = { 0x0F, 0xBA };
-        if (!enc_modrm(e, width == 2 ? 0x66 : 0, width == 8, op, 2, bits[i].ext, false, a)) return false;
+        if (!enc_modrm(e, width == 2 ? 0x66 : 0, width == 8, op, 2, 4 + (m - ASM_OP_BT), false, a)) return false;
         enc_imm(e, b->imm, 1);
         enc_finish(e);
         return true;
     }
 
-    // setcc
-    if (strncmp(m, "set", 3) == 0 && n == 1 && is_rm(a)) {
-        int cc = asm_condition(m + 3);
-        if (cc < 0) return false;
+    case ASM_OP_SETCC: {
+        if (n != 1 || !is_rm(a) || cc < 0 || cc > 15) return false;
         uint8_t op[2] = { 0x0F, (uint8_t)(0x90 + cc) };
         return enc_modrm(e, 0, false, op, 2, 0, false, a);
     }
 
-    if (strcmp(m, "push") == 0 && n == 1 && is_gpr(a) && a->width == 8) {
+    case ASM_OP_PUSH:
+    case ASM_OP_POP:
+        if (n != 1 || !is_gpr(a) || a->width != 8) return false;
         if (a->reg & 8) enc_byte(e, 0x41);
-        enc_byte(e, (uint8_t)(0x50 + (a->reg & 7)));
+        enc_byte(e, (uint8_t)((m == ASM_OP_PUSH ? 0x50 : 0x58) + (a->reg & 7)));
         return true;
-    }
-    if (strcmp(m, "pop") == 0 && n == 1 && is_gpr(a) && a->width == 8) {
-        if (a->reg & 8) enc_byte(e, 0x41);
-        enc_byte(e, (uint8_t)(0x58 + (a->reg & 7)));
-        return true;
-    }
 
-    if (strcmp(m, "call") == 0 && n == 1) {
+    case ASM_OP_CALL:
+        if (n != 1) return false;
         if (is_rm(a)) {
             uint8_t op = 0xFF;
             return enc_modrm(e, 0, false, &op, 1, 2, false, a);
         }
         if (a->kind == ASM_LABEL) {
             enc_byte(e, 0xE8);
-            e->relocs[e->reloc_count++] = (AsmReloc){ .offset = e->size, .kind = ASM_RELOC_REL32, .symbol = asm_symbol(e->obj, a->symbol) };
+            e->relocs[e->reloc_count++] = (AsmReloc){ .offset = e->size, .kind = ASM_RELOC_REL32, .symbol = a->symbol };
             enc_imm(e, 0, 4);
             return true;
         }
         return false;
-    }
 
-    // SSE moves
-    if ((strcmp(m, "movsd") == 0 || strcmp(m, "movss") == 0) && n == 2) {
-        int prefix = m[4] == 'd' ? 0xF2 : 0xF3;
+    case ASM_OP_MOVSD:
+    case ASM_OP_MOVSS: {
+        if (n != 2) return false;
+        int prefix = m == ASM_OP_MOVSD ? 0xF2 : 0xF3;
         if (is_xmm(a) && is_xm(b)) { uint8_t op[2] = { 0x0F, 0x10 }; return enc_modrm(e, prefix, false, op, 2, a->reg, false, b); }
         if (is_mem(a) && is_xmm(b)) { uint8_t op[2] = { 0x0F, 0x11 }; return enc_modrm(e, prefix, false, op, 2, b->reg, false, a); }
         return false;
     }
-    if ((strcmp(m, "movaps") == 0 || strcmp(m, "movups") == 0) && n == 2) {
-        uint8_t load = m[3] == 'a' ? 0x28 : 0x10;
+    case ASM_OP_MOVAPS:
+    case ASM_OP_MOVUPS: {
+        if (n != 2) return false;
+        uint8_t load = m == ASM_OP_MOVAPS ? 0x28 : 0x10;
         if (is_xmm(a) && is_xm(b)) { uint8_t op[2] = { 0x0F, load }; return enc_modrm(e, 0, false, op, 2, a->reg, false, b); }
         if (is_mem(a) && is_xmm(b)) { uint8_t op[2] = { 0x0F, (uint8_t)(load + 1) }; return enc_modrm(e, 0, false, op, 2, b->reg, false, a); }
         return false;
     }
-    if ((strcmp(m, "movq") == 0 || strcmp(m, "movd") == 0) && n == 2) {
-        bool wide = m[3] == 'q';
+    case ASM_OP_MOVQ:
+    case ASM_OP_MOVD: {
+        if (n != 2) return false;
+        bool wide = m == ASM_OP_MOVQ;
         if (is_xmm(a) && is_rm(b)) { uint8_t op[2] = { 0x0F, 0x6E }; return enc_modrm(e, 0x66, wide, op, 2, a->reg, false, b); }
         if (is_rm(a) && is_xmm(b)) { uint8_t op[2] = { 0x0F, 0x7E }; return enc_modrm(e, 0x66, wide, op, 2, b->reg, false, a); }
         return false;
     }
 
-    // SSE arithmetic, compares and conversions between floats
-    for (size_t i = 0; i < sizeof(asm_sse_arith) / sizeof(asm_sse_arith[0]); i++) {
-        if (strcmp(m, asm_sse_arith[i].name) != 0) continue;
+    case ASM_OP_ADDSD: case ASM_OP_ADDSS: case ASM_OP_SUBSD: case ASM_OP_SUBSS:
+    case ASM_OP_MULSD: case ASM_OP_MULSS: case ASM_OP_DIVSD: case ASM_OP_DIVSS:
+    case ASM_OP_UCOMISD: case ASM_OP_UCOMISS: case ASM_OP_XORPS: case ASM_OP_CVTSS2SD: case ASM_OP_CVTSD2SS:
+    case ASM_OP_SQRTSD: case ASM_OP_SQRTSS: {
         if (n != 2 || !is_xmm(a) || !is_xm(b)) return false;
+        int i = m - ASM_OP_ADDSD;
         uint8_t op[2] = { 0x0F, asm_sse_arith[i].opcode };
-        if (!enc_modrm(e, asm_sse_arith[i].prefix, false, op, 2, a->reg, false, b)) return false;
-        return true;
+        return enc_modrm(e, asm_sse_arith[i].prefix, false, op, 2, a->reg, false, b);
     }
 
-    // Conversions between integers and floats
-    if ((strcmp(m, "cvtsi2sd") == 0 || strcmp(m, "cvtsi2ss") == 0) && n == 2 && is_xmm(a) && is_rm(b)) {
+    case ASM_OP_CVTSI2SD:
+    case ASM_OP_CVTSI2SS: {
+        if (n != 2 || !is_xmm(a) || !is_rm(b)) return false;
         uint8_t op[2] = { 0x0F, 0x2A };
-        return enc_modrm(e, m[7] == 'd' ? 0xF2 : 0xF3, asm_width(b, NULL) == 8, op, 2, a->reg, false, b);
+        return enc_modrm(e, m == ASM_OP_CVTSI2SD ? 0xF2 : 0xF3, asm_width(b, NULL) == 8, op, 2, a->reg, false, b);
     }
-    if ((strcmp(m, "cvttsd2si") == 0 || strcmp(m, "cvttss2si") == 0) && n == 2 && is_gpr(a) && is_xm(b)) {
+    case ASM_OP_CVTTSD2SI:
+    case ASM_OP_CVTTSS2SI: {
+        if (n != 2 || !is_gpr(a) || !is_xm(b)) return false;
         uint8_t op[2] = { 0x0F, 0x2C };
-        return enc_modrm(e, m[5] == 'd' ? 0xF2 : 0xF3, a->width == 8, op, 2, a->reg, false, b);
+        return enc_modrm(e, m == ASM_OP_CVTTSD2SI ? 0xF2 : 0xF3, a->width == 8, op, 2, a->reg, false, b);
     }
 
+    case ASM_OP_JMP:   // Jumps to labels are sized by the assembler (asm_emit). Others aren't used
+    case ASM_OP_JCC:
+    case ASM_OP_COUNT:
+        return false;
+    }
     return false;
 }
 
 //
-// Assembling a text
+// The assembler: x64_emit.c gives it instructions, labels and data one after another (asm_emit, asm_define_label,
+// asm_data), and x64_assemble() reads the same from text
 //
 
 typedef struct Assembler {
     AsmObject *obj;
     int        section;
-    char       scope[160];   // The last label that doesn't start with '.'
+    char       scope[160];   // The last label of the text that doesn't start with '.'
 
     // The text section is made of items, as jumps get their size at the end
     AsmItem   *items;
@@ -776,96 +854,78 @@ static void asm_set_label_item(Assembler *as, int symbol, int item) {
     as->label_item[symbol] = item;
 }
 
-static bool asm_fail(Assembler *as, int line, const char *message, const char *text) {
-    snprintf(as->obj->error, sizeof(as->obj->error), "line %d: %s: %.200s", line, message, text);
-    return false;
-}
-
 static void asm_align(AsmBytes *bytes, int align, uint8_t fill) {
     while (align > 1 && bytes->size % align != 0) asm_put_byte(bytes, fill);
 }
 
-static bool asm_data_line(Assembler *as, const char *directive, const char *rest, int line, const char *text) {
-    AsmBytes *bytes = &as->obj->sections[as->section];
-    if (strcmp(directive, "align") == 0) {
-        int align = atoi(rest);
-        if (align > as->obj->alignment[as->section]) as->obj->alignment[as->section] = align;
-        if (as->section == ASM_TEXT) return asm_fail(as, line, "align in the text section isn't supported", text);
-        asm_align(bytes, align, 0);
-        return true;
-    }
-    if (strcmp(directive, "times") == 0) {
-        // times N db 0
-        int count = atoi(rest);
-        const char *db = strstr(rest, "db");
-        if (!db) return asm_fail(as, line, "times only takes db", text);
-        int value = atoi(db + 2);
-        for (int i = 0; i < count; i++) asm_put_byte(bytes, (uint8_t)value);
-        return true;
-    }
+static void asm_begin(Assembler *as, AsmObject *obj) {
+    memset(obj, 0, sizeof(*obj));
+    for (int s = 0; s < ASM_SECTION_COUNT; s++) obj->alignment[s] = s == ASM_TEXT ? 16 : 8;
+    memset(as, 0, sizeof(*as));
+    as->obj = obj;
+    as->section = ASM_TEXT;
+}
 
-    int size = strcmp(directive, "db") == 0 ? 1 : strcmp(directive, "dw") == 0 ? 2 : strcmp(directive, "dd") == 0 ? 4 : 8;
-    const char *p = rest;
-    while (*p) {
-        p = asm_skip_spaces(p);
-        const char *end = p;
-        while (*end && *end != ',') end++;
-        int length = (int)(end - p);
-        while (length > 0 && (p[length - 1] == ' ' || p[length - 1] == '\t' || p[length - 1] == '\n' || p[length - 1] == '\r')) length--;
-        if (length > 0) {
-            int64_t value;
-            if (asm_parse_number(p, length, &value)) {
-                for (int i = 0; i < size; i++) asm_put_byte(bytes, (uint8_t)(value >> (8 * i)));
-            } else if (size == 8) {
-                // The address of a symbol
-                char name[160];
-                asm_symbol_name(p, length, as->scope, name, sizeof(name));
-                asm_add_reloc(as->obj, (AsmReloc){ .section = as->section, .offset = bytes->size, .kind = ASM_RELOC_ABS64, .symbol = asm_symbol(as->obj, name) });
-                for (int i = 0; i < 8; i++) asm_put_byte(bytes, 0);
-            } else {
-                return asm_fail(as, line, "a value that isn't a number", text);
-            }
-        }
-        p = *end ? end + 1 : end;
+// Where the next labels, instructions and data go: ASM_TEXT, ASM_DATA or ASM_RDATA
+static void asm_set_section(Assembler *as, int section) {
+    as->section = section;
+}
+
+// Puts the label of the symbol here, in the current section. False if it is already defined
+static bool asm_define_label(Assembler *as, int symbol) {
+    AsmObject *obj = as->obj;
+    if (obj->symbols[symbol].section >= 0 || (symbol < as->label_capacity && as->label_item[symbol] >= 0)) {
+        snprintf(obj->error, sizeof(obj->error), "the label '%s' is already defined", obj->symbols[symbol].name);
+        return false;
+    }
+    if (as->section == ASM_TEXT) {
+        asm_set_label_item(as, symbol, as->item_count);
+    } else {
+        obj->symbols[symbol].section = as->section;
+        obj->symbols[symbol].offset  = obj->sections[as->section].size;
     }
     return true;
 }
 
-static bool asm_instruction(Assembler *as, const char *mnemonic, const char *rest, int line, const char *text) {
-    if (as->section != ASM_TEXT) return asm_fail(as, line, "an instruction outside of the text section", text);
+// The bytes of data in the current section, which isn't the text
+static void asm_data(Assembler *as, const void *data, int size) {
+    asm_put(&as->obj->sections[as->section], data, size);
+}
 
-    AsmOperand ops[3];
-    int n = 0;
-    const char *p = asm_skip_spaces(rest);
-    while (*p && *p != ';' && n < 3) {
-        const char *end = p;
-        int depth = 0;
-        while (*end && *end != ';' && !(*end == ',' && depth == 0)) {
-            if (*end == '[') depth++;
-            if (*end == ']') depth--;
-            end++;
-        }
-        int length = (int)(end - p);
-        while (length > 0 && (p[length - 1] == '\n' || p[length - 1] == '\r')) length--;
-        if (!asm_parse_operand(p, length, &ops[n], as->scope)) return asm_fail(as, line, "an operand that the assembler doesn't know", text);
-        n++;
-        p = *end == ',' ? asm_skip_spaces(end + 1) : end;
-    }
+static void asm_data_zeros(Assembler *as, int count) {
+    AsmBytes *bytes = &as->obj->sections[as->section];
+    for (int i = 0; i < count; i++) asm_put_byte(bytes, 0);
+}
 
-    // Jumps to labels are sized later
-    bool is_jmp = strcmp(mnemonic, "jmp") == 0;
-    int  cc = mnemonic[0] == 'j' && !is_jmp ? asm_condition(mnemonic + 1) : -1;
-    if ((is_jmp || cc >= 0) && n == 1 && ops[0].kind == ASM_LABEL) {
-        asm_add_item(as, (AsmItem){ .start = as->item_bytes.size, .is_jump = true, .condition = is_jmp ? -1 : cc,
-                                    .target = asm_symbol(as->obj, ops[0].symbol), .is_short = true, .line = line });
+static void asm_data_align(Assembler *as, int align) {
+    if (align > as->obj->alignment[as->section]) as->obj->alignment[as->section] = align;
+    asm_align(&as->obj->sections[as->section], align, 0);
+}
+
+// The 64-bit address of the symbol, in the data
+static void asm_data_address(Assembler *as, int symbol) {
+    AsmBytes *bytes = &as->obj->sections[as->section];
+    asm_add_reloc(as->obj, (AsmReloc){ .section = as->section, .offset = bytes->size, .kind = ASM_RELOC_ABS64, .symbol = symbol });
+    asm_data_zeros(as, 8);
+}
+
+// Adds an instruction to the text. A jump to a label (jmp, or jcc with its condition 'cc') gets its size at the end.
+// False, with obj->error, if the operands don't fit the instruction
+static bool asm_emit(Assembler *as, AsmOp op, int cc, AsmOperand *ops, int n) {
+    if ((op == ASM_OP_JMP || op == ASM_OP_JCC) && n == 1 && ops[0].kind == ASM_LABEL) {
+        asm_add_item(as, (AsmItem){ .start = as->item_bytes.size, .is_jump = true, .condition = op == ASM_OP_JMP ? -1 : cc,
+                                    .target = ops[0].symbol, .is_short = true });
         return true;
     }
 
     AsmEncoder e = { .obj = as->obj, .rip_field = -1 };
-    if (!asm_encode(&e, mnemonic, ops, n)) return asm_fail(as, line, "an instruction that the assembler doesn't know", text);
+    if (!asm_encode(&e, op, cc, ops, n)) {
+        snprintf(as->obj->error, sizeof(as->obj->error), "the operands don't fit the instruction '%s'", asm_op_names[op]);
+        return false;
+    }
     enc_finish(&e);
 
-    AsmItem item = { .start = as->item_bytes.size, .size = e.size, .condition = -1, .reloc_start = as->pending_count, .reloc_count = e.reloc_count, .line = line };
+    AsmItem item = { .start = as->item_bytes.size, .size = e.size, .condition = -1, .reloc_start = as->pending_count, .reloc_count = e.reloc_count };
     for (int i = 0; i < e.reloc_count; i++) {
         AsmReloc r = e.relocs[i];
         r.offset += as->item_bytes.size;
@@ -911,7 +971,7 @@ static bool asm_finish_text(Assembler *as) {
         if (item->is_jump) {
             int target = item->target < as->label_capacity ? as->label_item[item->target] : -1;
             if (target < 0) {
-                snprintf(as->obj->error, sizeof(as->obj->error), "line %d: a jump to '%s', which isn't a label of the code", item->line, as->obj->symbols[item->target].name);
+                snprintf(as->obj->error, sizeof(as->obj->error), "a jump to '%s', which isn't a label of the code", as->obj->symbols[item->target].name);
                 free(offsets);
                 return false;
             }
@@ -948,12 +1008,111 @@ static bool asm_finish_text(Assembler *as) {
     return true;
 }
 
-// Assembles the text that x64_emit.c writes. On an error, obj->error says what and where
-bool x64_assemble(const char *source, int length, AsmObject *obj) {
-    memset(obj, 0, sizeof(*obj));
-    for (int s = 0; s < ASM_SECTION_COUNT; s++) obj->alignment[s] = s == ASM_TEXT ? 16 : 8;
+// Lays out the text, and checks that every symbol that is used is defined or is an extern. False, with obj->error, if not
+static bool asm_end(Assembler *as) {
+    AsmObject *obj = as->obj;
+    bool ok = asm_finish_text(as);
+    for (int s = 0; ok && s < obj->symbol_count; s++) {
+        AsmSymbol *symbol = &obj->symbols[s];
+        if (symbol->section < 0 && !symbol->is_extern) {
+            snprintf(obj->error, sizeof(obj->error), "'%s' is used, but it isn't defined or an extern", symbol->name);
+            ok = false;
+        }
+    }
+    free(as->items);
+    free(as->item_bytes.data);
+    free(as->pending);
+    free(as->label_item);
+    as->items = NULL;
+    as->item_bytes = (AsmBytes){0};
+    as->pending = NULL;
+    as->label_item = NULL;
+    return ok;
+}
 
-    Assembler as = { .obj = obj, .section = ASM_TEXT };
+//
+// Assembling a text, e.g an out.asm, or the runtime functions that x64_emit.c writes as text
+//
+
+static bool asm_fail(Assembler *as, int line, const char *message, const char *text) {
+    snprintf(as->obj->error, sizeof(as->obj->error), "line %d: %s: %.200s", line, message, text);
+    return false;
+}
+
+static bool asm_data_line(Assembler *as, const char *directive, const char *rest, int line, const char *text) {
+    if (strcmp(directive, "align") == 0) {
+        if (as->section == ASM_TEXT) return asm_fail(as, line, "align in the text section isn't supported", text);
+        asm_data_align(as, atoi(rest));
+        return true;
+    }
+    if (strcmp(directive, "times") == 0) {
+        // times N db 0
+        int count = atoi(rest);
+        const char *db = strstr(rest, "db");
+        if (!db) return asm_fail(as, line, "times only takes db", text);
+        uint8_t value = (uint8_t) atoi(db + 2);
+        for (int i = 0; i < count; i++) asm_data(as, &value, 1);
+        return true;
+    }
+
+    int size = strcmp(directive, "db") == 0 ? 1 : strcmp(directive, "dw") == 0 ? 2 : strcmp(directive, "dd") == 0 ? 4 : 8;
+    const char *p = rest;
+    while (*p) {
+        p = asm_skip_spaces(p);
+        const char *end = p;
+        while (*end && *end != ',') end++;
+        int length = (int)(end - p);
+        while (length > 0 && (p[length - 1] == ' ' || p[length - 1] == '\t' || p[length - 1] == '\n' || p[length - 1] == '\r')) length--;
+        if (length > 0) {
+            int64_t value;
+            if (asm_parse_number(p, length, &value)) {
+                asm_data(as, &value, size);   // Little endian: the low bytes first
+            } else if (size == 8) {
+                // The address of a symbol
+                char name[160];
+                asm_symbol_name(p, length, as->scope, name, sizeof(name));
+                asm_data_address(as, asm_symbol(as->obj, name));
+            } else {
+                return asm_fail(as, line, "a value that isn't a number", text);
+            }
+        }
+        p = *end ? end + 1 : end;
+    }
+    return true;
+}
+
+static bool asm_instruction(Assembler *as, const char *mnemonic, const char *rest, int line, const char *text) {
+    if (as->section != ASM_TEXT) return asm_fail(as, line, "an instruction outside of the text section", text);
+
+    AsmOp op;
+    int cc;
+    if (!asm_mnemonic(mnemonic, &op, &cc)) return asm_fail(as, line, "an instruction that the assembler doesn't know", text);
+
+    AsmOperand ops[3];
+    int n = 0;
+    const char *p = asm_skip_spaces(rest);
+    while (*p && *p != ';' && n < 3) {
+        const char *end = p;
+        int depth = 0;
+        while (*end && *end != ';' && !(*end == ',' && depth == 0)) {
+            if (*end == '[') depth++;
+            if (*end == ']') depth--;
+            end++;
+        }
+        int length = (int)(end - p);
+        while (length > 0 && (p[length - 1] == '\n' || p[length - 1] == '\r')) length--;
+        if (!asm_parse_operand(as->obj, p, length, &ops[n], as->scope)) return asm_fail(as, line, "an operand that the assembler doesn't know", text);
+        n++;
+        p = *end == ',' ? asm_skip_spaces(end + 1) : end;
+    }
+
+    if (!asm_emit(as, op, cc, ops, n)) return asm_fail(as, line, "an instruction that the assembler doesn't know", text);
+    return true;
+}
+
+// Reads the text into the assembler, after what it has. On an error, obj->error says what and where
+static bool asm_text(Assembler *as, const char *source, int length) {
+    AsmObject *obj = as->obj;
     int line_number = 0;
     const char *p = source;
     const char *end_of_source = source + length;
@@ -990,18 +1149,9 @@ bool x64_assemble(const char *source, int length, AsmObject *obj) {
         // A label
         if (line[0] != ' ' && line[0] != '\t' && line[n - 1] == ':') {
             char name[160];
-            asm_symbol_name(line, n - 1, as.scope, name, sizeof(name));
-            if (line[0] != '.') snprintf(as.scope, sizeof(as.scope), "%s", name);
-            int symbol = asm_symbol(obj, name);
-            if (obj->symbols[symbol].section >= 0 || (symbol < as.label_capacity && as.label_item[symbol] >= 0)) {
-                return asm_fail(&as, line_number, "a label that is already defined", name);
-            }
-            if (as.section == ASM_TEXT) {
-                asm_set_label_item(&as, symbol, as.item_count);
-            } else {
-                obj->symbols[symbol].section = as.section;
-                obj->symbols[symbol].offset  = obj->sections[as.section].size;
-            }
+            asm_symbol_name(line, n - 1, as->scope, name, sizeof(name));
+            if (line[0] != '.') snprintf(as->scope, sizeof(as->scope), "%s", name);
+            if (!asm_define_label(as, asm_symbol(obj, name))) return asm_fail(as, line_number, "a label that is already defined", name);
             continue;
         }
 
@@ -1017,8 +1167,8 @@ bool x64_assemble(const char *source, int length, AsmObject *obj) {
             int s = -1;
             for (int i = 0; i < ASM_SECTION_COUNT; i++) if (strcmp(rest, asm_section_names[i]) == 0) s = i;
             if (strcmp(rest, ".rodata") == 0) s = ASM_RDATA;
-            if (s < 0) return asm_fail(&as, line_number, "a section that the assembler doesn't know", rest);
-            as.section = s;
+            if (s < 0) return asm_fail(as, line_number, "a section that the assembler doesn't know", rest);
+            asm_set_section(as, s);
             continue;
         }
         if (strcmp(word, "extern") == 0 || strcmp(word, "global") == 0) {
@@ -1031,26 +1181,22 @@ bool x64_assemble(const char *source, int length, AsmObject *obj) {
         }
         if (strcmp(word, "db") == 0 || strcmp(word, "dw") == 0 || strcmp(word, "dd") == 0 || strcmp(word, "dq") == 0 ||
             strcmp(word, "times") == 0 || strcmp(word, "align") == 0) {
-            if (!asm_data_line(&as, word, rest, line_number, text)) return false;
+            if (!asm_data_line(as, word, rest, line_number, text)) return false;
             continue;
         }
-        if (!asm_instruction(&as, word, rest, line_number, text)) return false;
+        if (!asm_instruction(as, word, rest, line_number, text)) return false;
     }
-
-    if (!asm_finish_text(&as)) return false;
-
-    // Every symbol that is used is defined, or is an extern
-    for (int s = 0; s < obj->symbol_count; s++) {
-        AsmSymbol *symbol = &obj->symbols[s];
-        if (symbol->section < 0 && !symbol->is_extern) {
-            snprintf(obj->error, sizeof(obj->error), "'%s' is used, but it isn't defined or an extern", symbol->name);
-            return false;
-        }
-    }
-
-    free(as.items);
-    free(as.item_bytes.data);
-    free(as.pending);
-    free(as.label_item);
     return true;
+}
+
+// Assembles a text in the syntax that x64_emit.c writes for --dump, e.g for tools/linux/asm_driver.c. On an error,
+// obj->error says what and where
+bool x64_assemble(const char *source, int length, AsmObject *obj) {
+    Assembler as;
+    asm_begin(&as, obj);
+    if (!asm_text(&as, source, length)) {
+        asm_end(&as);
+        return false;
+    }
+    return asm_end(&as);
 }

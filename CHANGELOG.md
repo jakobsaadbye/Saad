@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* The x64 backend makes the machine code directly: x64_emit.c gives the assembler each instruction as an opcode and its
+  operands, instead of writing assembly text that the assembler then read again. The programs are the same, byte for
+  byte, and a build takes less time, e.g 0.18 s instead of 0.32 s for `examples/blog/server.sd`. `build/out.asm` is only
+  written with `saad build --dump` now, as a listing that `x64_assemble()` can read again (docs/backend.md)
 * `os` names: the functions that give information start with `get`, and names aren't shortened.
   `os.makeDir` is `os.makeDirectory` and `os.listDir` is `os.listDirectory`
 * `os.Path`, a newtype of `string` for paths, which the functions of `os` take and give. A string written in the program is

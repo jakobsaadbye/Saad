@@ -1,6 +1,6 @@
 //////////////////////////////////////////////////////////////////////////////////////////
 //
-// x64 backend (Win64 ABI, NASM syntax)
+// x64 backend (Win64 ABI): instructions for the assembler of x64_asm.c, as an AsmOp and operands
 //
 // Register usage
 // --------------
@@ -125,11 +125,15 @@ typedef struct X64DebugFunction {
 typedef struct X64Emitter {
     IrModule       *module;
     bool            debug;          // Labels for the debug information (debug_functions)
-    bool            dump;           // The registers of each function as text, in regalloc_dump
+    bool            dump;           // The registers of each function, and the listing of the code, as text
     IrArray(X64DebugFunction) debug_functions;
     int             next_debug_label;
     TargetDesc      target;
-    StringBuilder   text;
+    Assembler       as;             // The machine code is made right away, without a text (x64_asm.c)
+    AsmObject      *obj;
+    int            *global_symbols; // The symbol of each IR global in obj, or -1 until it is used
+    bool            failed;         // An instruction the encoder couldn't make, in obj->error
+    StringBuilder   listing;        // With dump: the code as text, for build/out.asm
     StringBuilder   regalloc_dump;
     IrArray(X64FloatConstant) float_constants;
 
@@ -144,36 +148,128 @@ typedef struct X64Emitter {
     IrBlock        *next_block;     // Block emitted after the current one (for fall-through)
 } X64Emitter;
 
-static void x64_line(X64Emitter *x, const char *mnemonic, const char *format, ...) {
-    // "\t%-12s" by hand, as printf is slow at it and there is a line for each instruction
-    int length = (int) strlen(mnemonic);
-    sb_copy(&x->text, "\t", 1);
-    sb_copy(&x->text, (char *) mnemonic, length);
-    if (length < 12) sb_copy(&x->text, "            ", 12 - length);
-    if (format && format[0]) {
-        va_list args;
-        va_start(args, format);
-        sb_vappend(&x->text, format, args);
-        va_end(args);
+// The text of an instruction, for the listing of --dump (build/out.asm), which x64_assemble() can read again
+
+static void asm_format_operand(StringBuilder *sb, AsmObject *obj, const AsmOperand *op) {
+    static const char *sizes[9] = { "", "byte ", "word ", "", "dword ", "", "", "", "qword " };
+    switch (op->kind) {
+    case ASM_REG: {
+        const char *const *names = op->width == 1 ? asm_reg8 : op->width == 2 ? asm_reg16 : op->width == 4 ? asm_reg32 : asm_reg64;
+        sb_append(sb, "%s", names[op->reg]);
+        return;
     }
-    sb_copy(&x->text, "\n", 1);
+    case ASM_XMM:   sb_append(sb, "xmm%d", op->reg); return;
+    case ASM_IMM:   sb_append(sb, "%lld", (long long) op->imm); return;
+    case ASM_LABEL: sb_append(sb, "$%s", obj->symbols[op->symbol].name); return;
+    case ASM_MEM:
+        sb_append(sb, "%s[", op->width >= 1 && op->width <= 8 ? sizes[op->width] : "");
+        if (op->base < 0) {
+            sb_append(sb, "rel $%s", obj->symbols[op->symbol].name);
+        } else {
+            sb_append(sb, "%s", asm_reg64[op->base]);
+            if (op->index >= 0) sb_append(sb, " + %s", asm_reg64[op->index]);
+        }
+        if (op->disp) sb_append(sb, "%+lld", (long long) op->disp);
+        sb_append(sb, "]");
+        return;
+    case ASM_NONE:
+        return;
+    }
 }
 
-static void x64_label(X64Emitter *x, const char *format, ...) {
-    va_list args;
-    va_start(args, format);
-    sb_vappend(&x->text, format, args);
-    va_end(args);
-    sb_append(&x->text, ":\n");
+static void asm_format_instruction(StringBuilder *sb, AsmObject *obj, AsmOp op, int cc, const AsmOperand *ops, int n) {
+    char mnemonic[16];
+    if (op == ASM_OP_SETCC || op == ASM_OP_JCC) snprintf(mnemonic, sizeof(mnemonic), "%s%s", asm_op_names[op], asm_condition_names[cc & 15]);
+    else                                         snprintf(mnemonic, sizeof(mnemonic), "%s", asm_op_names[op]);
+    sb_append(sb, "\t%-12s", mnemonic);
+    for (int i = 0; i < n; i++) {
+        if (i > 0) sb_append(sb, ", ");
+        asm_format_operand(sb, obj, &ops[i]);
+    }
+    sb_append(sb, "\n");
 }
 
-static const char *x64_symbol(X64Emitter *x, int global) {
-    // '$' makes NASM treat the name as an identifier even if it collides with a keyword (e.g a function named 'add')
-    static char buffers[4][160];
-    static int  next = 0;
-    char *buffer = buffers[next++ & 3];
-    snprintf(buffer, 160, "$%s", x->module->globals.items[global]->name);
-    return buffer;
+//////////////////////////////////////////////////////////////////////////////////////////
+// Operands and instructions. The emitter gives the assembler (x64_asm.c) each instruction as an AsmOp and its operands,
+// so no text is written and read again
+//////////////////////////////////////////////////////////////////////////////////////////
+
+// The conditions of jcc and setcc
+enum { X64_CC_O, X64_CC_NO, X64_CC_B, X64_CC_AE, X64_CC_E, X64_CC_NE, X64_CC_BE, X64_CC_A,
+       X64_CC_S, X64_CC_NS, X64_CC_P, X64_CC_NP, X64_CC_L, X64_CC_GE, X64_CC_LE, X64_CC_G };
+
+// A register: a general one at a width in bytes (1, 2, 4, 8), or an xmm register
+static AsmOperand x64_r(int reg, int width) {
+    AsmOperand op = { .kind = ASM_REG, .base = -1, .index = -1, .symbol = -1 };
+    if (x64_is_xmm(reg)) {
+        op.kind  = ASM_XMM;
+        op.reg   = reg - X64_XMM0;
+        op.width = 16;
+        return op;
+    }
+    op.reg   = reg;
+    op.width = width;
+    op.high8 = width == 1 && reg >= 4 && reg <= 7;   // spl, bpl, sil, dil
+    return op;
+}
+
+// [base + disp], of 'width' bytes (0 when the other operand says it)
+static AsmOperand x64_m(int base, int disp, int width) {
+    return (AsmOperand){ .kind = ASM_MEM, .base = base, .index = -1, .disp = disp, .width = width, .symbol = -1 };
+}
+
+// [base + index]
+static AsmOperand x64_mi(int base, int index) {
+    return (AsmOperand){ .kind = ASM_MEM, .base = base, .index = index, .symbol = -1 };
+}
+
+// [rel symbol + disp]
+static AsmOperand x64_rip(int symbol, int disp, int width) {
+    return (AsmOperand){ .kind = ASM_MEM, .base = -1, .index = -1, .disp = disp, .width = width, .symbol = symbol };
+}
+
+static AsmOperand x64_i(int64_t imm) {
+    return (AsmOperand){ .kind = ASM_IMM, .base = -1, .index = -1, .imm = imm, .symbol = -1 };
+}
+
+static AsmOperand x64_l(int symbol) {
+    return (AsmOperand){ .kind = ASM_LABEL, .base = -1, .index = -1, .symbol = symbol };
+}
+
+static void x64_emit_op(X64Emitter *x, AsmOp op, int cc, AsmOperand *ops, int n) {
+    if (x->dump) asm_format_instruction(&x->listing, x->obj, op, cc, ops, n);
+    if (!x->failed && !asm_emit(&x->as, op, cc, ops, n)) x->failed = true;
+}
+
+static void x64_0(X64Emitter *x, AsmOp op)                             { x64_emit_op(x, op, -1, NULL, 0); }
+static void x64_1(X64Emitter *x, AsmOp op, AsmOperand a)               { x64_emit_op(x, op, -1, &a, 1); }
+static void x64_2(X64Emitter *x, AsmOp op, AsmOperand a, AsmOperand b) { AsmOperand ops[2] = { a, b }; x64_emit_op(x, op, -1, ops, 2); }
+static void x64_setcc(X64Emitter *x, int cc, AsmOperand a)             { x64_emit_op(x, ASM_OP_SETCC, cc, &a, 1); }
+static void x64_jmp(X64Emitter *x, int label)                          { AsmOperand a = x64_l(label); x64_emit_op(x, ASM_OP_JMP, -1, &a, 1); }
+static void x64_jcc(X64Emitter *x, int cc, int label)                  { AsmOperand a = x64_l(label); x64_emit_op(x, ASM_OP_JCC, cc, &a, 1); }
+
+// The symbol of a name, e.g __float3
+static int x64_named_symbol(X64Emitter *x, const char *name) {
+    return asm_symbol(x->obj, name);
+}
+
+// The symbol of an IR global, e.g a function or a string
+static int x64_global_symbol(X64Emitter *x, int global) {
+    if (x->global_symbols[global] < 0) x->global_symbols[global] = asm_symbol(x->obj, x->module->globals.items[global]->name);
+    return x->global_symbols[global];
+}
+
+// A label of the code of the current function, e.g 'main.L3' of block 3: kind L, number 3
+static int x64_local_symbol(X64Emitter *x, const char *kind, int number) {
+    char name[256];
+    snprintf(name, sizeof(name), "%s.%s%d", x->module->globals.items[x->func->global]->name, kind, number);
+    return asm_symbol(x->obj, name);
+}
+
+// Puts the label of the symbol here
+static void x64_place(X64Emitter *x, int symbol) {
+    if (x->dump) sb_append(&x->listing, "$%s:\n", x->obj->symbols[symbol].name);
+    if (!x->failed && !asm_define_label(&x->as, symbol)) x->failed = true;
 }
 
 static int x64_float_constant(X64Emitter *x, double value, int size) {
@@ -192,6 +288,13 @@ static int x64_float_constant(X64Emitter *x, double value, int size) {
     X64FloatConstant c = { bits, size, x->float_constants.count };
     ir_array_push(x->float_constants, c);
     return c.id;
+}
+
+// The symbol of a float constant, __float<id>
+static int x64_float_symbol(X64Emitter *x, int id) {
+    char name[32];
+    snprintf(name, sizeof(name), "__float%d", id);
+    return x64_named_symbol(x, name);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -215,26 +318,13 @@ static int x64_width(IrType type) {
     return size > 0 ? size : 8;
 }
 
-static const char *x64_size_keyword(int width) {
-    switch (width) {
-    case 1:  return "byte";
-    case 2:  return "word";
-    case 4:  return "dword";
-    default: return "qword";
-    }
-}
-
 // Returns the register holding 'vreg', loading it into 'scratch' if it is spilled
 static int x64_use(X64Emitter *x, int vreg, int scratch) {
     Location loc = x64_loc(x, vreg);
     if (loc.kind == LOCATION_REG) return loc.reg;
     assert(loc.kind == LOCATION_SPILL);
     int offset = x64_spill_offset(x, loc.spill_slot);
-    if (x64_is_xmm(scratch)) {
-        x64_line(x, "movsd", "%s, qword [rbp%+d]", x64_reg(scratch, 8), offset);
-    } else {
-        x64_line(x, "mov", "%s, qword [rbp%+d]", x64_reg(scratch, 8), offset);
-    }
+    x64_2(x, x64_is_xmm(scratch) ? ASM_OP_MOVSD : ASM_OP_MOV, x64_r(scratch, 8), x64_m(X64_RBP, offset, 8));
     return scratch;
 }
 
@@ -249,40 +339,29 @@ static void x64_finish_def(X64Emitter *x, int vreg, int reg) {
     Location loc = x64_loc(x, vreg);
     if (loc.kind != LOCATION_SPILL) return;
     int offset = x64_spill_offset(x, loc.spill_slot);
-    if (x64_is_xmm(reg)) {
-        x64_line(x, "movsd", "qword [rbp%+d], %s", offset, x64_reg(reg, 8));
-    } else {
-        x64_line(x, "mov", "qword [rbp%+d], %s", offset, x64_reg(reg, 8));
-    }
+    x64_2(x, x64_is_xmm(reg) ? ASM_OP_MOVSD : ASM_OP_MOV, x64_m(X64_RBP, offset, 8), x64_r(reg, 8));
 }
 
 // Full register copy (upper bits of narrow values are don't-care)
 static void x64_move_reg(X64Emitter *x, int dst, int src) {
     if (dst == src) return;
-    if (x64_is_xmm(dst) && x64_is_xmm(src))       x64_line(x, "movaps", "%s, %s", x64_reg(dst, 8), x64_reg(src, 8));
-    else if (x64_is_xmm(dst))                     x64_line(x, "movq", "%s, %s", x64_reg(dst, 8), x64_reg(src, 8));
-    else if (x64_is_xmm(src))                     x64_line(x, "movq", "%s, %s", x64_reg(dst, 8), x64_reg(src, 8));
-    else                                          x64_line(x, "mov", "%s, %s", x64_reg(dst, 8), x64_reg(src, 8));
+    if (x64_is_xmm(dst) && x64_is_xmm(src))     x64_2(x, ASM_OP_MOVAPS, x64_r(dst, 8), x64_r(src, 8));
+    else if (x64_is_xmm(dst) || x64_is_xmm(src)) x64_2(x, ASM_OP_MOVQ, x64_r(dst, 8), x64_r(src, 8));
+    else                                         x64_2(x, ASM_OP_MOV, x64_r(dst, 8), x64_r(src, 8));
 }
 
-// Formats the memory operand of a LOAD / STORE. 'scratch' is used if the base vreg is spilled
-static void x64_address(X64Emitter *x, IrAddr addr, int scratch, char *out, int out_size) {
+// The memory operand of a LOAD / STORE, of 'width' bytes. 'scratch' is used if the base vreg is spilled
+static AsmOperand x64_address(X64Emitter *x, IrAddr addr, int scratch, int width) {
     switch (addr.kind) {
     case IR_ADDR_SLOT:
-        snprintf(out, out_size, "[rbp%+d]", x->slot_offsets[addr.base] + addr.offset);
-        return;
+        return x64_m(X64_RBP, x->slot_offsets[addr.base] + addr.offset, width);
     case IR_ADDR_GLOBAL:
-        if (addr.offset) snprintf(out, out_size, "[rel %s%+d]", x64_symbol(x, addr.base), addr.offset);
-        else             snprintf(out, out_size, "[rel %s]", x64_symbol(x, addr.base));
-        return;
-    case IR_ADDR_VREG: {
-        int base = x64_use(x, addr.base, scratch);
-        if (addr.offset) snprintf(out, out_size, "[%s%+d]", x64_reg(base, 8), addr.offset);
-        else             snprintf(out, out_size, "[%s]", x64_reg(base, 8));
-        return;
-    }
+        return x64_rip(x64_global_symbol(x, addr.base), addr.offset, width);
+    case IR_ADDR_VREG:
+        return x64_m(x64_use(x, addr.base, scratch), addr.offset, width);
     default:
         assert(false);
+        return x64_i(0);
     }
 }
 
@@ -325,16 +404,16 @@ static void x64_emit_move(X64Emitter *x, MoveOperand dst, MoveOperand src) {
         return;
     }
     if (dst.kind == MOVE_REG && src.kind == MOVE_MEM) {
-        x64_line(x, x64_is_xmm(dst.reg) ? "movsd" : "mov", "%s, qword [%s%+d]", x64_reg(dst.reg, 8), x64_reg(src.reg, 8), src.offset);
+        x64_2(x, x64_is_xmm(dst.reg) ? ASM_OP_MOVSD : ASM_OP_MOV, x64_r(dst.reg, 8), x64_m(src.reg, src.offset, 8));
         return;
     }
     if (dst.kind == MOVE_REG && src.kind == MOVE_IMM) {
         assert(!x64_is_xmm(dst.reg));
-        x64_line(x, "mov", "%s, %lld", x64_reg(dst.reg, 8), (long long) src.imm);
+        x64_2(x, ASM_OP_MOV, x64_r(dst.reg, 8), x64_i(src.imm));
         return;
     }
     if (dst.kind == MOVE_MEM && src.kind == MOVE_REG) {
-        x64_line(x, x64_is_xmm(src.reg) ? "movsd" : "mov", "qword [%s%+d], %s", x64_reg(dst.reg, 8), dst.offset, x64_reg(src.reg, 8));
+        x64_2(x, x64_is_xmm(src.reg) ? ASM_OP_MOVSD : ASM_OP_MOV, x64_m(dst.reg, dst.offset, 8), x64_r(src.reg, 8));
         return;
     }
     // memory/immediate -> memory goes through r11
@@ -401,7 +480,8 @@ typedef struct X64CallArg {
     bool        is_vararg;
 } X64CallArg;
 
-static void x64_emit_call_with_args(X64Emitter *x, X64CallArg *args, int count, const char *target) {
+// Calls 'target': a symbol (a label operand), or rax for an indirect call
+static void x64_emit_call_with_args(X64Emitter *x, X64CallArg *args, int count, AsmOperand target) {
     Move moves[64];
     int  move_count = 0;
     assert(count * 2 <= 64);
@@ -421,7 +501,7 @@ static void x64_emit_call_with_args(X64Emitter *x, X64CallArg *args, int count, 
     }
 
     x64_parallel_move(x, moves, move_count);
-    x64_line(x, "call", "%s", target);
+    x64_1(x, ASM_OP_CALL, target);
 }
 
 static void x64_emit_call(X64Emitter *x, IrInst *inst) {
@@ -441,7 +521,8 @@ static void x64_emit_call(X64Emitter *x, IrInst *inst) {
         args[i].is_vararg = call->arg_is_vararg[i];
     }
 
-    x64_emit_call_with_args(x, args, call->arg_count, call->callee_kind == IR_CALLEE_VREG ? "rax" : x64_symbol(x, call->callee));
+    AsmOperand target = call->callee_kind == IR_CALLEE_VREG ? x64_r(X64_RAX, 8) : x64_l(x64_global_symbol(x, call->callee));
+    x64_emit_call_with_args(x, args, call->arg_count, target);
 
     if (inst->dst != IR_NO_VREG) {
         int result = ir_type_is_float(call->return_type) ? X64_XMM0 : X64_RAX;
@@ -453,19 +534,19 @@ static void x64_emit_call(X64Emitter *x, IrInst *inst) {
 // Instructions
 //////////////////////////////////////////////////////////////////////////////////////////
 
-static const char *x64_icmp_cc(IrCmp cmp) {
+static int x64_icmp_cc(IrCmp cmp) {
     switch (cmp) {
-    case IR_CMP_EQ:  return "e";
-    case IR_CMP_NE:  return "ne";
-    case IR_CMP_SLT: return "l";
-    case IR_CMP_SLE: return "le";
-    case IR_CMP_SGT: return "g";
-    case IR_CMP_SGE: return "ge";
-    case IR_CMP_ULT: return "b";
-    case IR_CMP_ULE: return "be";
-    case IR_CMP_UGT: return "a";
-    case IR_CMP_UGE: return "ae";
-    default: assert(false); return "?";
+    case IR_CMP_EQ:  return X64_CC_E;
+    case IR_CMP_NE:  return X64_CC_NE;
+    case IR_CMP_SLT: return X64_CC_L;
+    case IR_CMP_SLE: return X64_CC_LE;
+    case IR_CMP_SGT: return X64_CC_G;
+    case IR_CMP_SGE: return X64_CC_GE;
+    case IR_CMP_ULT: return X64_CC_B;
+    case IR_CMP_ULE: return X64_CC_BE;
+    case IR_CMP_UGT: return X64_CC_A;
+    case IR_CMP_UGE: return X64_CC_AE;
+    default: assert(false); return X64_CC_E;
     }
 }
 
@@ -477,29 +558,29 @@ static void x64_emit_int_binop(X64Emitter *x, IrInst *inst) {
     int b = x64_use(x, inst->b, X64_R11);
     int d = x64_def(x, inst->dst, X64_R10);
 
-    const char *op = NULL;
+    AsmOp op = ASM_OP_ADD;
     switch (inst->op) {
-    case IR_ADD: op = "add";  break;
-    case IR_SUB: op = "sub";  break;
-    case IR_MUL: op = "imul"; break;
-    case IR_AND: op = "and";  break;
-    case IR_OR:  op = "or";   break;
-    case IR_XOR: op = "xor";  break;
+    case IR_ADD: op = ASM_OP_ADD;  break;
+    case IR_SUB: op = ASM_OP_SUB;  break;
+    case IR_MUL: op = ASM_OP_IMUL; break;
+    case IR_AND: op = ASM_OP_AND;  break;
+    case IR_OR:  op = ASM_OP_OR;   break;
+    case IR_XOR: op = ASM_OP_XOR;  break;
     default: assert(false);
     }
 
     // d never shares a register with b (see the regalloc invariant), so this is safe
-    if (d != a) x64_line(x, "mov", "%s, %s", x64_reg(d, width), x64_reg(a, width));
-    x64_line(x, op, "%s, %s", x64_reg(d, width), x64_reg(b, width));
+    if (d != a) x64_2(x, ASM_OP_MOV, x64_r(d, width), x64_r(a, width));
+    x64_2(x, op, x64_r(d, width), x64_r(b, width));
     x64_finish_def(x, inst->dst, d);
 }
 
 // Moves 'src' into 'dst' extended to (at least) 32 bits
 static void x64_extend_to_32(X64Emitter *x, int dst, int src, int width, bool is_signed) {
     if (width == 1 || width == 2) {
-        x64_line(x, is_signed ? "movsx" : "movzx", "%s, %s", x64_reg(dst, 4), x64_reg(src, width));
+        x64_2(x, is_signed ? ASM_OP_MOVSX : ASM_OP_MOVZX, x64_r(dst, 4), x64_r(src, width));
     } else if (dst != src) {
-        x64_line(x, "mov", "%s, %s", x64_reg(dst, width), x64_reg(src, width));
+        x64_2(x, ASM_OP_MOV, x64_r(dst, width), x64_r(src, width));
     }
 }
 
@@ -518,12 +599,12 @@ static void x64_emit_divide(X64Emitter *x, IrInst *inst) {
         b = X64_R11;
     }
 
-    if (is_signed) x64_line(x, width == 8 ? "cqo" : "cdq", "");
-    else           x64_line(x, "xor", "edx, edx");
-    x64_line(x, is_signed ? "idiv" : "div", "%s", x64_reg(b, width));
+    if (is_signed) x64_0(x, width == 8 ? ASM_OP_CQO : ASM_OP_CDQ);
+    else           x64_2(x, ASM_OP_XOR, x64_r(X64_RDX, 4), x64_r(X64_RDX, 4));
+    x64_1(x, is_signed ? ASM_OP_IDIV : ASM_OP_DIV, x64_r(b, width));
 
     int d = x64_def(x, inst->dst, X64_R10);
-    x64_line(x, "mov", "%s, %s", x64_reg(d, width), x64_reg(is_rem ? X64_RDX : X64_RAX, width));
+    x64_2(x, ASM_OP_MOV, x64_r(d, width), x64_r(is_rem ? X64_RDX : X64_RAX, width));
     x64_finish_def(x, inst->dst, d);
 }
 
@@ -532,22 +613,22 @@ static void x64_emit_shift(X64Emitter *x, IrInst *inst) {
     int width = size < 4 ? 4 : size;
 
     int b = x64_use(x, inst->b, X64_R11);
-    x64_line(x, "mov", "ecx, %s", x64_reg(b, 4));
+    x64_2(x, ASM_OP_MOV, x64_r(X64_RCX, 4), x64_r(b, 4));
 
     int a = x64_use(x, inst->a, X64_R10);
     int d = x64_def(x, inst->dst, X64_R10);
 
-    const char *op = "shl";
-    if (inst->op == IR_LSHR) op = "shr";
-    if (inst->op == IR_ASHR) op = "sar";
+    AsmOp op = ASM_OP_SHL;
+    if (inst->op == IR_LSHR) op = ASM_OP_SHR;
+    if (inst->op == IR_ASHR) op = ASM_OP_SAR;
 
     if (inst->op == IR_SHL) {
-        if (d != a) x64_line(x, "mov", "%s, %s", x64_reg(d, width), x64_reg(a, width));
+        if (d != a) x64_2(x, ASM_OP_MOV, x64_r(d, width), x64_r(a, width));
     } else {
         // Right shifts read the upper bits, so narrow values are extended first
         x64_extend_to_32(x, d, a, size, inst->op == IR_ASHR);
     }
-    x64_line(x, op, "%s, cl", x64_reg(d, width));
+    x64_2(x, op, x64_r(d, width), x64_r(X64_RCX, 1));
     x64_finish_def(x, inst->dst, d);
 }
 
@@ -557,46 +638,47 @@ static void x64_emit_float_binop(X64Emitter *x, IrInst *inst) {
     int b = x64_use(x, inst->b, X64_XMM15);
     int d = x64_def(x, inst->dst, X64_XMM14);
 
-    const char *op = NULL;
+    AsmOp op = ASM_OP_ADDSD;
     switch (inst->op) {
-    case IR_FADD: op = is_double ? "addsd" : "addss"; break;
-    case IR_FSUB: op = is_double ? "subsd" : "subss"; break;
-    case IR_FMUL: op = is_double ? "mulsd" : "mulss"; break;
-    case IR_FDIV: op = is_double ? "divsd" : "divss"; break;
+    case IR_FADD: op = is_double ? ASM_OP_ADDSD : ASM_OP_ADDSS; break;
+    case IR_FSUB: op = is_double ? ASM_OP_SUBSD : ASM_OP_SUBSS; break;
+    case IR_FMUL: op = is_double ? ASM_OP_MULSD : ASM_OP_MULSS; break;
+    case IR_FDIV: op = is_double ? ASM_OP_DIVSD : ASM_OP_DIVSS; break;
     default: assert(false);
     }
 
     x64_move_reg(x, d, a);
-    x64_line(x, op, "%s, %s", x64_reg(d, 8), x64_reg(b, 8));
+    x64_2(x, op, x64_r(d, 8), x64_r(b, 8));
     x64_finish_def(x, inst->dst, d);
 }
 
 static void x64_emit_fcmp(X64Emitter *x, IrInst *inst) {
-    const char *ucomis = inst->type == IR_F64 ? "ucomisd" : "ucomiss";
+    AsmOp ucomis = inst->type == IR_F64 ? ASM_OP_UCOMISD : ASM_OP_UCOMISS;
     int a = x64_use(x, inst->a, X64_XMM14);
     int b = x64_use(x, inst->b, X64_XMM15);
     int d = x64_def(x, inst->dst, X64_R10);
-    const char *d8 = x64_reg(d, 1);
+    AsmOperand d8 = x64_r(d, 1);
+    AsmOperand al = x64_r(X64_RAX, 1);
 
     // ucomis sets ZF, PF and CF to 1 when the operands are unordered (NaN). The predicates below
     // are chosen so that the unordered case gives the right answer
     switch (inst->cmp) {
     case IR_CMP_OEQ:
-        x64_line(x, ucomis, "%s, %s", x64_reg(a, 8), x64_reg(b, 8));
-        x64_line(x, "sete", "%s", d8);
-        x64_line(x, "setnp", "al");
-        x64_line(x, "and", "%s, al", d8);
+        x64_2(x, ucomis, x64_r(a, 8), x64_r(b, 8));
+        x64_setcc(x, X64_CC_E, d8);
+        x64_setcc(x, X64_CC_NP, al);
+        x64_2(x, ASM_OP_AND, d8, al);
         break;
     case IR_CMP_UNE:
-        x64_line(x, ucomis, "%s, %s", x64_reg(a, 8), x64_reg(b, 8));
-        x64_line(x, "setne", "%s", d8);
-        x64_line(x, "setp", "al");
-        x64_line(x, "or", "%s, al", d8);
+        x64_2(x, ucomis, x64_r(a, 8), x64_r(b, 8));
+        x64_setcc(x, X64_CC_NE, d8);
+        x64_setcc(x, X64_CC_P, al);
+        x64_2(x, ASM_OP_OR, d8, al);
         break;
-    case IR_CMP_OGT: x64_line(x, ucomis, "%s, %s", x64_reg(a, 8), x64_reg(b, 8)); x64_line(x, "seta",  "%s", d8); break;
-    case IR_CMP_OGE: x64_line(x, ucomis, "%s, %s", x64_reg(a, 8), x64_reg(b, 8)); x64_line(x, "setae", "%s", d8); break;
-    case IR_CMP_OLT: x64_line(x, ucomis, "%s, %s", x64_reg(b, 8), x64_reg(a, 8)); x64_line(x, "seta",  "%s", d8); break;
-    case IR_CMP_OLE: x64_line(x, ucomis, "%s, %s", x64_reg(b, 8), x64_reg(a, 8)); x64_line(x, "setae", "%s", d8); break;
+    case IR_CMP_OGT: x64_2(x, ucomis, x64_r(a, 8), x64_r(b, 8)); x64_setcc(x, X64_CC_A,  d8); break;
+    case IR_CMP_OGE: x64_2(x, ucomis, x64_r(a, 8), x64_r(b, 8)); x64_setcc(x, X64_CC_AE, d8); break;
+    case IR_CMP_OLT: x64_2(x, ucomis, x64_r(b, 8), x64_r(a, 8)); x64_setcc(x, X64_CC_A,  d8); break;
+    case IR_CMP_OLE: x64_2(x, ucomis, x64_r(b, 8), x64_r(a, 8)); x64_setcc(x, X64_CC_AE, d8); break;
     default: assert(false);
     }
     x64_finish_def(x, inst->dst, d);
@@ -615,82 +697,82 @@ static void x64_emit_conversion(X64Emitter *x, IrInst *inst) {
 
     switch (inst->op) {
     case IR_SEXT:
-        if (fs == 4) x64_line(x, "movsxd", "%s, %s", x64_reg(d, 8), x64_reg(a, 4));
-        else         x64_line(x, "movsx", "%s, %s", x64_reg(d, ts < 4 ? 4 : ts), x64_reg(a, fs));
+        if (fs == 4) x64_2(x, ASM_OP_MOVSXD, x64_r(d, 8), x64_r(a, 4));
+        else         x64_2(x, ASM_OP_MOVSX, x64_r(d, ts < 4 ? 4 : ts), x64_r(a, fs));
         break;
     case IR_ZEXT:
-        if (fs == 4) x64_line(x, "mov", "%s, %s", x64_reg(d, 4), x64_reg(a, 4)); // 32-bit writes zero the upper half
-        else         x64_line(x, "movzx", "%s, %s", x64_reg(d, 4), x64_reg(a, fs));
+        if (fs == 4) x64_2(x, ASM_OP_MOV, x64_r(d, 4), x64_r(a, 4)); // 32-bit writes zero the upper half
+        else         x64_2(x, ASM_OP_MOVZX, x64_r(d, 4), x64_r(a, fs));
         break;
     case IR_TRUNC:
         // Only the low bits of narrow values are defined, so truncation is a plain copy
-        if (d != a) x64_line(x, "mov", "%s, %s", x64_reg(d, 4), x64_reg(a, 4));
+        if (d != a) x64_2(x, ASM_OP_MOV, x64_r(d, 4), x64_r(a, 4));
         break;
     case IR_SITOFP:
     case IR_UITOFP: {
-        const char *cvt = to == IR_F64 ? "cvtsi2sd" : "cvtsi2ss";
+        AsmOp cvt = to == IR_F64 ? ASM_OP_CVTSI2SD : ASM_OP_CVTSI2SS;
         bool is_signed = inst->op == IR_SITOFP;
         if (fs < 4) {
-            x64_line(x, is_signed ? "movsx" : "movzx", "r11d, %s", x64_reg(a, fs));
-            x64_line(x, cvt, "%s, r11d", x64_reg(d, 8));
+            x64_2(x, is_signed ? ASM_OP_MOVSX : ASM_OP_MOVZX, x64_r(X64_R11, 4), x64_r(a, fs));
+            x64_2(x, cvt, x64_r(d, 8), x64_r(X64_R11, 4));
         } else if (fs == 4 && !is_signed) {
-            x64_line(x, "mov", "r11d, %s", x64_reg(a, 4)); // zero extend, then convert as a (positive) 64-bit value
-            x64_line(x, cvt, "%s, r11", x64_reg(d, 8));
+            x64_2(x, ASM_OP_MOV, x64_r(X64_R11, 4), x64_r(a, 4)); // zero extend, then convert as a (positive) 64-bit value
+            x64_2(x, cvt, x64_r(d, 8), x64_r(X64_R11, 8));
         } else if (fs == 8 && !is_signed) {
             // u64 -> float: values >= 2^63 are halved (keeping the lowest bit for rounding), converted and doubled
-            int big  = x->next_local_label++;
-            int done = x->next_local_label++;
-            x64_line(x, "test", "%s, %s", x64_reg(a, 8), x64_reg(a, 8));
-            x64_line(x, "js", ".Lx%d", big);
-            x64_line(x, cvt, "%s, %s", x64_reg(d, 8), x64_reg(a, 8));
-            x64_line(x, "jmp", ".Lx%d", done);
-            x64_label(x, ".Lx%d", big);
-            x64_line(x, "mov", "r11, %s", x64_reg(a, 8));
-            x64_line(x, "shr", "r11, 1");
-            x64_line(x, "mov", "rax, %s", x64_reg(a, 8));
-            x64_line(x, "and", "eax, 1");
-            x64_line(x, "or", "r11, rax");
-            x64_line(x, cvt, "%s, r11", x64_reg(d, 8));
-            x64_line(x, to == IR_F64 ? "addsd" : "addss", "%s, %s", x64_reg(d, 8), x64_reg(d, 8));
-            x64_label(x, ".Lx%d", done);
+            int big  = x64_local_symbol(x, "Lx", x->next_local_label++);
+            int done = x64_local_symbol(x, "Lx", x->next_local_label++);
+            x64_2(x, ASM_OP_TEST, x64_r(a, 8), x64_r(a, 8));
+            x64_jcc(x, X64_CC_S, big);
+            x64_2(x, cvt, x64_r(d, 8), x64_r(a, 8));
+            x64_jmp(x, done);
+            x64_place(x, big);
+            x64_2(x, ASM_OP_MOV, x64_r(X64_R11, 8), x64_r(a, 8));
+            x64_2(x, ASM_OP_SHR, x64_r(X64_R11, 8), x64_i(1));
+            x64_2(x, ASM_OP_MOV, x64_r(X64_RAX, 8), x64_r(a, 8));
+            x64_2(x, ASM_OP_AND, x64_r(X64_RAX, 4), x64_i(1));
+            x64_2(x, ASM_OP_OR, x64_r(X64_R11, 8), x64_r(X64_RAX, 8));
+            x64_2(x, cvt, x64_r(d, 8), x64_r(X64_R11, 8));
+            x64_2(x, to == IR_F64 ? ASM_OP_ADDSD : ASM_OP_ADDSS, x64_r(d, 8), x64_r(d, 8));
+            x64_place(x, done);
         } else {
-            x64_line(x, cvt, "%s, %s", x64_reg(d, 8), x64_reg(a, fs));
+            x64_2(x, cvt, x64_r(d, 8), x64_r(a, fs));
         }
         break;
     }
     case IR_FPTOSI:
     case IR_FPTOUI: {
-        const char *cvt = from == IR_F64 ? "cvttsd2si" : "cvttss2si";
+        AsmOp cvt = from == IR_F64 ? ASM_OP_CVTTSD2SI : ASM_OP_CVTTSS2SI;
         if (inst->op == IR_FPTOUI && ts == 8) {
             // float -> u64: values >= 2^63 are shifted down by 2^63 before converting, then the top bit is set
-            int limit = x64_float_constant(x, 9223372036854775808.0, fs);
-            int big  = x->next_local_label++;
-            int done = x->next_local_label++;
-            x64_line(x, from == IR_F64 ? "ucomisd" : "ucomiss", "%s, [rel __float%d]", x64_reg(a, 8), limit);
-            x64_line(x, "jae", ".Lx%d", big);
-            x64_line(x, cvt, "%s, %s", x64_reg(d, 8), x64_reg(a, 8));
-            x64_line(x, "jmp", ".Lx%d", done);
-            x64_label(x, ".Lx%d", big);
-            x64_line(x, "movaps", "xmm15, %s", x64_reg(a, 8));
-            x64_line(x, from == IR_F64 ? "subsd" : "subss", "xmm15, [rel __float%d]", limit);
-            x64_line(x, cvt, "%s, xmm15", x64_reg(d, 8));
-            x64_line(x, "btc", "%s, 63", x64_reg(d, 8));
-            x64_label(x, ".Lx%d", done);
+            int limit = x64_float_symbol(x, x64_float_constant(x, 9223372036854775808.0, fs));
+            int big  = x64_local_symbol(x, "Lx", x->next_local_label++);
+            int done = x64_local_symbol(x, "Lx", x->next_local_label++);
+            x64_2(x, from == IR_F64 ? ASM_OP_UCOMISD : ASM_OP_UCOMISS, x64_r(a, 8), x64_rip(limit, 0, 0));
+            x64_jcc(x, X64_CC_AE, big);
+            x64_2(x, cvt, x64_r(d, 8), x64_r(a, 8));
+            x64_jmp(x, done);
+            x64_place(x, big);
+            x64_2(x, ASM_OP_MOVAPS, x64_r(X64_XMM15, 8), x64_r(a, 8));
+            x64_2(x, from == IR_F64 ? ASM_OP_SUBSD : ASM_OP_SUBSS, x64_r(X64_XMM15, 8), x64_rip(limit, 0, 0));
+            x64_2(x, cvt, x64_r(d, 8), x64_r(X64_XMM15, 8));
+            x64_2(x, ASM_OP_BTC, x64_r(d, 8), x64_i(63));
+            x64_place(x, done);
         } else {
             // Unsigned 32-bit results come from a 64-bit conversion so the full range is covered
             int width = (ts == 8 || inst->op == IR_FPTOUI) ? 8 : 4;
-            x64_line(x, cvt, "%s, %s", x64_reg(d, width), x64_reg(a, 8));
+            x64_2(x, cvt, x64_r(d, width), x64_r(a, 8));
         }
         break;
     }
     case IR_FPEXT:
-        x64_line(x, "cvtss2sd", "%s, %s", x64_reg(d, 8), x64_reg(a, 8));
+        x64_2(x, ASM_OP_CVTSS2SD, x64_r(d, 8), x64_r(a, 8));
         break;
     case IR_FPTRUNC:
-        x64_line(x, "cvtsd2ss", "%s, %s", x64_reg(d, 8), x64_reg(a, 8));
+        x64_2(x, ASM_OP_CVTSD2SS, x64_r(d, 8), x64_r(a, 8));
         break;
     case IR_BITCAST:
-        if (src_is_float != dst_is_float) x64_line(x, ts == 8 ? "movq" : "movd", "%s, %s", x64_reg(d, ts), x64_reg(a, fs));
+        if (src_is_float != dst_is_float) x64_2(x, ts == 8 ? ASM_OP_MOVQ : ASM_OP_MOVD, x64_r(d, ts), x64_r(a, fs));
         else                              x64_move_reg(x, d, a);
         break;
     default:
@@ -708,11 +790,11 @@ static void x64_emit_inst(X64Emitter *x, IrInst *inst) {
         int d = x64_def(x, inst->dst, X64_R10);
         int width = x64_width(inst->type);
         if (inst->imm == 0) {
-            x64_line(x, "xor", "%s, %s", x64_reg(d, 4), x64_reg(d, 4));
+            x64_2(x, ASM_OP_XOR, x64_r(d, 4), x64_r(d, 4));
         } else if (width < 8) {
-            x64_line(x, "mov", "%s, %lld", x64_reg(d, 4), (long long)(int32_t) inst->imm);
+            x64_2(x, ASM_OP_MOV, x64_r(d, 4), x64_i((int32_t) inst->imm));
         } else {
-            x64_line(x, "mov", "%s, %lld", x64_reg(d, 8), (long long) inst->imm);
+            x64_2(x, ASM_OP_MOV, x64_r(d, 8), x64_i(inst->imm));
         }
         x64_finish_def(x, inst->dst, d);
         return;
@@ -720,10 +802,10 @@ static void x64_emit_inst(X64Emitter *x, IrInst *inst) {
     case IR_CONST_FLOAT: {
         int d = x64_def(x, inst->dst, X64_XMM14);
         if (inst->fimm == 0.0 && !signbit(inst->fimm)) {
-            x64_line(x, "xorps", "%s, %s", x64_reg(d, 8), x64_reg(d, 8));
+            x64_2(x, ASM_OP_XORPS, x64_r(d, 8), x64_r(d, 8));
         } else {
             int id = x64_float_constant(x, inst->fimm, ir_type_size(inst->type));
-            x64_line(x, inst->type == IR_F64 ? "movsd" : "movss", "%s, [rel __float%d]", x64_reg(d, 8), id);
+            x64_2(x, inst->type == IR_F64 ? ASM_OP_MOVSD : ASM_OP_MOVSS, x64_r(d, 8), x64_rip(x64_float_symbol(x, id), 0, 0));
         }
         x64_finish_def(x, inst->dst, d);
         return;
@@ -738,28 +820,27 @@ static void x64_emit_inst(X64Emitter *x, IrInst *inst) {
     }
     case IR_SLOT_ADDR: {
         int d = x64_def(x, inst->dst, X64_R10);
-        x64_line(x, "lea", "%s, [rbp%+d]", x64_reg(d, 8), x->slot_offsets[inst->imm]);
+        x64_2(x, ASM_OP_LEA, x64_r(d, 8), x64_m(X64_RBP, x->slot_offsets[inst->imm], 0));
         x64_finish_def(x, inst->dst, d);
         return;
     }
     case IR_GLOBAL_ADDR: {
         int d = x64_def(x, inst->dst, X64_R10);
-        x64_line(x, "lea", "%s, [rel %s]", x64_reg(d, 8), x64_symbol(x, (int) inst->imm));
+        x64_2(x, ASM_OP_LEA, x64_r(d, 8), x64_rip(x64_global_symbol(x, (int) inst->imm), 0, 0));
         x64_finish_def(x, inst->dst, d);
         return;
     }
     case IR_LOAD: {
-        char addr[128];
-        x64_address(x, inst->addr, X64_R11, addr, sizeof(addr));
         int width = x64_width(inst->type);
+        AsmOperand addr = x64_address(x, inst->addr, X64_R11, width);
         if (ir_type_is_float(inst->type)) {
             int d = x64_def(x, inst->dst, X64_XMM14);
-            x64_line(x, width == 8 ? "movsd" : "movss", "%s, %s %s", x64_reg(d, 8), x64_size_keyword(width), addr);
+            x64_2(x, width == 8 ? ASM_OP_MOVSD : ASM_OP_MOVSS, x64_r(d, 8), addr);
             x64_finish_def(x, inst->dst, d);
         } else {
             int d = x64_def(x, inst->dst, X64_R10);
-            if (width < 4) x64_line(x, "movzx", "%s, %s %s", x64_reg(d, 4), x64_size_keyword(width), addr);
-            else           x64_line(x, "mov", "%s, %s %s", x64_reg(d, width), x64_size_keyword(width), addr);
+            if (width < 4) x64_2(x, ASM_OP_MOVZX, x64_r(d, 4), addr);
+            else           x64_2(x, ASM_OP_MOV, x64_r(d, width), addr);
             x64_finish_def(x, inst->dst, d);
         }
         return;
@@ -768,17 +849,16 @@ static void x64_emit_inst(X64Emitter *x, IrInst *inst) {
         int width = x64_width(inst->type);
         bool is_float = ir_type_is_float(inst->type);
         int value = x64_use(x, inst->a, is_float ? X64_XMM14 : X64_R10);
-        char addr[128];
-        x64_address(x, inst->addr, X64_R11, addr, sizeof(addr));
-        if (is_float) x64_line(x, width == 8 ? "movsd" : "movss", "%s %s, %s", x64_size_keyword(width), addr, x64_reg(value, 8));
-        else          x64_line(x, "mov", "%s %s, %s", x64_size_keyword(width), addr, x64_reg(value, width));
+        AsmOperand addr = x64_address(x, inst->addr, X64_R11, width);
+        if (is_float) x64_2(x, width == 8 ? ASM_OP_MOVSD : ASM_OP_MOVSS, addr, x64_r(value, 8));
+        else          x64_2(x, ASM_OP_MOV, addr, x64_r(value, width));
         return;
     }
     case IR_PTR_ADD: {
         int a = x64_use(x, inst->a, X64_R10);
         int b = x64_use(x, inst->b, X64_R11);
         int d = x64_def(x, inst->dst, X64_R10);
-        x64_line(x, "lea", "%s, [%s + %s]", x64_reg(d, 8), x64_reg(a, 8), x64_reg(b, 8));
+        x64_2(x, ASM_OP_LEA, x64_r(d, 8), x64_mi(a, b));
         x64_finish_def(x, inst->dst, d);
         return;
     }
@@ -788,7 +868,7 @@ static void x64_emit_inst(X64Emitter *x, IrInst *inst) {
         args[0].src = move_vreg(x, inst->a);
         args[1].src = inst->op == IR_MEMCPY ? move_vreg(x, inst->b) : move_imm(inst->imm2);
         args[2].src = move_imm(inst->imm);
-        x64_emit_call_with_args(x, args, 3, inst->op == IR_MEMCPY ? "$memcpy" : "$memset");
+        x64_emit_call_with_args(x, args, 3, x64_l(x64_named_symbol(x, inst->op == IR_MEMCPY ? "memcpy" : "memset")));
         return;
     }
 
@@ -808,8 +888,8 @@ static void x64_emit_inst(X64Emitter *x, IrInst *inst) {
         if (width < 4) width = 4;
         int a = x64_use(x, inst->a, X64_R10);
         int d = x64_def(x, inst->dst, X64_R10);
-        if (d != a) x64_line(x, "mov", "%s, %s", x64_reg(d, width), x64_reg(a, width));
-        x64_line(x, inst->op == IR_NEG ? "neg" : "not", "%s", x64_reg(d, width));
+        if (d != a) x64_2(x, ASM_OP_MOV, x64_r(d, width), x64_r(a, width));
+        x64_1(x, inst->op == IR_NEG ? ASM_OP_NEG : ASM_OP_NOT, x64_r(d, width));
         x64_finish_def(x, inst->dst, d);
         return;
     }
@@ -821,7 +901,8 @@ static void x64_emit_inst(X64Emitter *x, IrInst *inst) {
         int a = x64_use(x, inst->a, X64_XMM14);
         int d = x64_def(x, inst->dst, X64_XMM14);
         x64_move_reg(x, d, a);
-        x64_line(x, "xorps", "%s, [rel %s]", x64_reg(d, 8), inst->type == IR_F64 ? "__sign_mask_f64" : "__sign_mask_f32");
+        int mask = x64_named_symbol(x, inst->type == IR_F64 ? "__sign_mask_f64" : "__sign_mask_f32");
+        x64_2(x, ASM_OP_XORPS, x64_r(d, 8), x64_rip(mask, 0, 0));
         x64_finish_def(x, inst->dst, d);
         return;
     }
@@ -831,10 +912,8 @@ static void x64_emit_inst(X64Emitter *x, IrInst *inst) {
         int a = x64_use(x, inst->a, X64_R10);
         int b = x64_use(x, inst->b, X64_R11);
         int d = x64_def(x, inst->dst, X64_R10);
-        x64_line(x, "cmp", "%s, %s", x64_reg(a, width), x64_reg(b, width));
-        char setcc[8];
-        snprintf(setcc, sizeof(setcc), "set%s", x64_icmp_cc(inst->cmp));
-        x64_line(x, setcc, "%s", x64_reg(d, 1));
+        x64_2(x, ASM_OP_CMP, x64_r(a, width), x64_r(b, width));
+        x64_setcc(x, x64_icmp_cc(inst->cmp), x64_r(d, 1));
         x64_finish_def(x, inst->dst, d);
         return;
     }
@@ -914,29 +993,28 @@ static void x64_layout_frame(X64Emitter *x) {
 static void x64_emit_epilogue(X64Emitter *x) {
     for (int r = 0; r < X64_REG_COUNT; r++) {
         if (!x->ra.used_callee_saved[r]) continue;
-        if (x64_is_xmm(r)) x64_line(x, "movaps", "%s, [rbp%+d]", x64_reg(r, 8), x->saved_gpr_offset[r]);
-        else               x64_line(x, "mov", "%s, [rbp%+d]", x64_reg(r, 8), x->saved_gpr_offset[r]);
+        x64_2(x, x64_is_xmm(r) ? ASM_OP_MOVAPS : ASM_OP_MOV, x64_r(r, 8), x64_m(X64_RBP, x->saved_gpr_offset[r], 0));
     }
-    x64_line(x, "leave", "");
-    x64_line(x, "ret", "");
+    x64_0(x, ASM_OP_LEAVE);
+    x64_0(x, ASM_OP_RET);
 }
 
 static void x64_emit_terminator(X64Emitter *x, IrBlock *block) {
     IrTerm *term = &block->term;
     switch (term->kind) {
     case IR_TERM_JMP:
-        if (term->target != x->next_block) x64_line(x, "jmp", ".L%d", term->target->id);
+        if (term->target != x->next_block) x64_jmp(x, x64_local_symbol(x, "L", term->target->id));
         return;
     case IR_TERM_BR: {
         int cond = x64_use(x, term->cond, X64_R10);
-        x64_line(x, "test", "%s, %s", x64_reg(cond, 1), x64_reg(cond, 1));
+        x64_2(x, ASM_OP_TEST, x64_r(cond, 1), x64_r(cond, 1));
         if (term->target == x->next_block) {
-            x64_line(x, "jz", ".L%d", term->else_target->id);
+            x64_jcc(x, X64_CC_E, x64_local_symbol(x, "L", term->else_target->id));
         } else if (term->else_target == x->next_block) {
-            x64_line(x, "jnz", ".L%d", term->target->id);
+            x64_jcc(x, X64_CC_NE, x64_local_symbol(x, "L", term->target->id));
         } else {
-            x64_line(x, "jnz", ".L%d", term->target->id);
-            x64_line(x, "jmp", ".L%d", term->else_target->id);
+            x64_jcc(x, X64_CC_NE, x64_local_symbol(x, "L", term->target->id));
+            x64_jmp(x, x64_local_symbol(x, "L", term->else_target->id));
         }
         return;
     }
@@ -945,7 +1023,7 @@ static void x64_emit_terminator(X64Emitter *x, IrBlock *block) {
             bool is_float = ir_type_is_float(x64_vtype(x, term->value));
             x64_emit_move(x, move_reg(is_float ? X64_XMM0 : X64_RAX), move_vreg(x, term->value));
         } else if (x->func->is_entry_point) {
-            x64_line(x, "xor", "eax, eax"); // main returns 0 to the C runtime
+            x64_2(x, ASM_OP_XOR, x64_r(X64_RAX, 4), x64_r(X64_RAX, 4)); // main returns 0 to the C runtime
         }
         x64_emit_epilogue(x);
         return;
@@ -957,7 +1035,7 @@ static void x64_emit_terminator(X64Emitter *x, IrBlock *block) {
 // A label for the debug information, at the current place in the code
 static int x64_debug_label(X64Emitter *x) {
     int label = x->next_debug_label++;
-    x64_label(x, ".Ldbg%d", label);
+    x64_place(x, x64_local_symbol(x, "Ldbg", label));
     return label;
 }
 
@@ -971,28 +1049,28 @@ static void x64_emit_function(X64Emitter *x, IrFunction *func) {
 
     x64_layout_frame(x);
 
-    sb_append(&x->text, "\n");
-    x64_label(x, "%s", x64_symbol(x, func->global));
+    if (x->dump) sb_append(&x->listing, "\n");
+    x64_place(x, x64_global_symbol(x, func->global));
 
     // Prologue
-    x64_line(x, "push", "rbp");
-    x64_line(x, "mov", "rbp, rsp");
+    x64_1(x, ASM_OP_PUSH, x64_r(X64_RBP, 8));
+    x64_2(x, ASM_OP_MOV, x64_r(X64_RBP, 8), x64_r(X64_RSP, 8));
     if (x->frame_size >= 4096) {
         // Windows commits the stack one guard page at a time, so big frames have to touch every page in order
-        x64_line(x, "mov", "r11d, %d", x->frame_size / 4096);
-        x64_label(x, ".Lstack_probe");
-        x64_line(x, "sub", "rsp, 4096");
-        x64_line(x, "mov", "qword [rsp], 0");
-        x64_line(x, "dec", "r11d");
-        x64_line(x, "jnz", ".Lstack_probe");
-        if (x->frame_size % 4096) x64_line(x, "sub", "rsp, %d", x->frame_size % 4096);
+        int probe = x64_local_symbol(x, "Lstack_probe", 0);
+        x64_2(x, ASM_OP_MOV, x64_r(X64_R11, 4), x64_i(x->frame_size / 4096));
+        x64_place(x, probe);
+        x64_2(x, ASM_OP_SUB, x64_r(X64_RSP, 8), x64_i(4096));
+        x64_2(x, ASM_OP_MOV, x64_m(X64_RSP, 0, 8), x64_i(0));
+        x64_1(x, ASM_OP_DEC, x64_r(X64_R11, 4));
+        x64_jcc(x, X64_CC_NE, probe);
+        if (x->frame_size % 4096) x64_2(x, ASM_OP_SUB, x64_r(X64_RSP, 8), x64_i(x->frame_size % 4096));
     } else if (x->frame_size > 0) {
-        x64_line(x, "sub", "rsp, %d", x->frame_size);
+        x64_2(x, ASM_OP_SUB, x64_r(X64_RSP, 8), x64_i(x->frame_size));
     }
     for (int r = 0; r < X64_REG_COUNT; r++) {
         if (!x->ra.used_callee_saved[r]) continue;
-        if (x64_is_xmm(r)) x64_line(x, "movaps", "[rbp%+d], %s", x->saved_gpr_offset[r], x64_reg(r, 8));
-        else               x64_line(x, "mov", "[rbp%+d], %s", x->saved_gpr_offset[r], x64_reg(r, 8));
+        x64_2(x, x64_is_xmm(r) ? ASM_OP_MOVAPS : ASM_OP_MOV, x64_m(X64_RBP, x->saved_gpr_offset[r], 0), x64_r(r, 8));
     }
 
     // Incoming parameters -> their allocated locations
@@ -1022,7 +1100,7 @@ static void x64_emit_function(X64Emitter *x, IrFunction *func) {
         IrBlock *block = func->blocks.items[b];
         x->next_block = b + 1 < func->blocks.count ? func->blocks.items[b + 1] : NULL;
 
-        x64_label(x, ".L%d", block->id);
+        x64_place(x, x64_local_symbol(x, "L", block->id));
         for (int i = 0; i < block->insts.count; i++) {
             IrInst *inst = &block->insts.items[i];
             if (debug && inst->line > 0 && (inst->line != line || inst->scope != scope)) {
@@ -1062,9 +1140,13 @@ static void x64_byte_list(StringBuilder *sb, const uint8_t *bytes, int count) {
     sb_copy(sb, line, length);
 }
 
-static void x64_emit_global_data(X64Emitter *x, StringBuilder *sb, IrGlobal *global) {
-    sb_append(sb, "\talign %d\n", global->align);
-    sb_append(sb, "%s:\n", x64_symbol(x, global->index));
+// The data of a global into the current section: its bytes, and the addresses of the globals it points to. With dump,
+// also as text in the listing
+static void x64_emit_global_data(X64Emitter *x, IrGlobal *global) {
+    StringBuilder *sb = &x->listing;
+    asm_data_align(&x->as, global->align);
+    if (x->dump) sb_append(sb, "\talign %d\n", global->align);
+    x64_place(x, x64_global_symbol(x, global->index));
 
     // The relocations by offset, so the data is written in one pass
     IrReloc *relocs = NULL;
@@ -1082,44 +1164,67 @@ static void x64_emit_global_data(X64Emitter *x, StringBuilder *sb, IrGlobal *glo
 
         // A relocation at this offset?
         if (next_reloc < reloc_count && relocs[next_reloc].offset == offset) {
-            sb_append(sb, "\tdq %s\n", x64_symbol(x, relocs[next_reloc].target));
+            int target = x64_global_symbol(x, relocs[next_reloc].target);
+            asm_data_address(&x->as, target);
+            if (x->dump) sb_append(sb, "\tdq $%s\n", x->obj->symbols[target].name);
             offset += 8;
             continue;
         }
 
-        // Next relocation (bytes before it are emitted as plain data)
+        // The bytes up to the next relocation
         int stop = next_reloc < reloc_count && relocs[next_reloc].offset < global->size ? relocs[next_reloc].offset : global->size;
-
-        // Runs of zeros are compressed
-        int zeros = 0;
-        while (offset + zeros < stop && global->data[offset + zeros] == 0) zeros++;
-        if (zeros >= 8 || (zeros > 0 && offset + zeros == stop)) {
-            sb_append(sb, "\ttimes %d db 0\n", zeros);
-            offset += zeros;
-            continue;
-        }
-
-        // Up to 16 bytes, until 8 zeros or more
-        int n = 0;
-        while (offset + n < stop && n < 16) {
-            if (n > 0 && global->data[offset + n] == 0) {
-                int z = 0;
-                while (offset + n + z < stop && global->data[offset + n + z] == 0) z++;
-                if (z >= 8) break;
+        asm_data(&x->as, &global->data[offset], stop - offset);
+        if (x->dump) {
+            // Runs of zeros are compressed, and lines have up to 16 bytes
+            int at = offset;
+            while (at < stop) {
+                int zeros = 0;
+                while (at + zeros < stop && global->data[at + zeros] == 0) zeros++;
+                if (zeros >= 8 || (zeros > 0 && at + zeros == stop)) {
+                    sb_append(sb, "\ttimes %d db 0\n", zeros);
+                    at += zeros;
+                    continue;
+                }
+                int n = 0;
+                while (at + n < stop && n < 16) {
+                    if (n > 0 && global->data[at + n] == 0) {
+                        int z = 0;
+                        while (at + n + z < stop && global->data[at + n + z] == 0) z++;
+                        if (z >= 8) break;
+                    }
+                    n++;
+                }
+                sb_copy(sb, "\tdb ", 4);
+                x64_byte_list(sb, &global->data[at], n);
+                sb_copy(sb, "\n", 1);
+                at += n;
             }
-            n++;
         }
-        sb_copy(sb, "\tdb ", 4);
-        x64_byte_list(sb, &global->data[offset], n);
-        sb_copy(sb, "\n", 1);
-        offset += n;
+        offset = stop;
     }
     free(relocs);
-    if (global->size == 0) sb_append(sb, "\tdb 0\n");
+    if (global->size == 0) {
+        asm_data_zeros(&x->as, 1);
+        if (x->dump) sb_append(sb, "\tdb 0\n");
+    }
+}
+
+// Data of the emitter itself, e.g a float constant: the label, aligned, then the bytes
+static void x64_emit_constant(X64Emitter *x, const char *name, int align, const void *bytes, int size) {
+    asm_data_align(&x->as, align);
+    if (x->dump) sb_append(&x->listing, "\talign %d\n", align);
+    x64_place(x, x64_named_symbol(x, name));
+    asm_data(&x->as, bytes, size);
+    if (x->dump) {
+        sb_copy(&x->listing, "\tdb ", 4);
+        x64_byte_list(&x->listing, bytes, size);
+        sb_copy(&x->listing, "\n", 1);
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
-// The runtime: functions the generated code calls, written here so no runtime library is linked
+// The runtime: functions the generated code calls, written here so no runtime library is linked. They are few and
+// small, so they are written as text and read by the assembler (asm_text)
 //////////////////////////////////////////////////////////////////////////////////////////
 
 // int runtime_compare_strings(string *a, string *b): <0, 0 or >0, comparing the bytes as signed chars like C
@@ -1176,22 +1281,32 @@ static bool x64_is_runtime_function(const char *name) {
     return strcmp(name, "runtime_compare_strings") == 0 || strcmp(name, "runtime_builtin_assert") == 0;
 }
 
+static void x64_emit_runtime_function(X64Emitter *x, const char *text) {
+    if (x->dump) sb_append(&x->listing, "%s", text);
+    if (!x->failed && !asm_text(&x->as, text, (int) strlen(text))) x->failed = true;
+}
+
 typedef struct X64Output {
-    StringBuilder assembly;
-    StringBuilder regalloc_dump;
+    AsmObject         obj;               // The machine code, data and symbols, for object_writer.c
+    bool              ok;                // False when an instruction couldn't be made, which obj.error says
+    StringBuilder     listing;           // With dump: the program as text in NASM's syntax, for build/out.asm
+    StringBuilder     regalloc_dump;
     X64DebugFunction *debug_functions;   // With debug, for dwarf.c
     int               debug_function_count;
 } X64Output;
 
-// The assembly of the module. With debug, it has labels for the debug information, which the output describes. With
-// dump, the output also has the registers that each function got, as text
+// The machine code of the module. With debug, it has labels for the debug information, which the output describes.
+// With dump, the output also has the registers that each function got, and the program as text
 X64Output x64_emit_module(IrModule *module, bool debug, bool dump) {
+    X64Output output = {0};
     X64Emitter *x = calloc(1, sizeof(X64Emitter));
     x->module = module;
     x->debug = debug;
     x->dump = dump;
     x->target = x64_target();
-    x->text = sb_init(1 << 16);
+    x->obj = &output.obj;
+    asm_begin(&x->as, x->obj);
+    if (dump) x->listing = sb_init(1 << 16);
     x->regalloc_dump = sb_init(1 << 12);
 
     // memcpy/memset are used by IR_MEMCPY / IR_MEMSET
@@ -1211,51 +1326,78 @@ X64Output x64_emit_module(IrModule *module, bool debug, bool dump) {
         ir_find_or_add_extern(module, "exit");
     }
 
+    x->global_symbols = malloc((module->globals.count + 1) * sizeof(int));
+    for (int i = 0; i < module->globals.count; i++) x->global_symbols[i] = -1;
+
+    StringBuilder header = {0};
+    if (dump) {
+        header = sb_init(1 << 12);
+        sb_append(&header, "; Generated by the Saad compiler (IR backend, x64 Win64). The compiler makes the machine code\n");
+        sb_append(&header, "; itself; this listing is for reading, and x64_assemble() can read it again\n");
+        sb_append(&header, "bits 64\n");
+        sb_append(&header, "default rel\n\n");
+    }
+    for (int i = 0; i < module->globals.count; i++) {
+        IrGlobal *global = module->globals.items[i];
+        if (global->kind == IR_GLOBAL_EXTERN && !x64_is_runtime_function(global->name)) {
+            int symbol = x64_global_symbol(x, i);   // Before obj->symbols is read, as making a symbol can move it
+            x->obj->symbols[symbol].is_extern = true;
+            if (dump) sb_append(&header, "extern $%s\n", global->name);
+        }
+        if (global->kind == IR_GLOBAL_FUNCTION && global->function->is_entry_point) {
+            int symbol = x64_global_symbol(x, i);
+            x->obj->symbols[symbol].is_global = true;
+            if (dump) sb_append(&header, "global $%s\n", global->name);
+        }
+    }
+
+    // The code
+    asm_set_section(&x->as, ASM_TEXT);
+    if (dump) sb_append(&x->listing, "\nsection .text\n");
     for (int i = 0; i < module->functions.count; i++) {
         x64_emit_function(x, module->functions.items[i]);
     }
+    if (uses_compare) x64_emit_runtime_function(x, x64_runtime_compare_strings);
+    if (uses_assert)  x64_emit_runtime_function(x, x64_runtime_builtin_assert);
 
-    StringBuilder out = sb_init(1 << 16);
-    sb_append(&out, "; Generated by the Saad compiler (IR backend, x64 Win64)\n");
-    sb_append(&out, "bits 64\n");
-    sb_append(&out, "default rel\n\n");
-
+    // The data. The listing has it after the code, which nasm and x64_assemble() don't mind
+    asm_set_section(&x->as, ASM_DATA);
+    if (dump) sb_append(&x->listing, "\nsection .data\n");
     for (int i = 0; i < module->globals.count; i++) {
         IrGlobal *global = module->globals.items[i];
-        if (global->kind == IR_GLOBAL_EXTERN && !x64_is_runtime_function(global->name)) sb_append(&out, "extern %s\n", x64_symbol(x, i));
-        if (global->kind == IR_GLOBAL_FUNCTION && global->function->is_entry_point) sb_append(&out, "global %s\n", x64_symbol(x, i));
+        if (global->kind == IR_GLOBAL_DATA && !global->readonly) x64_emit_global_data(x, global);
     }
 
-    sb_append(&out, "\nsection .data\n");
-    for (int i = 0; i < module->globals.count; i++) {
-        IrGlobal *global = module->globals.items[i];
-        if (global->kind == IR_GLOBAL_DATA && !global->readonly) x64_emit_global_data(x, &out, global);
-    }
-
-    sb_append(&out, "\nsection .rdata\n");
-    sb_append(&out, "\talign 16\n__sign_mask_f32:\n\tdd 0x80000000, 0, 0, 0\n");
-    sb_append(&out, "\talign 16\n__sign_mask_f64:\n\tdq 0x8000000000000000, 0\n");
+    asm_set_section(&x->as, ASM_RDATA);
+    if (dump) sb_append(&x->listing, "\nsection .rdata\n");
+    static const uint32_t sign_mask_f32[4] = { 0x80000000u, 0, 0, 0 };
+    static const uint64_t sign_mask_f64[2] = { 0x8000000000000000ull, 0 };
+    x64_emit_constant(x, "__sign_mask_f32", 16, sign_mask_f32, 16);
+    x64_emit_constant(x, "__sign_mask_f64", 16, sign_mask_f64, 16);
     if (uses_assert) {
         const char *message = "%s:%llu Assertion failed!\n";
-        sb_append(&out, "__assert_message:\n\tdb ");
-        for (const char *c = message; *c; c++) sb_append(&out, "%d, ", (unsigned char)*c);
-        sb_append(&out, "0\n");
+        x64_emit_constant(x, "__assert_message", 1, message, (int) strlen(message) + 1);
     }
     for (int i = 0; i < x->float_constants.count; i++) {
         X64FloatConstant *c = &x->float_constants.items[i];
-        if (c->size == 4) sb_append(&out, "\talign 4\n__float%d:\n\tdd 0x%08x\n", c->id, (uint32_t) c->bits);
-        else              sb_append(&out, "\talign 8\n__float%d:\n\tdq 0x%016llx\n", c->id, (unsigned long long) c->bits);
+        char name[32];
+        snprintf(name, sizeof(name), "__float%d", c->id);
+        x64_emit_constant(x, name, c->size, &c->bits, c->size);   // Little endian: the low bytes of bits
     }
     for (int i = 0; i < module->globals.count; i++) {
         IrGlobal *global = module->globals.items[i];
-        if (global->kind == IR_GLOBAL_DATA && global->readonly) x64_emit_global_data(x, &out, global);
+        if (global->kind == IR_GLOBAL_DATA && global->readonly) x64_emit_global_data(x, global);
     }
 
-    sb_append(&out, "\nsection .text\n");
-    sb_copy(&out, x->text.buffer, (int) x->text.cursor);
-    if (uses_compare) sb_append(&out, "%s", x64_runtime_compare_strings);
-    if (uses_assert)  sb_append(&out, "%s", x64_runtime_builtin_assert);
-
-    X64Output output = { out, x->regalloc_dump, x->debug_functions.items, x->debug_functions.count };
+    if (dump) {
+        sb_copy(&header, x->listing.buffer, (int) x->listing.cursor);
+        sb_free(&x->listing);
+        output.listing = header;
+    }
+    output.ok = !x->failed && asm_end(&x->as);
+    output.regalloc_dump = x->regalloc_dump;
+    output.debug_functions = x->debug_functions.items;
+    output.debug_function_count = x->debug_functions.count;
+    free(x->global_symbols);
     return output;
 }
