@@ -486,3 +486,42 @@ setVariant :: method (v: any, name: string) -> any {
     *(v.data as *u32) = (m.index - 1) as u32;
     return v.memberAt(m);
 }
+
+//
+// Enums
+//
+
+// The names of the flags of an enum flags that are set in the value, e.g ["verbose", "color"] of 3. A value that has a name
+// of its own, e.g all = 7, is that name. ok is false when bits are set that no flag has
+flagNames :: method (type: *TypeEnum, value: i64) -> ([..]string, bool) {
+    names: [..]string;
+    name, named := type.nameOf(value);
+    if named && value != 0 {
+        names.add(name);
+        return names, true;
+    }
+    rest := value;
+    for v in type.values {
+        isOneBit := v.value > 0 && (v.value & (v.value - 1)) == 0;
+        if isOneBit && (value & v.value) == v.value {
+            names.add(v.name);
+            rest = rest & ~v.value;
+        }
+    }
+    return names, rest == 0;
+}
+
+// The value of the enum E with the number, or empty when it has none, e.g Color.from(n), which the compiler makes a call of
+// this. For an enum flags, any combination of its flags. A cast, e.g n as Color, throws a Panic instead
+enumFromNumber :: <E>(number: i64) -> ?E {
+    probe: E;
+    boxed: any = probe;
+    info := boxed.type.asEnum();
+    flags: i64 = 0;
+    for v in info.values {
+        if v.value == number { return number as E; }
+        flags = flags | v.value;
+    }
+    if info.isFlags() && (number & ~flags) == 0 { return number as E; }
+    return null;
+}

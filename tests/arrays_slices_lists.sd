@@ -1,0 +1,49 @@
+// Fixed arrays, slices and lists (docs/arrays_slices_lists.md): a slice is a view, toSlice and toList, and a slice of a
+// constant array is of a copy, as the constant is in read-only memory
+
+Nums :: [5, 4, 6];
+
+sortScores :: (xs: []int) { xs.sort(); }
+
+main :: () {
+    // A slice is a view of the values of an array
+    arr := [3, 1, 2];
+    view := arr.toSlice();
+    view.sort();
+    assert(arr[0] == 1 && arr[1] == 2 && arr[2] == 3);
+    view[0] = 10;
+    assert(arr[0] == 10);
+    assert(typeof(view) == "[]int");
+
+    // ... and of a list, also when it is passed to a function that takes a slice
+    list: [..]int = [9, 7, 8];
+    sortScores(list);
+    assert(list[0] == 7 && list[2] == 9);
+    list.toSlice()[0] = 1;
+    assert(list[0] == 1);
+
+    // toList makes a copy that can grow
+    grown := arr.toList();
+    grown.add(4);
+    assert(grown.count == 4 && arr.count == 3 && typeof(grown) == "List<int>");
+    other := list.toList();
+    other[0] = 100;
+    assert(list[0] == 1);
+    part := list.slice(1, 3).toList();
+    assert(part.count == 2 && part[0] == 8);
+
+    // A constant doesn't change: its slice is of a copy
+    Nums.sort();
+    assert(Nums[0] == 5 && Nums[1] == 4 && Nums[2] == 6);
+    c: []int = Nums;
+    c.sort();
+    assert(c[0] == 4 && Nums[0] == 5);
+    sortedNums := Nums.sorted();
+    assert(sortedNums[0] == 4 && sortedNums[2] == 6);
+    assert(Nums.contains(6) && Nums.toList().count == 3);
+
+    // Assigning a list copies the struct, so both share the values until one grows
+    shared := list;
+    shared[1] = 50;
+    assert(list[1] == 50);
+}

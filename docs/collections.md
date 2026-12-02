@@ -1,12 +1,14 @@
 # Collections
 
-`List<T>` and `Map<K, V>` live in `std/prelude/collections.sd` and are written in Saad. The compiler has no
+`List<T>` and `Map<K, V>` live in the namespace `collections` of the prelude (`std/prelude/collections/`: `list.sd`,
+`map.sd`, `optional.sd`, `hash.sd` and `interfaces.sd`) and are written in Saad. The compiler has no
 special knowledge of them. They get their syntax from a small **collection protocol**: methods with
 certain names that any struct can declare. A library author could have written them, and can write
 other collections that feel just as built in.
 
-Every file imports `std/prelude/collections.sd` automatically. A file's own declarations win over it, so a
-file can still declare its own `List` or `Map`. `[..]T` always means the standard `List<T>`.
+Every file has them without an import, as if it had `use collections;`. A file's own declarations and its own uses
+win over them, so a file can still declare its own `List` or `Map`. `collections.List<int>` names it with its namespace.
+See `docs/arrays_slices_lists.md` for how a list differs from a fixed array and a slice. `[..]T` always means the standard `List<T>`.
 
 ## The collection protocol
 
@@ -17,6 +19,7 @@ file can still declare its own `List` or `Map`. `[..]T` always means the standar
 | `for x in c`, `for x, i in c`, `for *x in c` | loops over `c.elements()` | `elements :: method () -> []T` |
 | `for key, value in c` | loops over `c.elements()`, taking the `key` and `value` members of each element | `elements` and `set`, with elements that have `key` and `value` members |
 | `c` where a `[]T` is wanted, `print`, `any` | `c.elements()` | `elements` |
+| `c.sort()`, `c.filter(f)`, ... (a method on slices, unless `c` has its own) | `sort(c.elements())`, also through a pointer and on `self` in the collection's methods | `elements` |
 | `[a, b, c]` where a collection is wanted | `tmp.reserve(3); tmp.add(a); ...` | `add :: method * (value: T)`, `reserve` is optional |
 | `[k1: v1, k2: v2]` | `tmp.reserve(2); tmp.set(k1, v1); ...` | `set :: method * (key: K, value: V)` |
 
@@ -116,7 +119,7 @@ hashes cached in the entries. Removing shifts `entries` down and rebuilds `slots
 
 ## Hashing
 
-A key type needs `hash :: method (key: K) -> u64` and `==`. `std/prelude/collections.sd` gives a hash to all
+A key type needs `hash :: method (key: K) -> u64` and `==`. `std/prelude/collections/hash.sd` gives a hash to all
 the integer types, `f32`, `f64`, `bool` and `string` (FNV-1a), and has `hashU64` and `hashCombine`
 for your own types. Structs compare with `==` member by member:
 

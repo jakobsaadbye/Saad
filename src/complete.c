@@ -282,6 +282,18 @@ static Type *named_type(AstIdentifier *name) {
     return name->type;
 }
 
+// In a method of a generic struct, which is only checked for its instances, self is a *List<T> that isn't a struct yet. It
+// is the generic struct, so the editor gives its members, its methods and those on slices. The same for another type
+// whose name isn't resolved yet
+static Type *struct_of_unchecked_type(AstBlock *scope, Type *type) {
+    bool pointer = type && type->kind == TYPE_POINTER;
+    Type *value = pointer ? ((TypePointer *)type)->pointer_to : type;
+    if (value == NULL || (value->kind != TYPE_NAME && value->kind != TYPE_GENERIC_INSTANCE) || value->name == NULL) return type;
+    AstIdentifier *named = lookup_visible(scope, value->name);
+    if (named == NULL || !(named->flags & IDENTIFIER_IS_NAME_OF_STRUCT) || named->type == NULL || named->type->kind != TYPE_STRUCT) return type;
+    return named->type;   // A value or a pointer has the same members
+}
+
 // The type of the elements of a slice, a fixed array or a collection (a struct with elements()), e.g the int of List<int>,
 // for the methods on slices, which they all have. NULL for other types
 static Type *element_type_of(Typer *typer, Type *type) {
@@ -400,6 +412,7 @@ static bool resolve_chain(Typer *typer, AstBlock *scope, Segment *segments, int 
 rest:
     for (int i = next; i < count; i++) {
         Segment *segment = &segments[i];
+        target->type = struct_of_unchecked_type(scope, target->type);
         if (target->ns) {
             AstIdentifier *ident = find_namespace_declaration(target->ns, segment->name);
             if (!ident || !target_of_identifier(typer, ident, segment, target)) return false;
@@ -498,6 +511,9 @@ static bool is_compiler_helper(Typer *typer, AstIdentifier *declared) {
 }
 static Typer *completing_typer;
 
+// Written before the doc of the next item, e.g that a method of slices works on the elements of a collection
+static const char *item_doc_prefix = NULL;
+
 static void add_identifier(AstIdentifier *ident) {
     AstIdentifier *declared = ident->imported_from ? ident->imported_from : ident;
     if (!is_visible_name(ident->name) || (declared->flags & IDENTIFIER_IS_POISONED) || !can_use(declared)) return;
@@ -511,6 +527,13 @@ static void add_identifier(AstIdentifier *ident) {
     if (strcmp(kind, "function") == 0 || strcmp(kind, "method") == 0) {
         AstFunctionDefn *func = function_of(declared);
         if (func) item_parameters = func->parameters.count - (func->is_method && func->parameters.count > 0 ? 1 : 0);
+    }
+    if (item_doc_prefix) {
+        StringBuilder sb = sb_init(128);
+        sb_append(&sb, "%s", item_doc_prefix);
+        if (doc && doc[0]) sb_append(&sb, "\n\n%s", doc);
+        doc = sb_to_string(&sb);
+        item_doc_prefix = NULL;
     }
     add_item(ident->name, kind, detail, doc);
 }
@@ -566,11 +589,16 @@ static void add_members(Typer *typer, Type *type) {
         if (node->generic_struct) add_scope_identifiers(node->generic_struct->methods, &seen); // The ones that aren't made yet
         add_embedded_members((TypeStruct *)type, &seen, 0);
 
-        // A collection, e.g a List, has the methods on slices too, e.g xs.filter(f)
+        // A collection, e.g a List, has the methods on slices too, e.g xs.filter(f), which work on its elements(). The doc
+        // says so, as they aren't methods of the collection itself
         if (element_type_of(typer, type)) {
             for (int i = 0; i < typer->slice_methods.count; i++) {
                 AstFunctionDefn *method = ((AstFunctionDefn **)typer->slice_methods.items)[i];
-                if (method->identifier && !already_added(&seen, method->identifier->name)) add_identifier(method->identifier);
+                if (method->identifier && !already_added(&seen, method->identifier->name)) {
+                    item_doc_prefix = "A method of slices: it works on the elements of the collection, the slice its elements() gives";
+                    add_identifier(method->identifier);
+                    item_doc_prefix = NULL;
+                }
             }
         }
     }
@@ -1623,7 +1651,7 @@ void complete_program(Typer *typer, DynamicArray files) {
     if (target.ns && in_attribute) add_namespace_attributes(target.ns, file);
     else if (target.ns)        add_namespace_declarations(target.ns, file);
     else if (target.type_name) add_static_members(target.type_name);
-    else                       add_members(typer, target.type);
+    else                       add_members(typer, struct_of_unchecked_type(scope, target.type));
 }
 
 void write_completion_json(FILE *out) {

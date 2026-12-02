@@ -250,6 +250,13 @@ def main():
     check(loc and loc["uri"].endswith("/std/prelude/slices.sd"), f"definition of the filter of a slice: {loc}")
     m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, 100, "filter")})
     check(m["result"] and "filter :: method <T>" in m["result"]["contents"]["value"], f"hover of filter: {m['result']}")
+    print("short names of the prelude's types")
+    lines = text.split("\n")
+    for name, wanted in [("numbers", "numbers: List<int>"), ("ages", "ages: Map<string, int>")]:
+        line = next(i for i, l in enumerate(lines) if l.strip().startswith(name + ":") or l.strip().startswith(name + " :"))
+        m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, line + 1, name)})
+        value = m["result"]["contents"]["value"] if m["result"] else ""
+        check(wanted in value and "collections." not in value, f"hover of {name} without the namespace of the prelude: {value!r}")
     labels = [i["label"] for i in complete_at("    nums: [..]int; k := nums.|")]
     check("filter" in labels and "map" in labels and "add" in labels, f"a list has the methods on slices: {labels}")
     labels = [i["label"] for i in complete_at("    nums: [..]int; k := nums.filter(v => v > 1).map(v => v * 2).|")]
@@ -291,6 +298,18 @@ def main():
     check("private" in labels and "deprecated" in labels and "embed" not in labels, f"the attributes over a function: {labels}")
     labels = complete_at_end(["Later :: struct {", "    @e", "    x: int;", "}"], 1, 6)
     check(labels[:1] == ["embed"] and "private" not in labels, f"the attributes over a member: {labels}")
+    print("self in a method of a generic collection")
+    stack = ["Stack :: struct <T> {", "    items: [..]T;", "    elements :: method () -> []T { return self.items.toSlice(); }",
+             "    tidy :: method * () {", "        self.", "    }", "}"]
+    changed = text + "\n" + "\n".join(stack) + "\n"
+    client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 33}, "contentChanges": [{"text": changed}]})
+    first = changed.count("\n") - len(stack)
+    m = client.request("textDocument/completion", {"textDocument": doc, "position": {"line": first + 4, "character": 13}})
+    items = {i["label"]: i for i in m["result"]}
+    check("items" in items and "elements" in items and "sort" in items, f"self of a generic struct has its members and the methods on slices: {sorted(items)}")
+    sort_doc = items.get("sort", {}).get("documentation", {})
+    sort_doc = sort_doc.get("value", "") if isinstance(sort_doc, dict) else str(sort_doc)
+    check("A method of slices" in sort_doc and "A method of slices" not in str(items.get("elements", {}).get("documentation", "")), f"the methods on slices say that they work on elements(): {sort_doc!r}")
     client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 32}, "contentChanges": [{"text": text}]})
 
     print("completion of calls and of namespaces that aren't imported")

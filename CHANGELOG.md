@@ -7,6 +7,19 @@ What changed in each version of Saad: the language, the compiler, the standard l
 * A hover in the editor shows the attributes of a declaration above its signature, as they are written, e.g
   `@Route("/posts")` of a function, `@attribute` of a struct or `@json.Field(name: "id")` of a member. `saad index`
   gives them with each symbol (docs/lsp.md)
+* The methods on slices work on a collection through a pointer too, e.g `self.sort()` in a method of the collection, or
+  `p.sort()` of a `*List<int>`: it was "'sort' is not a member", and `self.elements().sort()` was needed
+* Completion on `self.` in a method of a generic struct, e.g of `List<T>`, gives its members and methods (it gave
+  nothing), and the methods on slices that it offers on a collection say that they work on its `elements()`
+* The collections of the prelude are the namespace `collections`, a file for each: `std/prelude/collections/list.sd`,
+  `map.sd`, `optional.sd`, `hash.sd` and `interfaces.sd`, instead of one `collections.sd`. Every file has them as if it
+  had `use collections;`: its own declarations and its uses win over them, and `collections.List<int>` names one with
+  its namespace. `allocateNew` and `allocateCopy` (of `new`) are in `allocator.sd`, and the helpers of enums in `any.sd`
+* A namespace that a file uses wins over the prelude, whichever comes first, e.g an `Entry` of its own
+* `toList()` and `toSlice()` on fixed arrays, slices and lists: a copy that can grow, and a view
+* A slice of a constant array is of a copy: `Nums.sort()` of a constant `Nums :: [5, 4, 6];` crashed, as the
+  constant is in read-only memory. It sorts a copy now, and the constant doesn't change
+* docs/arrays_slices_lists.md: what tells a fixed array, a slice and a list apart, and how to go from one to another
 * A function of a generic struct that doesn't use the struct's type parameters can be called on the generic struct
   itself, e.g `List.makeStatic<int>()` with `makeStatic :: <U>(...) -> List<U>` inside `List :: struct <T>`. One that
   uses `T` still needs type arguments, e.g `List<int>.make()`, and the error says which parameter it uses

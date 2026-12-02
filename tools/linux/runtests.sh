@@ -114,8 +114,8 @@ if command -v python3 > /dev/null; then
     for f in std/prelude/*.sd; do
         ./bin/saad check "$f" > /dev/null 2>&1 || prelude_failed="$prelude_failed $f"
     done
-    if ! ./bin/saad index std/prelude/collections.sd --all-std 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(any(x['severity'] == 1 for x in d['diagnostics']))"; then
-        prelude_failed="$prelude_failed (index --all-std of collections.sd)"
+    if ! ./bin/saad index std/prelude/collections/list.sd --all-std 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(any(x['severity'] == 1 for x in d['diagnostics']))"; then
+        prelude_failed="$prelude_failed (index --all-std of collections/list.sd)"
     fi
     if [ -z "$prelude_failed" ]; then
         echo "${GREEN}OK${RESET}"

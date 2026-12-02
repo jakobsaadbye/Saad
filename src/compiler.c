@@ -521,7 +521,7 @@ static Parser fork_parser(Parser *main, Lexer *lexer) {
     parser.runtime_file_path          = main->runtime_file_path;
     parser.allocator_file_path        = main->allocator_file_path;
     parser.thread_blocks_file_path    = main->thread_blocks_file_path;
-    parser.collections_file_path      = main->collections_file_path;
+    parser.collections_path           = main->collections_path;
     parser.any_file_path              = main->any_file_path;
     parser.slices_file_path           = main->slices_file_path;
     parser.expression_trees_file_path = main->expression_trees_file_path;
@@ -591,7 +591,7 @@ static AstFile *take_parsed_file(Parser *main, ParseJob *job) {
     }
     if (parsed->allocator_file)        main->allocator_file        = parsed->allocator_file;
     if (parsed->thread_blocks_file)    main->thread_blocks_file    = parsed->thread_blocks_file;
-    if (parsed->collections_file)      main->collections_file      = parsed->collections_file;
+    if (parsed->any_file)              main->any_file              = parsed->any_file;
     if (parsed->expression_trees_file) main->expression_trees_file = parsed->expression_trees_file;
     if (parsed->errors_file)           main->errors_file           = parsed->errors_file;
     if (parsed->reported_error)        main->reported_error        = true;
@@ -1100,7 +1100,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     char *c_bindings_path           = join_path(config->stdlib_path, "c");
     parser.runtime_file_path        = join_path(prelude_path, "runtime.sd");
     parser.builtin_string_file_path = join_path(prelude_path, "string.sd");
-    parser.collections_file_path    = join_path(prelude_path, "collections.sd");
+    parser.collections_path         = get_absolute_path(join_path(prelude_path, "collections"));
     parser.slices_file_path         = join_path(prelude_path, "slices.sd");
     parser.any_file_path            = join_path(prelude_path, "any.sd");
     parser.expression_trees_file_path = join_path(prelude_path, "expression_trees.sd");
@@ -1130,6 +1130,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
         return false;
     }
     AstFile *main_file = ((AstFile **)parsed_files.items)[0];
+    parser.collections_ns = find_namespace(&parser, "collections");
     report.parse_time_end = wall_clock();
 
     // ----------- Typecheck -----------

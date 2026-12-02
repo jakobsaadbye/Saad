@@ -25,7 +25,7 @@ PROGRAMS = [
     ("tests/namespaces.sd", ["tests/namespaces.sd", "tests/namespaces/geometry/shapes.sd"]),
     ("examples/breakout/breakout.sd", ["examples/breakout/breakout.sd"]),
     ("lsp/main.sd", ["lsp/main.sd", "lsp/project.sd", "lsp/source.sd", "lsp/rpc.sd"]),
-    ("tests/std/list.sd", ["std/prelude/collections.sd", "std/prelude/string.sd"]),
+    ("tests/std/list.sd", ["std/prelude/collections/list.sd", "std/prelude/string.sd"]),
 ]
 
 def mutate(text, rng):
