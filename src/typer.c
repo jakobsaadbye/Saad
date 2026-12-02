@@ -4134,6 +4134,56 @@ bool check_struct_constants(Typer *typer, AstStruct *ast_struct) {
 // Checks a constant of an instance of a generic struct where it is first used e.g List<int>.make(16), so that a constant
 // that doesn't work for some type arguments e.g 'Limit :: 10 as T' only fails where it is used with them. It is checked
 // where the generic struct is declared, outside of the function that uses it
+static bool is_letter_of_name(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// The type parameter of a generic struct, e.g T, that the text of the declaration mentions as a word, or NULL. By the
+// text, as the declaration of a generic struct isn't checked
+static char *declaration_uses_type_param(AstDeclaration *decl, DynamicArray type_params) {
+    AstFile *file = decl->head.file;
+    if (file == NULL || file->text == NULL) return NULL;
+    const char *text = file->text;
+    int start = decl->head.start.input_idx, end = decl->head.end.input_idx;
+    for (int i = 0; i < type_params.count; i++) {
+        char  *name   = ((AstIdentifier **)type_params.items)[i]->name;
+        size_t length = strlen(name);
+        for (int at = start; at + (int) length <= end; at++) {
+            if (strncmp(&text[at], name, length) != 0) continue;
+            bool before = at > 0 && is_letter_of_name(text[at - 1]);
+            bool after  = is_letter_of_name(text[at + length]);
+            if (!before && !after) return name;
+        }
+    }
+    return NULL;
+}
+
+// Checks a function of a generic struct that doesn't use its type parameters, in the scope of the generic struct, once
+static bool check_generic_struct_function(Typer *typer, AstStruct *generic, AstIdentifier *constant, Ast *site) {
+    AstDeclaration *decl = constant->decl;
+    if (decl->head.flags & AST_FLAG_IS_TYPE_CHECKED) return true;
+    if (decl->head.flags & AST_FLAG_HAS_ERRORS) return false;
+
+    Typer saved_state = *typer;
+    typer->current_file         = generic->head.file;
+    typer->parser->current_file = generic->head.file;
+    typer->current_scope        = generic->static_members;
+    typer->enclosing_function   = NULL;
+
+    bool ok = check_declaration(typer, decl);
+
+    DynamicArray stack = typer->enclosing_function_stack;
+    typer_restore_state(typer, saved_state);
+    typer->enclosing_function_stack = stack;
+    typer->inside_declaration       = saved_state.inside_declaration;
+
+    if (!ok) {
+        decl->head.flags |= AST_FLAG_HAS_ERRORS;
+        if (site) report_error_ast(typer->parser, LABEL_NOTE, site, "... while checking '%s' of '%s' for this use", constant->name, generic->identifier->name);
+    }
+    return ok;
+}
+
 static bool check_instance_constant(Typer *typer, AstStruct *instance, AstIdentifier *constant, Ast *site) {
     AstDeclaration *decl = constant->decl;
     if (!decl || (decl->head.flags & AST_FLAG_IS_TYPE_CHECKED)) return true;
@@ -9068,8 +9118,25 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
         }
         else if (is_static_member_access) {
             if (struct_type->node->type_params.count > 0) {
+                // A function of a generic struct that doesn't use its type parameters, e.g List.makeStatic<int>() with
+                // 'makeStatic :: <U>(...) -> List<U>', is the same for every instance, so it is a function of the
+                // generic struct itself
+                AstIdentifier *constant = find_identifier_in_scope(struct_type->node->static_members, member_name);
+                bool is_function = constant && constant->decl && (constant->decl->head.flags & AST_FLAG_DECL_IS_CONSTANT_FUNCTION_DEFN);
+                char *used = is_function ? declaration_uses_type_param(constant->decl, struct_type->node->type_params) : NULL;
+                if (is_function && used == NULL) {
+                    ma->access_kind   = MEMBER_ACCESS_STATIC_STRUCT_MEMBER;
+                    ma->struct_member = constant;
+                    index_identifier_use((Ast *)rhs, constant);
+                    if (!check_generic_struct_function(typer, struct_type->node, constant, (Ast *)ma)) return NULL;
+                    return constant->type;
+                }
+
                 // e.g List.make(16). The constants are of the instances, which have the type arguments
                 report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->left, "'%s' is generic, so its constants are of its instances", struct_type->head.name);
+                if (used) {
+                    report_error_ast(typer->parser, LABEL_NOTE, NULL, "'%s' uses the type parameter %s of %s, so it is a function of each instance", member_name, used, struct_type->head.name);
+                }
                 report_error_ast(typer->parser, LABEL_HINT, NULL, "Give it type arguments e.g %s<int>.%s", struct_type->head.name, member_name);
                 return NULL;
             }

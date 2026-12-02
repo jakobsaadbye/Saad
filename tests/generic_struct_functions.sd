@@ -1,0 +1,42 @@
+// A function of a generic struct that doesn't use the type parameters of the struct is a function of the generic struct
+// itself, e.g Stack.of<int>(3): it is the same for every instance, so it needs no type arguments of the struct
+Stack :: struct <T> {
+    items:     *T;
+    count:     i64;
+    capacity:  i64;
+    allocator: Allocator;
+
+    // Its own type parameter, U, and a default argument
+    withCapacity :: <U>(capacity: i64 = 4, allocator := currentAllocator()) -> Stack<U> {
+        result: Stack<U>;
+        result.allocator = allocator;
+        result.reserve(capacity);
+        return result;
+    }
+
+    // Without type parameters at all
+    describe :: () -> string { return "a stack"; }
+
+    // A function that uses T is still one of each instance: Stack<int>.zero()
+    zero :: () -> T { x: T; return x; }
+
+    reserve :: method * (capacity: i64) {
+        if capacity <= self.capacity { return; }
+        self.items    = resizeMemory(self.allocator, self.items, self.capacity * sizeof(T), capacity * sizeof(T)) as *T;
+        self.capacity = capacity;
+    }
+}
+
+main :: () {
+    a := Stack.withCapacity<int>();
+    assert(a.capacity == 4 && a.count == 0 && a.items != null);
+
+    b := Stack.withCapacity<string>(16);
+    assert(b.capacity == 16 && typeof(b) == "Stack<string>");
+
+    c := Stack<f64>.withCapacity<u8>(2);   // Through an instance, as before
+    assert(c.capacity == 2 && typeof(c) == "Stack<u8>");
+
+    assert(Stack.describe() == "a stack");
+    assert(Stack<int>.zero() == 0);
+}

@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A function of a generic struct that doesn't use the struct's type parameters can be called on the generic struct
+  itself, e.g `List.makeStatic<int>()` with `makeStatic :: <U>(...) -> List<U>` inside `List :: struct <T>`. One that
+  uses `T` still needs type arguments, e.g `List<int>.make()`, and the error says which parameter it uses
+  (docs/generics.md, `tests/generic_struct_functions.sd`)
 * The x64 backend takes about half the time: the labels of the code of a function have no names (they aren't in the
   program), runs of instructions are one item of the assembler until a jump or a label, and the live intervals are
   ordered by counting their starts instead of with qsort. aov: x64 codegen 0.110 s -> 0.062 s, the same program
