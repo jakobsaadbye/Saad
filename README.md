@@ -79,6 +79,10 @@ debugging the compiler). `make.bat --llvm` builds it with the LLVM backend for o
 see `docs/backend.md`. It finds the standard library in `std\` next to it, so leave it in the repository (or set
 `SAAD_ROOT` to the folder of the repository).
 
+To run the tests: `.\runtests.ps1`. It builds the compiler, and builds and runs every test, as many at once as the
+computer has cores (`--threads 16` for another number, and a word, e.g `cli`, for only the tests whose path has it), and
+says at the end how it went and how long it took.
+
 **3. Put `saad` on the PATH**, so it works from any folder. In PowerShell, in the Saad folder:
 
 ```powershell

@@ -184,10 +184,14 @@ listen :: (address: string, backlog := 1024, reusePort := false) -> *Listener, e
     s := sys.socket(sys.AfInet, sys.SockStream, sys.IpprotoTcp);
     if s == sys.InvalidSocket { return null, lastError("socket"); }
 
-    // A port that was just used can be listened at again right away
+    // A port that was just used can be listened at again right away. On Windows SO_REUSEADDR would let another socket
+    // take a port that is listened at, so the port is the listener's alone instead: Windows lets a port that was just
+    // used be listened at again anyway
     yes: sys.OptionValue = 1;
-    sys.setsockopt(s, sys.SolSocket, sys.SoReuseAddr, (&yes) as *u8, sizeof(sys.OptionValue) as sys.AddrLength);
-    #if OS != .windows {
+    #if OS == .windows {
+        sys.setsockopt(s, sys.SolSocket, sys.SoExclusiveAddrUse, (&yes) as *u8, sizeof(sys.OptionValue) as sys.AddrLength);
+    } else {
+        sys.setsockopt(s, sys.SolSocket, sys.SoReuseAddr, (&yes) as *u8, sizeof(sys.OptionValue) as sys.AddrLength);
         if reusePort { sys.setsockopt(s, sys.SolSocket, sys.SoReusePort, (&yes) as *u8, sizeof(sys.OptionValue) as sys.AddrLength); }
     }
 
