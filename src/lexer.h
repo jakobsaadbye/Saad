@@ -254,6 +254,27 @@ typedef struct Diagnostics {
 
 extern Diagnostics diagnostics;
 
+// While a file is parsed on a thread of its own, its diagnostics are kept in a list of that thread instead of being
+// reported. The main thread reports them afterwards, in the order of the files, so the output is the same as when the
+// files are parsed one after the other (see parse_all_files in compiler.c)
+typedef struct DeferredDiagnostic {
+    char       *file_path;
+    char       *file_text;
+    const char *label;
+    Pos         start;
+    Pos         end;
+    char       *message;
+} DeferredDiagnostic;
+
+typedef struct DeferredDiagnostics {
+    DeferredDiagnostic *items;
+    int                 count;
+    int                 capacity;
+} DeferredDiagnostics;
+
+extern _Thread_local DeferredDiagnostics *deferred_diagnostics;   // NULL: report right away
+void report_diagnostic(char *file_path, char *file_text, const char *label, Pos start, Pos end, const char *message);
+
 void report_error_helper(char *file_path, char *file_text, const char* label, Pos start, Pos end, const char *template, va_list args);
 Line get_line(char *input_str, int line_num);
 void free_line(Line line);

@@ -12,6 +12,8 @@
 #include "llvm_emit.c"
 #include "object_writer.c"
 #include "dwarf.c"
+#define THREADS_IMPLEMENTATION
+#include "lib/threads.h"
 
 #ifdef _WIN32
     #include <io.h>
@@ -285,20 +287,35 @@ static int llvm_opt_level(CompilerConfig *config) {
     return config->debug ? 0 : 2;
 }
 
+// Seconds since some moment, on the wall: what the user waits. clock() is the time of the processor on Linux, which
+// adds up the threads that parse
+static double wall_clock(void) {
+#ifdef _WIN32
+    return (double) clock() / CLOCKS_PER_SEC;   // The time on the wall on Windows
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1e9;
+#endif
+}
+
 typedef struct CompilerReport {
     CompilerConfig *config;
-    clock_t lex_time_start;
-    clock_t lex_time_end;
-    clock_t parse_time_start;
-    clock_t parse_time_end;
-    clock_t typer_time_start;
-    clock_t typer_time_end;
-    clock_t ir_time_start;
-    clock_t ir_time_end;
-    clock_t codegen_time_start;
-    clock_t codegen_time_end;
-    clock_t asm_and_link_time_start;
-    clock_t asm_and_link_time_end;
+    long long lines;           // Of all the files that were parsed, the standard library's included
+    long long stdlib_lines;
+    int       files;
+    double lex_time_start;
+    double lex_time_end;
+    double parse_time_start;
+    double parse_time_end;
+    double typer_time_start;
+    double typer_time_end;
+    double ir_time_start;
+    double ir_time_end;
+    double codegen_time_start;
+    double codegen_time_end;
+    double asm_and_link_time_start;
+    double asm_and_link_time_end;
 } CompilerReport;
 
 
@@ -359,12 +376,12 @@ void dump_tokens(Lexer *lexer, int start_token_idx) {
 }
 
 void print_compiler_report(CompilerReport cr) {
-    double dt_lex      = (double)(cr.lex_time_end - cr.lex_time_start) / CLOCKS_PER_SEC;
-    double dt_parse    = (double)(cr.parse_time_end - cr.parse_time_start) / CLOCKS_PER_SEC;
-    double dt_typer    = (double)(cr.typer_time_end - cr.typer_time_start) / CLOCKS_PER_SEC;
-    double dt_ir       = (double)(cr.ir_time_end - cr.ir_time_start) / CLOCKS_PER_SEC;
-    double dt_codegen  = (double)(cr.codegen_time_end - cr.codegen_time_start) / CLOCKS_PER_SEC;
-    double dt_asm_link = (double)(cr.asm_and_link_time_end - cr.asm_and_link_time_start) / CLOCKS_PER_SEC;
+    double dt_lex      = (cr.lex_time_end - cr.lex_time_start);
+    double dt_parse    = (cr.parse_time_end - cr.parse_time_start);
+    double dt_typer    = (cr.typer_time_end - cr.typer_time_start);
+    double dt_ir       = (cr.ir_time_end - cr.ir_time_start);
+    double dt_codegen  = (cr.codegen_time_end - cr.codegen_time_start);
+    double dt_asm_link = (cr.asm_and_link_time_end - cr.asm_and_link_time_start);
 
     double dt_frontend = dt_lex + dt_parse + dt_typer;
     double dt_backend = dt_ir + dt_codegen + dt_asm_link;
@@ -385,7 +402,9 @@ void print_compiler_report(CompilerReport cr) {
         printf("   Asm + Link:\t %.3f s.\n", dt_asm_link);
     }
     printf("   Total:\t %.3lf s.\n", dt_backend);
-    printf("Total time: %.3lf s.\n\n", dt_total);
+    printf("Total time: %.3lf s.\n", dt_total);
+    printf("Lines: %lld in %d files (%lld of the program, %lld of the standard library), %.0f lines/s.\n\n",
+           cr.lines, cr.files, cr.lines - cr.stdlib_lines, cr.stdlib_lines, dt_total > 0 ? cr.lines / dt_total : 0.0);
 }
 
 int old_stdout = -1;
@@ -472,6 +491,188 @@ static void drop_failed_import(Parser *parser, AstFile *file, int index) {
     file->has_syntax_errors = true;
 }
 
+//////////////////////////////////////////////////////////////////////////////////////////
+// Parsing the files on several threads
+//
+// The files are parsed in waves. A wave is every file that is queued and not parsed yet: first the main file, then the
+// files it imports, then the files those import, and so on. The files of a wave are parsed at the same time, each with
+// a parser and a lexer of its own (a ParseJob), so the threads change nothing they share. Then the main thread takes
+// the parsed files over one at a time, in the order they were queued (take_parsed_file): their diagnostics are
+// reported, and their tokens, namespace and declarations join the main parser's. That is the order of parsing them one
+// after the other, so the program and its errors are the same with any number of threads
+//////////////////////////////////////////////////////////////////////////////////////////
+
+int parse_thread_count = 0;   // saad build --threads N. 0 is as many as the computer has processors
+static bool is_completing(void);   // 'saad complete', see complete.c
+
+typedef struct ParseJob {
+    char   *path;                    // The file to parse
+    int     file_number;             // Its AstFile.number: its place in the order of the files
+    Parser *main_parser;             // Only read while the jobs run
+    Lexer   lexer;                   // The job's own lexer and parser
+    Parser  parser;
+    AstFile *file;                   // The parsed file, or NULL when it couldn't be parsed
+    DeferredDiagnostics diagnostics; // Its errors, reported by the main thread
+} ParseJob;
+
+// A parser of its own for a file: the settings of the main parser, but nothing of what that has parsed
+static Parser fork_parser(Parser *main, Lexer *lexer) {
+    Parser parser = parser_init(lexer);
+    parser.runtime_file_path          = main->runtime_file_path;
+    parser.allocator_file_path        = main->allocator_file_path;
+    parser.thread_blocks_file_path    = main->thread_blocks_file_path;
+    parser.collections_file_path      = main->collections_file_path;
+    parser.any_file_path              = main->any_file_path;
+    parser.slices_file_path           = main->slices_file_path;
+    parser.expression_trees_file_path = main->expression_trees_file_path;
+    parser.errors_file_path           = main->errors_file_path;
+    parser.builtin_string_file_path   = main->builtin_string_file_path;
+    parser.c_bindings_path            = main->c_bindings_path;
+    parser.stdlib_path                = main->stdlib_path;
+    parser.read_source                = main->read_source;
+    return parser;
+}
+
+// Parses the file of one job. Runs on one of the threads
+static void parse_job(int index, void *context) {
+    ParseJob *job = &((ParseJob *)context)[index];
+    job->lexer  = lexer_init();
+    job->parser = fork_parser(job->main_parser, &job->lexer);
+    job->parser.file_number = job->file_number;
+
+    deferred_diagnostics = &job->diagnostics;
+    job->file = parse_file(&job->parser, job->path);
+    deferred_diagnostics = NULL;
+}
+
+// Makes the file of a job one of the main parser's. On the main thread, in the order of the files
+static AstFile *take_parsed_file(Parser *main, ParseJob *job) {
+    Parser *parsed = &job->parser;
+
+    // Its errors, warnings and notes, in the order they were found
+    for (int i = 0; i < job->diagnostics.count; i++) {
+        DeferredDiagnostic d = job->diagnostics.items[i];
+        report_diagnostic(d.file_path, d.file_text, d.label, d.start, d.end, d.message);
+    }
+    AstFile *file = job->file;
+    if (file == NULL) return NULL;
+
+    // The scope of a file has the scope of the file parsed before it as its parent, as when one parser parses the files
+    // one after the other (new_block() takes the current scope, which is the last file's). Names that aren't found in
+    // a file are looked up in the files before it
+    file->scope->parent = main->current_scope;
+
+    // The main parser is at the end of the file, as if it had parsed it: what it reports next is about this file
+    main->current_file  = file;
+    main->current_scope = file->scope;
+
+    // Its tokens go after those of the main lexer, where the instances of generics are parsed again from, so the token
+    // indexes that the parse kept move by as much
+    int offset = main->lexer->tokens.count;
+    for (int i = 0; i < job->lexer.tokens.count; i++) _da_append(&main->lexer->tokens, &((Token *)job->lexer.tokens.items)[i]);
+    for (int i = 0; i < parsed->token_index_fields.count; i++) *((int **)parsed->token_index_fields.items)[i] += offset;
+
+    // Its namespace is the main parser's of that name
+    if (file->ns) {
+        Namespace *ns = add_namespace(main, file->ns->name);
+        da_append(&ns->files, file);
+        file->ns = ns;
+    }
+
+    // What the parse collected for the whole program
+    for (int i = 0; i < parsed->thread_locals.count; i++)        _da_append(&main->thread_locals, &((AstIdentifier **)parsed->thread_locals.items)[i]);
+    for (int i = 0; i < parsed->attributed_functions.count; i++) _da_append(&main->attributed_functions, &((AstIdentifier **)parsed->attributed_functions.items)[i]);
+    for (int i = 0; i < parsed->operators.count; i++)            _da_append(&main->operators, &((AstFunctionDefn **)parsed->operators.items)[i]);
+    for (int i = 0; i < parsed->poisoned_names.count; i++) {
+        if (main->poisoned_names.capacity == 0) main->poisoned_names = da_init(16, sizeof(char *));
+        _da_append(&main->poisoned_names, &((char **)parsed->poisoned_names.items)[i]);
+    }
+    for (int i = 0; i < parsed->declared_names_capacity; i++) {
+        if (parsed->declared_names[i]) note_declared_name(main, parsed->declared_names[i]);
+    }
+    if (parsed->allocator_file)        main->allocator_file        = parsed->allocator_file;
+    if (parsed->thread_blocks_file)    main->thread_blocks_file    = parsed->thread_blocks_file;
+    if (parsed->collections_file)      main->collections_file      = parsed->collections_file;
+    if (parsed->expression_trees_file) main->expression_trees_file = parsed->expression_trees_file;
+    if (parsed->errors_file)           main->errors_file           = parsed->errors_file;
+    if (parsed->reported_error)        main->reported_error        = true;
+    main->skipped_statements  += parsed->skipped_statements;
+    main->lines_parsed        += parsed->lines_parsed;
+    main->stdlib_lines_parsed += parsed->stdlib_lines_parsed;
+    main->files_parsed        += parsed->files_parsed;
+    return file;
+}
+
+// The jobs of the next wave: the queued files from the cursor on that aren't parsed yet, each once
+static ParseJob *next_wave(Parser *parser, DynamicArray *paths_to_visit, int *cursor, DynamicArray *parsed_paths, int parsed_count, int *job_count) {
+    ParseJob *jobs = calloc(paths_to_visit->count - *cursor + 1, sizeof(ParseJob));
+    *job_count = 0;
+    for (; *cursor < paths_to_visit->count; (*cursor)++) {
+        char *path = ((char **)paths_to_visit->items)[*cursor];
+        char *absolute = get_absolute_path(path);
+        if (absolute == NULL) absolute = path;
+
+        // Skip files that have already been parsed, or are in this wave already
+        // @Speed: Optimize this O(N2) to a lookup
+        bool is_visited = false;
+        for (int i = 0; i < parsed_paths->count; i++) {
+            if (strcmp(absolute, ((char **)parsed_paths->items)[i]) == 0) {
+                is_visited = true;
+                break;
+            }
+        }
+        if (is_visited) continue;
+        da_append(parsed_paths, absolute);
+
+        jobs[*job_count] = (ParseJob) { .path = path, .file_number = parsed_count + *job_count, .main_parser = parser };
+        (*job_count)++;
+    }
+    return jobs;
+}
+
+// Queues the files that a parsed file uses: the other files of its namespace, its imports and the namespaces of its
+// qualified names. False when the program can't be compiled
+static bool queue_files_it_uses(CompilerConfig *config, Parser *parser, AstFile *file, char *path, DynamicArray *paths_to_visit) {
+    // A file of the project cannot join a namespace of the standard library
+    if (file->ns && file->ns->is_standard) {
+        char *absolute = get_absolute_path(path);
+        char *stdlib   = get_absolute_path(config->stdlib_path);
+        if (absolute && stdlib && strncmp(absolute, stdlib, strlen(stdlib)) != 0) {
+            report_error_range(parser, (Pos){0, 1, 1}, (Pos){0, 1, 1}, "The namespace '%s' belongs to the standard library", file->ns->name);
+            report_error_ast(parser, LABEL_HINT, NULL, "Give your namespace another name e.g mygame.%s", file->ns->name);
+            return false;
+        }
+    }
+
+    // The other files of the same namespace, which can be in the project
+    if (file->ns && !file->ns->is_standard) scan_project_if_needed(config, parser);
+    if (file->ns) visit_namespace(paths_to_visit, file->ns);
+
+    // Visit the imported files next
+    for (int i = 0; i < file->imports.count; i++) {
+        AstImport *import = ((AstImport **)file->imports.items)[i];
+
+        if (import->kind != IMPORT_FILE) {
+            if (!find_namespace(parser, import->path)) scan_project_if_needed(config, parser);   // e.g import game.physics;
+            if (!resolve_namespace_import(parser, import)) { drop_failed_import(parser, file, i); i--; continue; }
+            visit_namespace(paths_to_visit, import->ns);
+            continue;
+        }
+
+        // @Improve: These error messages when we get a proper module system
+        if (!resolve_import(config, parser, import, file)) { drop_failed_import(parser, file, i); i--; continue; }
+        if (import->kind != IMPORT_FILE) {
+            visit_namespace(paths_to_visit, import->ns);
+            continue;
+        }
+
+        da_append(paths_to_visit, import->resolved_path);
+    }
+
+    visit_referenced_roots(parser, file, paths_to_visit);
+    return true;
+}
+
 // Parses the main file and every file it imports (directly or indirectly). The main file is parsed_files[0]
 static bool parse_all_files(CompilerConfig *config, Parser *parser, const char *main_path, DynamicArray *parsed_files) {
     DynamicArray paths_to_visit = da_init(8, sizeof(char *));
@@ -487,70 +688,34 @@ static bool parse_all_files(CompilerConfig *config, Parser *parser, const char *
         }
     }
 
+    // 'saad index' and 'saad complete' parse on one thread: an editor asks about small changes, and they read overlays
+    int threads = parse_thread_count > 0 ? parse_thread_count : processor_count();
+    if (program_index.enabled || is_completing()) threads = 1;
+
     int cursor = 0;
     for (;;) {
-    for (; cursor < paths_to_visit.count; cursor++) {
-        char *path = ((char **)paths_to_visit.items)[cursor];
-        char *absolute = get_absolute_path(path);
-        if (absolute == NULL) absolute = path;
+    while (cursor < paths_to_visit.count) {
+        // 1. The next wave: every queued file that isn't parsed yet
+        int job_count = 0;
+        ParseJob *jobs = next_wave(parser, &paths_to_visit, &cursor, &parsed_paths, parsed_files->count, &job_count);
 
-        // Skip files that have already been parsed
-        // @Speed: Optimize this O(N2) to a lookup
-        bool is_visited = false;
-        for (int i = 0; i < parsed_paths.count; i++) {
-            if (strcmp(absolute, ((char **)parsed_paths.items)[i]) == 0) {
-                is_visited = true;
-                break;
-            }
+        // 2. Parse them all at once, each on a thread with a parser of its own
+        run_jobs_in_parallel(job_count, threads, parse_job, jobs);
+
+        // 3. One after the other, in the order they were queued: take each file over, and queue the files it uses for
+        //    the next wave
+        for (int j = 0; j < job_count; j++) {
+            AstFile *file = take_parsed_file(parser, &jobs[j]);
+            if (file == NULL) return false;
+            da_append(parsed_files, file);
+
+            // The rest of the compiler works from the folder of the main file. Imports with a string are relative to
+            // it and the output goes to its build folder
+            if (parsed_files->count == 1) change_directory(config->working_directory);
+
+            if (!queue_files_it_uses(config, parser, file, jobs[j].path, &paths_to_visit)) return false;
         }
-        if (is_visited) continue;
-        da_append(&parsed_paths, absolute);
-
-        AstFile *file = parse_file(parser, path);
-        if (file == NULL) return false;
-        da_append(parsed_files, file);
-
-        // The rest of the compiler works from the folder of the main file. Imports with a string are relative to
-        // it and the output goes to its build folder
-        if (cursor == 0) change_directory(config->working_directory);
-
-        // A file of the project cannot join a namespace of the standard library
-        if (file->ns && file->ns->is_standard) {
-            char *absolute = get_absolute_path(path);
-            char *stdlib   = get_absolute_path(config->stdlib_path);
-            if (absolute && stdlib && strncmp(absolute, stdlib, strlen(stdlib)) != 0) {
-                report_error_range(parser, (Pos){0, 1, 1}, (Pos){0, 1, 1}, "The namespace '%s' belongs to the standard library", file->ns->name);
-                report_error_ast(parser, LABEL_HINT, NULL, "Give your namespace another name e.g mygame.%s", file->ns->name);
-                return false;
-            }
-        }
-
-        // The other files of the same namespace, which can be in the project
-        if (file->ns && !file->ns->is_standard) scan_project_if_needed(config, parser);
-        if (file->ns) visit_namespace(&paths_to_visit, file->ns);
-
-        // Visit the imported files next
-        for (int i = 0; i < file->imports.count; i++) {
-            AstImport *import = ((AstImport **)file->imports.items)[i];
-
-            if (import->kind != IMPORT_FILE) {
-                if (!find_namespace(parser, import->path)) scan_project_if_needed(config, parser);   // e.g import game.physics;   // e.g import game.physics;
-                if (!resolve_namespace_import(parser, import)) { drop_failed_import(parser, file, i); i--; continue; }
-                visit_namespace(&paths_to_visit, import->ns);
-                continue;
-            }
-
-            // @Improve: These error messages when we get a proper module system
-            if (!resolve_import(config, parser, import, file)) { drop_failed_import(parser, file, i); i--; continue; }
-            if (import->kind != IMPORT_FILE) {
-                visit_namespace(&paths_to_visit, import->ns);
-                continue;
-            }
-
-            da_append(&paths_to_visit, import->resolved_path);
-        }
-
-        visit_referenced_roots(parser, file, &paths_to_visit);
+        free(jobs);
     }
 
     // A qualified name whose first name is neither a namespace found so far nor declared anywhere, e.g game of
@@ -917,6 +1082,7 @@ void write_diagnostics_json(FILE *out, bool success) {
 
 #include "index.c"
 #include "complete.c"
+static bool is_completing(void) { return program_completion.enabled; }
 #include "format.c"
 
 bool compile_program(CompilerConfig *config, const char *main_path, bool output_to_console) {
@@ -943,12 +1109,13 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     parser.allocator_file_path      = join_path(prelude_path, "allocator.sd");
     parser.thread_blocks_file_path  = join_path(prelude_path, "thread_blocks.sd");
     parser.c_bindings_path          = get_absolute_path(c_bindings_path);
+    parser.stdlib_path              = get_absolute_path(config->stdlib_path);
     parser.read_source              = read_source;
     ConstEvaluator ce     = const_evaluator_init(&parser);
     Typer typer           = typer_init(&parser, &ce);
 
     // ----------- Parse -----------
-    report.parse_time_start = clock();
+    report.parse_time_start = wall_clock();
     DynamicArray parsed_files = da_init(8, sizeof(AstFile *));
     scan_namespaces(config, &parser, config->stdlib_path, true, 0);
     // The folder of the main file is the project, unless the main file is in the standard library, e.g when an editor
@@ -964,10 +1131,10 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
         return false;
     }
     AstFile *main_file = ((AstFile **)parsed_files.items)[0];
-    report.parse_time_end = clock();
+    report.parse_time_end = wall_clock();
 
     // ----------- Typecheck -----------
-    report.typer_time_start = clock();
+    report.typer_time_start = wall_clock();
     bool typed = check_file(&typer, main_file);
     if (program_index.all_std) {
         for (int i = 0; i < parser.namespaces.count; i++) {
@@ -983,7 +1150,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
         cleanup();
         return false;
     }
-    report.typer_time_end = clock();
+    report.typer_time_end = wall_clock();
 
     if (config->check_only) {
         reset_stdout();
@@ -993,7 +1160,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     make_directory("build");
 
     // ----------- IR -----------
-    report.ir_time_start = clock();
+    report.ir_time_start = wall_clock();
     IrModule *module = lower_program(&parser, main_file);
     if (module == NULL) {
         cleanup();
@@ -1017,17 +1184,18 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
         cleanup();
         return false;
     }
-    report.ir_time_end = clock();
+    report.ir_time_end = wall_clock();
 
     // ----------- LLVM -----------
     if (config->use_llvm) {
-        report.codegen_time_start = clock();
+        report.codegen_time_start = wall_clock();
         if (!compile_with_llvm(config, module)) {
             cleanup();
             return false;
         }
-        report.codegen_time_end = clock();
-        report.asm_and_link_time_start = report.asm_and_link_time_end = clock();
+        report.codegen_time_end = wall_clock();
+        report.asm_and_link_time_start = report.asm_and_link_time_end = wall_clock();
+        report.lines = parser.lines_parsed; report.stdlib_lines = parser.stdlib_lines_parsed; report.files = parser.files_parsed;
         if (output_to_console) print_compiler_report(report);
         if (config->run_program && !run_executable(config, output_to_console)) {
             cleanup();
@@ -1038,23 +1206,24 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     }
 
     // ----------- x64 -----------
-    report.codegen_time_start = clock();
+    report.codegen_time_start = wall_clock();
     X64Output x64 = x64_emit_module(module, config->debug, config->dump);
     if (config->dump) {
         write_text_file("./build/out.regalloc.txt", x64.regalloc_dump);
         write_text_file("./build/out.asm", x64.listing);
     }
-    report.codegen_time_end = clock();
+    report.codegen_time_end = wall_clock();
 
     // ----------- Assemble + link -----------
-    report.asm_and_link_time_start = clock();
+    report.asm_and_link_time_start = wall_clock();
     if (!link_program(config, module, &x64)) {
         cleanup();
         return false;
     }
-    report.asm_and_link_time_end = clock();
+    report.asm_and_link_time_end = wall_clock();
 
     if (output_to_console) {
+        report.lines = parser.lines_parsed; report.stdlib_lines = parser.stdlib_lines_parsed; report.files = parser.files_parsed;
         print_compiler_report(report);
     }
 

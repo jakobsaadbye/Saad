@@ -440,18 +440,24 @@ IrLiveness ir_compute_liveness(IrFunction *func) {
 
     IrLiveness live = {0};
     live.block_count = block_count;
-    live.live_in  = calloc(block_count, sizeof(IrBitset));
-    live.live_out = calloc(block_count, sizeof(IrBitset));
+    live.live_in  = calloc(block_count > 0 ? block_count : 1, sizeof(IrBitset));
+    live.live_out = calloc(block_count > 0 ? block_count : 1, sizeof(IrBitset));
 
-    IrBitset *uses = calloc(block_count, sizeof(IrBitset));
-    IrBitset *defs = calloc(block_count, sizeof(IrBitset));
+    IrBitset *uses = calloc(block_count > 0 ? block_count : 1, sizeof(IrBitset));
+    IrBitset *defs = calloc(block_count > 0 ? block_count : 1, sizeof(IrBitset));
+
+    // The words of all the sets in two allocations, the result's and the scratch ones', instead of four per block
+    int word_count = (vreg_count + 63) / 64;
+    if (word_count == 0) word_count = 1;
+    uint64_t *result_words  = calloc((size_t) block_count * 2 * word_count + 1, sizeof(uint64_t));
+    uint64_t *scratch_words = calloc((size_t) block_count * 2 * word_count + 1, sizeof(uint64_t));
 
     for (int b = 0; b < block_count; b++) {
         IrBlock *block = func->blocks.items[b];
-        live.live_in[b]  = ir_bitset_new(vreg_count);
-        live.live_out[b] = ir_bitset_new(vreg_count);
-        uses[b] = ir_bitset_new(vreg_count);
-        defs[b] = ir_bitset_new(vreg_count);
+        live.live_in[b]  = (IrBitset) { result_words  + (size_t) (2 * b)     * word_count, word_count };
+        live.live_out[b] = (IrBitset) { result_words  + (size_t) (2 * b + 1) * word_count, word_count };
+        uses[b]          = (IrBitset) { scratch_words + (size_t) (2 * b)     * word_count, word_count };
+        defs[b]          = (IrBitset) { scratch_words + (size_t) (2 * b + 1) * word_count, word_count };
 
         for (int i = 0; i < block->insts.count; i++) {
             IrInst *inst = &block->insts.items[i];
@@ -488,15 +494,20 @@ IrLiveness ir_compute_liveness(IrFunction *func) {
         }
     }
 
-    for (int b = 0; b < block_count; b++) {
-        free(uses[b].words);
-        free(defs[b].words);
-    }
+    free(scratch_words);
     free(uses);
     free(defs);
     free(scratch.words);
 
     return live;
+}
+
+IrLiveness *ir_function_liveness(IrFunction *func) {
+    if (!func->liveness) {
+        func->liveness = malloc(sizeof(IrLiveness));
+        *func->liveness = ir_compute_liveness(func);
+    }
+    return func->liveness;
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -933,12 +944,13 @@ static bool ir_verify_function(IrModule *module, IrFunction *func) {
 
     // A vreg that is live into the entry block is used on some path before being defined
     if (v.errors == 0) {
-        IrLiveness live = ir_compute_liveness(func);
-        for (int i = 0; i < func->params.count; i++) ir_bitset_clear(live.live_in[0], func->params.items[i]);
+        // The liveness is kept for regalloc.c, so the parameters are left out here instead of cleared from it
+        IrLiveness *live = ir_function_liveness(func);
         for (int vreg = 0; vreg < vreg_count; vreg++) {
-            if (ir_bitset_get(live.live_in[0], vreg)) {
-                ir_verify_error(&v, NULL, "v%d may be used before it is defined", vreg);
-            }
+            if (!ir_bitset_get(live->live_in[0], vreg)) continue;
+            bool is_param = false;
+            for (int i = 0; i < func->params.count; i++) if (func->params.items[i] == vreg) is_param = true;
+            if (!is_param) ir_verify_error(&v, NULL, "v%d may be used before it is defined", vreg);
         }
     }
 

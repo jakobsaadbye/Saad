@@ -102,6 +102,7 @@ Parser parser_init(Lexer *lexer) {
     parser.thread_locals = da_init(4, sizeof(AstIdentifier *));
     parser.attributed_functions = da_init(4, sizeof(AstIdentifier *));
     parser.operators            = da_init(4, sizeof(AstFunctionDefn *));
+    parser.token_index_fields   = da_init(16, sizeof(int *));
 
     return parser;
 }
@@ -120,11 +121,12 @@ char *qualified_name(Parser *parser, const char *name) {
 // shown, e.g in typeof and errors, and this is what tells it apart, e.g "P#3"
 char *local_identity_of(Parser *parser, const char *name) {
     if (parser->enclosing_function == NULL) return NULL;
-    static int count = 0;
-    count += 1;
+    // Counted per file, with the number of the file, so the names are the same however the files are parsed (on threads)
+    AstFile *file = parser->current_file;
+    file->local_type_count += 1;
     StringBuilder sb = sb_init(32);
     char *qualified = qualified_name(parser, name);
-    sb_append(&sb, "%s#%d", qualified ? qualified : name, count);
+    sb_append(&sb, "%s#%d.%d", qualified ? qualified : name, file->number, file->local_type_count);
     return sb_to_string(&sb);
 }
 
@@ -597,7 +599,17 @@ AstFile *parse_file(Parser *parser, char *file_path) {
     if (file_text == NULL) {
         return NULL;
     }
-    
+
+    // Its lines, for the report: a last line without a newline counts too
+    long long lines = 0;
+    const char *c = file_text;
+    for (; *c; c++) if (*c == '\n') lines++;
+    if (c > file_text && c[-1] != '\n') lines++;
+    parser->lines_parsed += lines;
+    parser->files_parsed += 1;
+    size_t stdlib_length = parser->stdlib_path ? strlen(parser->stdlib_path) : 0;
+    if (stdlib_length && strncmp(file_path, parser->stdlib_path, stdlib_length) == 0) parser->stdlib_lines_parsed += lines;
+
     // Tokenize the file text
     parser->lexer->file_path = file_path;
     parser->lexer->file_text = file_text;
@@ -620,6 +632,7 @@ AstFile *parse_file(Parser *parser, char *file_path) {
     file->blocks        = da_init(64, sizeof(AstBlock *));
     file->scope         = new_block(parser, BLOCK_IMPERATIVE);
     file->is_parsed     = false;
+    file->number        = parser->file_number++;
 
     parser->current_file  = file;
     parser->current_scope = file->scope;
@@ -2835,12 +2848,6 @@ AstEnum *parse_enum_defn(Parser *parser) {
 
     TypeEnum *type_enum = make_enum_type(parser, ast_enum, ident);
 
-    Type *exists = type_add_user_defined(&parser->type_table, (Type *)(type_enum));
-    if (exists) {
-        report_error_ast(parser, LABEL_ERROR, NULL, "Compiler Error: Found an existing enum definition for %s", ident->name);
-        return NULL;
-    }
-
     ident->type = (Type *)(type_enum);
     ident->flags |= IDENTIFIER_IS_RESOLVED;
 
@@ -3056,6 +3063,7 @@ AstBlock *parse_multi_assignment(Parser *parser, AstExpr *first) {
     decl->idents    = da_init(places.count, sizeof(AstIdentifier *));
     decl->values    = da_init(2, sizeof(AstExpr *));
     decl->values_token_index = parser->current_token_index;
+    { int *field = &decl->values_token_index; da_append(&parser->token_index_fields, field); }
     bool ok = parse_expression_list(parser, &decl->values);
     if (!ok) { close_block(parser); return NULL; }
     if (decl->values.count != 1 && decl->values.count != places.count) {
@@ -3074,7 +3082,6 @@ AstBlock *parse_multi_assignment(Parser *parser, AstExpr *first) {
     DynamicArray all_values = decl->values;
     decl->values = da_init(all_values.count, sizeof(AstExpr *));
     AstExpr **given = calloc(places.count, sizeof(AstExpr *));
-    static int counter = 0;
     for (int i = 0; i < places.count; i++) {
         AstExpr *value = ((AstExpr **)all_values.items)[from_call ? 0 : i];
         if (!from_call && reads_nothing(value)) {
@@ -3082,7 +3089,7 @@ AstBlock *parse_multi_assignment(Parser *parser, AstExpr *first) {
             continue;
         }
         char *name = malloc(24);
-        snprintf(name, 24, "$value%d", ++counter);
+        snprintf(name, 24, "$value%d.%d", parser->current_file->number, ++parser->current_file->value_count);   // Unique in the program
         AstIdentifier *ident = make_identifier_from_string(parser, name, NULL);
         ident->head.start  = value->head.start;
         ident->head.end    = value->head.end;
@@ -3738,6 +3745,7 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
     AstFunctionDefn *func_defn = new_function_defn(parser);
     func_defn->is_lambda = true;
     func_defn->first_token_index = parser->current_token_index;
+    { int *field = &func_defn->first_token_index; da_append(&parser->token_index_fields, field); }
     func_defn->type_params = da_init(1, sizeof(AstIdentifier *));
     func_defn->instances   = da_init(1, sizeof(AstFunctionDefn *));
 
@@ -4560,6 +4568,7 @@ AstDeclaration *parse_declaration(Parser *parser) {
     decl->idents = da_init(2, sizeof(AstIdentifier *));
     decl->values = da_init(2, sizeof(AstExpr *));
     decl->first_token_index = parser->current_token_index; // Instances of generic structs parse their constants again from here
+    { int *field = &decl->first_token_index; da_append(&parser->token_index_fields, field); }
 
     if (peek_next_token(parser).type == TOKEN_OPERATOR) return parse_operator_declaration(parser, decl);
 
@@ -4606,6 +4615,7 @@ AstDeclaration *parse_declaration(Parser *parser) {
         eat_token(parser);
 
         decl->values_token_index = parser->current_token_index; // Instances of generic structs parse the default values of members again
+        { int *field = &decl->values_token_index; da_append(&parser->token_index_fields, field); }
         bool ok = parse_expression_list(parser, &decl->values);
         if (!ok || !has_values(parser, decl)) return NULL;
     }
@@ -4624,6 +4634,7 @@ AstDeclaration *parse_declaration(Parser *parser) {
             eat_token(parser);
 
             decl->values_token_index = parser->current_token_index; // Instances of generic structs parse the default values of members again
+            { int *field = &decl->values_token_index; da_append(&parser->token_index_fields, field); }
             bool ok = parse_expression_list(parser, &decl->values);
             if (!ok || !has_values(parser, decl)) return NULL;
 
@@ -5022,6 +5033,7 @@ static AstFunctionDefn *parse_short_lambda(Parser *parser) {
     func_defn->is_short_lambda   = true;
     func_defn->infer_return_type = true;
     func_defn->first_token_index = parser->current_token_index;
+    { int *field = &func_defn->first_token_index; da_append(&parser->token_index_fields, field); }
     func_defn->type_params = da_init(1, sizeof(AstIdentifier *));
     func_defn->instances   = da_init(1, sizeof(AstFunctionDefn *));
     func_defn->paren_start_token = start;

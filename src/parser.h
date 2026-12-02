@@ -46,6 +46,10 @@ typedef struct Parser {
     char *errors_file_path;  // std/prelude/errors.sd, error and the functions that throw. Imported like expression_trees.sd
     AstFile *errors_file;
     char *c_bindings_path;     // Absolute path of std/c. The prelude is built on these files, so they don't import it
+    char *stdlib_path;         // Absolute path of std, to count its lines apart from the program's
+    long long lines_parsed;    // Of all the files parsed, for the report of 'saad build': lines per second
+    long long stdlib_lines_parsed;
+    int       files_parsed;
 
     DynamicArray namespaces; // of *Namespace. All the namespaces found in the project and the standard library
     DynamicArray thread_locals; // of *AstIdentifier. The global variables with @threadLocal, laid out in the block of each thread
@@ -64,6 +68,12 @@ typedef struct Parser {
     int    declared_names_count;
 
     char *(*read_source)(const char *path); // Reads a file to parse. NULL means read_entire_file(), 'saad index --overlay' gives the text of an editor
+
+    // A file is parsed with a parser and a lexer of its own, maybe on another thread, and then taken over by the main
+    // parser (see parse_all_files in compiler.c). These are for that
+    int          file_number;        // The number the next parsed file gets, AstFile.number
+    DynamicArray token_index_fields; // of int*. Where the parse kept an index of a token of its lexer, e.g first_token_index,
+                                     // so it can be moved when the tokens are added to the main lexer
 } Parser;
 
 // The target of #if, e.g 'OS == .windows'. Set by the compiler: linux with --elf, otherwise windows

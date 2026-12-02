@@ -896,6 +896,8 @@ static void add_diagnostic(char *file_path, const char *label, Pos start, Pos en
     diagnostics.items[diagnostics.count++] = d;
 }
 
+_Thread_local DeferredDiagnostics *deferred_diagnostics = NULL;
+
 #define MAX_ERROR_LEN 512
 void report_error_helper(char *file_path, char *file_text, const char* label, Pos start, Pos end, const char *template, va_list args) {
     if (diagnostics.muted > 0) return;
@@ -903,6 +905,21 @@ void report_error_helper(char *file_path, char *file_text, const char* label, Po
     char message[MAX_ERROR_LEN];
     vsnprintf(message, MAX_ERROR_LEN, template, args);
 
+    // On a thread that parses a file: kept, and reported by the main thread later
+    DeferredDiagnostics *deferred = deferred_diagnostics;
+    if (deferred) {
+        if (deferred->count == deferred->capacity) {
+            deferred->capacity = deferred->capacity ? deferred->capacity * 2 : 8;
+            deferred->items    = realloc(deferred->items, deferred->capacity * sizeof(DeferredDiagnostic));
+        }
+        deferred->items[deferred->count++] = (DeferredDiagnostic) { file_path, file_text, label, start, end, strdup(message) };
+        return;
+    }
+    report_diagnostic(file_path, file_text, label, start, end, message);
+}
+
+// Adds the diagnostic to the list and prints it
+void report_diagnostic(char *file_path, char *file_text, const char *label, Pos start, Pos end, const char *message) {
     add_diagnostic(file_path, label, start, end, message);
     if (!diagnostics.print) return;
     

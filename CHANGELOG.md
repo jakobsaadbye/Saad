@@ -4,6 +4,14 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* The files are parsed on several threads, as many as the computer has processors (`saad build --threads N` for
+  another number). They are parsed in waves: the main file, then all the files it uses at once, then the files those
+  use, and so on. Each file is parsed with a parser of its own, and the main thread takes the files over in the order
+  they were found, so the program and its errors are the same with any number of threads. aov parses in 26 ms instead
+  of 48 ms on 4 cores
+* The report of `saad build` gives the time on the wall on Linux too, so the parse on several threads shows
+* Two enums of the same name in two namespaces are two enums, e.g a `Kind` in `game` and one in `ui`. It was "Compiler
+  Error: Found an existing enum definition for Kind"
 * The x64 backend makes the machine code directly: x64_emit.c gives the assembler each instruction as an opcode and its
   operands, instead of writing assembly text that the assembler then read again. The programs are the same, byte for
   byte, and a build takes less time, e.g 0.18 s instead of 0.32 s for `examples/blog/server.sd`. `build/out.asm` is only
