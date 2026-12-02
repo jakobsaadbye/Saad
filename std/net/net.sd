@@ -35,10 +35,26 @@ NetError :: ErrorKind{"net.Error"};     // Any other failure, e.g a name that ca
 // Errors
 //
 
-// The error of the last call that failed, with what was being done, e.g "connect to 127.0.0.1:80"
+// The error of the last call that failed, with what was being done, e.g "connect to 127.0.0.1:80". The text is made
+// before the call, so it must be made without calls to the system: take the code first with lastErrorCode() for a text
+// made with fmt.sprint, as Windows sets the last error to 0 in calls that work
 lastError :: (what: string) -> error {
+    return errorOfCode(lastErrorCode(), what);
+}
+
+// The code of the error of the last call that failed: WSAGetLastError() on Windows, errno elsewhere
+@private
+lastErrorCode :: () -> i32 {
     #if OS == .windows {
-        code := sys.WSAGetLastError();
+        return sys.WSAGetLastError();
+    } else {
+        return *sys.__errno_location();
+    }
+}
+
+@private
+errorOfCode :: (code: i32, what: string) -> error {
+    #if OS == .windows {
         kind := switch code {
             case sys.WsaeTimedOut => Timeout;
             case sys.WsaeConnReset
@@ -49,7 +65,6 @@ lastError :: (what: string) -> error {
         };
         return errors.make("%: Winsock error %", what, code, kind: kind);
     } else {
-        code := *sys.__errno_location();
         kind := switch code {
             case sys.Eagain => Timeout;
             case sys.EconnReset
@@ -197,7 +212,8 @@ listen :: (address: string, backlog := 1024, reusePort := false) -> *Listener, e
 
     sockAddr := addr.toSockAddr();
     if sys.bind(s, &sockAddr, sys.addrLength()) != 0 || sys.listen(s, backlog as i32) != 0 {
-        failed := lastError(fmt.sprint("listen at %", address));
+        code := lastErrorCode();
+        failed := errorOfCode(code, fmt.sprint("listen at %", address));
         sys.closeSocket(s);
         return null, failed;
     }
@@ -340,7 +356,8 @@ dial :: (address: string) -> *Conn, error {
     if s == sys.InvalidSocket { return null, lastError("socket"); }
     sockAddr := addr.toSockAddr();
     if sys.connect(s, &sockAddr, sys.addrLength()) != 0 {
-        failed := lastError(fmt.sprint("connect to %", address));
+        code := lastErrorCode();
+        failed := errorOfCode(code, fmt.sprint("connect to %", address));
         sys.closeSocket(s);
         return null, failed;
     }

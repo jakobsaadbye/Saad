@@ -208,6 +208,16 @@ static char *last_lines(const char *output, int count, bool errors_only) {
     return text;
 }
 
+// On Windows a crash is an exception code (NTSTATUS) of an error, 0xC0000000 and up, e.g 0xC0000005. Other codes are
+// what the program gave exit(), e.g 0xFFFFFFFF for exit(-1)
+static bool crashed(int code) {
+#ifdef _WIN32
+    return ((unsigned int)code & 0xF0000000u) == 0xC0000000u;
+#else
+    return code > 128 && code != 255;
+#endif
+}
+
 // What an exit code says, for a program that didn't exit with 0
 static char *describe_exit(int code) {
     char text[160];
@@ -216,7 +226,7 @@ static char *describe_exit(int code) {
     if (u == 0xC0000135)      snprintf(text, sizeof(text), "a DLL it needs wasn't found (0xC0000135), e.g sqlite3.dll isn't next to it or on the PATH");
     else if (u == 0xC0000005) snprintf(text, sizeof(text), "crashed: access violation (0xC0000005)");
     else if (u == 0xC00000FD) snprintf(text, sizeof(text), "crashed: stack overflow (0xC00000FD)");
-    else if (u > 255)         snprintf(text, sizeof(text), "crashed (0x%08X)", u);
+    else if (crashed(code))   snprintf(text, sizeof(text), "crashed (0x%08X)", u);
     else                      snprintf(text, sizeof(text), "exit code %d", code);
 #else
     if (code > 128) snprintf(text, sizeof(text), "crashed (signal %d)", code - 128);
@@ -225,13 +235,6 @@ static char *describe_exit(int code) {
     return copy_text(text);
 }
 
-static bool crashed(int code) {
-#ifdef _WIN32
-    return (unsigned int)code > 255;
-#else
-    return code > 128 && code != 255;
-#endif
-}
 
 // The folder a test's program is built in: build/tests/<its path, with _ for the slashes>
 static void program_folder_of(const Test *test, char *folder, size_t size) {
@@ -485,7 +488,8 @@ int main(int argc, char **argv) {
         }
         printf("\n");
     }
-    printf("%s%d passed, %d failed" COLOR_RESET " of %d tests, in %.1f s on %d thread%s\n",
-           failed ? COLOR_RED : COLOR_GREEN, passed, failed, test_count, seconds, threads, threads == 1 ? "" : "s");
+    // The passed in green, and the failed in red when there are any
+    printf(COLOR_GREEN "%d passed" COLOR_RESET ", %s%d failed" COLOR_RESET " of %d tests, in %.1f s on %d thread%s\n",
+           passed, failed ? COLOR_RED : "", failed, test_count, seconds, threads, threads == 1 ? "" : "s");
     return failed ? 1 : 0;
 }

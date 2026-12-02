@@ -306,6 +306,6 @@ int main(int argc, char const *argv[]) {
         return 0;
     } else {
         printf("There were errors.\n\n");
-        return -1;
+        return 1;
     }
 }

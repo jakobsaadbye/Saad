@@ -147,4 +147,15 @@ when `SAAD_CODELLDB` is the folder of an unpacked CodeLLDB (the `extension` fold
   output was compared with nasm's (`objdump -d -r`) for every test and example: the same instructions, except that the
   assembler makes some jumps short where nasm makes them long.
 * With Wine, the programs that the PE writer makes were run against the ones that nasm and MinGW make, for every test: the
-  same output and exit code. A `saad.exe` built with MinGW passes the Windows test runner (`tests/_test_runner.c`) under Wine.
+  same output and exit code. A `saad.exe` built with MinGW passes the Windows test runner (`tests/_test_runner.c`) under Wine:
+
+  ```
+  for f in ast lexer parser scope; do x86_64-w64-mingw32-gcc -O2 -c src/$f.c -o build/win_$f.o; done
+  x86_64-w64-mingw32-gcc -O2 -o bin/saad.exe build/win_{ast,lexer,parser,scope}.o src/main.c
+  x86_64-w64-mingw32-gcc -O2 -o build/run_tests.exe tests/_test_runner.c
+  wine build/run_tests.exe
+  ```
+
+  Wine 9 aborts with "free(): invalid pointer" when `/run/user/<uid>` isn't there (e.g in a container as root):
+  `mkdir -p /run/user/$(id -u) && chmod 700 /run/user/$(id -u)`. `tests/std/sqlite.sd` needs a `sqlite3.dll` on Wine's
+  PATH, e.g `WINEPATH='Z:\path\to\folder'`.
