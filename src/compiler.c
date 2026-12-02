@@ -131,15 +131,30 @@ static bool is_in_stdlib(CompilerConfig *config, const char *path) {
     return strncmp(absolute, stdlib, length) == 0 && (absolute[length] == '/' || absolute[length] == '\\');
 }
 
+static int compare_names(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
 static void scan_namespaces(CompilerConfig *config, Parser *parser, const char *dir, bool is_standard, int depth) {
     if (depth > 16) return;
 
     DIR *d = opendir(dir);
     if (d == NULL) return;
 
+    // In the order of their names, so a program is compiled the same on every system: readdir() gives the names in
+    // any order on Linux, and in the order of their names on Windows
+    char **names = NULL;
+    int name_count = 0;
     struct dirent *entry;
     while ((entry = readdir(d)) != NULL) {
-        const char *name = entry->d_name;
+        names = realloc(names, sizeof(char *) * (name_count + 1));
+        names[name_count++] = strdup(entry->d_name);
+    }
+    closedir(d);
+    qsort(names, name_count, sizeof(char *), compare_names);
+
+    for (int i = 0; i < name_count; i++) {
+        const char *name = names[i];
         if (name[0] == '.') continue;                 // ., .. and hidden folders like .git
         if (strcmp(name, "build") == 0) continue;     // Compiler output
 
@@ -170,7 +185,8 @@ static void scan_namespaces(CompilerConfig *config, Parser *parser, const char *
         if (is_standard) ns->is_standard = true;
         da_append(&ns->paths, absolute);
     }
-    closedir(d);
+    for (int i = 0; i < name_count; i++) free(names[i]);
+    free(names);
 }
 
 static char *directory_of(const char *path) {
