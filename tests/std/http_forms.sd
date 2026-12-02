@@ -1,4 +1,4 @@
-// net.http for sites: form values, cookies, basic auth, the files of a folder. And base64, os.listDir and random.secureBytes
+// net.http for sites: form values, cookies, basic auth, the files of a folder. And base64, os.listDirectory and random.secureBytes
 
 import net.http;
 import thread;
@@ -72,18 +72,18 @@ main :: () {
 
     // A folder with files
     folder := "build/http_forms_files";
-    os.makeDir("build");
-    os.makeDir(folder);
-    os.makeDir(fmt.sprint("%/images", folder));
-    os.writeFile(fmt.sprint("%/site.css", folder), "body { color: red; }");
+    os.makeDirectory("build");
+    os.makeDirectory(folder as os.Path);
+    os.makeDirectory(fmt.sprint("%/images", folder) as os.Path);
+    os.writeFile(fmt.sprint("%/site.css", folder) as os.Path, "body { color: red; }");
     png := bytesOf(['P', 'N', 'G', 0, 1, 255, 'x']);
-    os.writeFile(fmt.sprint("%/images/b.png", folder), png);
-    os.writeFile(fmt.sprint("%/images/a b.jpg", folder), "JPEG");
+    os.writeFile(fmt.sprint("%/images/b.png", folder) as os.Path, png);
+    os.writeFile(fmt.sprint("%/images/a b.jpg", folder) as os.Path, "JPEG");
     os.writeFile("build/secret.txt", "outside");
-    assert(os.isDirectory(folder) && !os.isDirectory(fmt.sprint("%/site.css", folder)) && !os.isDirectory("build/nothing"));
-    names, err := os.listDir(fmt.sprint("%/images", folder));
+    assert(os.isDirectory(folder as os.Path) && !os.isDirectory(fmt.sprint("%/site.css", folder) as os.Path) && !os.isDirectory("build/nothing"));
+    names, err := os.listDirectory(fmt.sprint("%/images", folder) as os.Path);
     assert(err == null && names.count == 2 && names[0] == "a b.jpg" && names[1] == "b.png");
-    _, err = os.listDir("build/nothing");
+    _, err = os.listDirectory("build/nothing");
     assert(err != null && err.is(os.NotFound));
     assert(http.contentTypeOf("a/b.CSS") == "text/css; charset=utf-8" && http.contentTypeOf("x.jpg") == "image/jpeg" && http.contentTypeOf("README") == "application/octet-stream");
     assert(http.escapeUrl("a b/ø?") == "a%20b%2F%C3%B8%3F" && http.escapeUrl("plain-text_1.2") == "plain-text_1.2");

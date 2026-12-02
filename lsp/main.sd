@@ -148,7 +148,7 @@ initialize :: (m: rpc.Message) {
 // The editor asks the server to end after asking it to shut down. Otherwise the server ends with an error
 stop :: () {
     for doc in documents {
-        _ := os.removeFile(doc.overlay); // It may not be there
+        _ := os.removeFile(doc.overlay as os.Path); // It may not be there
     }
     if shuttingDown {
         os.exit(0);
@@ -191,7 +191,7 @@ didOpen :: (params: json.Value) {
         doc = documents.indexRef(documents.count - 1);
     }
     doc.text    = source.newText(item.get("text").asString().copy());
-    onDisk, notRead := os.readFile(path);
+    onDisk, notRead := os.readFile(path as os.Path);
     doc.unsaved = notRead != null || onDisk != doc.text.text;
     onDisk.free();
     doc.written = false;
@@ -243,7 +243,7 @@ didClose :: (params: json.Value) {
     key := source.keyOf(source.pathOf(uri));
     for doc, i in documents {
         if doc.key == key {
-            _ := os.removeFile(doc.overlay); // It may not be there
+            _ := os.removeFile(doc.overlay as os.Path); // It may not be there
             documents.removeAt(i);
             changed(key);
             return;
@@ -440,7 +440,7 @@ projectFor :: (key: string, path: string) -> int {
             break;
         }
         candidate := fmt.sprint("%/main.sd", folder);
-        if source.keyOf(candidate) != key && os.fileExists(candidate) {
+        if source.keyOf(candidate) != key && os.fileExists(candidate as os.Path) {
             i := projectOf(candidate);
             update(i);
             if projects[i].fileNumber(key) >= 0 {
@@ -545,7 +545,7 @@ overlayOptions :: () -> string {
             continue;
         }
         if !doc.written {
-            documents.indexRef(d).written = os.writeFile(doc.overlay, doc.text.text) == null;
+            documents.indexRef(d).written = os.writeFile(doc.overlay as os.Path, doc.text.text) == null;
         }
         sb.add(" --overlay \"%=%\"", doc.path, doc.overlay);
     }
@@ -625,7 +625,7 @@ textOf :: (key: string, path: string) -> *source.Text {
         return &doc.text;
     }
     if !texts.has(key) {
-        text, _ := os.readFile(path);   // A file that isn't there is empty
+        text, _ := os.readFile(path as os.Path);   // A file that isn't there is empty
         texts.set(key, source.newText(text));
     }
     return texts.indexRef(key);
@@ -877,7 +877,7 @@ workspaceSymbols :: (m: rpc.Message) {
     // Without an open file, the program of the workspace
     if projects.count == 0 && workspaceRoot != "" {
         main := fmt.sprint("%/main.sd", workspaceRoot);
-        if os.fileExists(main) {
+        if os.fileExists(main as os.Path) {
             update(projectOf(main));
         }
     }
@@ -1548,12 +1548,12 @@ formatting :: (m: rpc.Message) {
 
     overlayCount += 1;
     file := fmt.sprint("%/saad-lsp-format-%-%.sd", overlayFolder, time.now().unix(), overlayCount);
-    if os.writeFile(file, doc.text.text) != null {
+    if os.writeFile(file as os.Path, doc.text.text) != null {
         rpc.respond(m.id, "[]");
         return;
     }
     formatted, code := os.output(fmt.sprint("\"%\" fmt --stdout \"%\"", compiler, file));
-    _ := os.removeFile(file);
+    _ := os.removeFile(file as os.Path);
     if code != 0 {
         // e.g a string that doesn't end. The diagnostics show it
         rpc.log(fmt.sprint("% isn't formatted, as saad fmt failed", path));

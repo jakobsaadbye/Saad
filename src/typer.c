@@ -4,6 +4,13 @@
 
 #define DEBUG_THERE_WERE_ERRORS 0
 
+// A method of a newtype that register_method_early() saw before the newtype was resolved. check_type_alias() registers it
+typedef struct PendingNewtypeMethod {
+    AstIdentifier  *newtype;
+    AstFile        *file;
+    AstDeclaration *decl;
+} PendingNewtypeMethod;
+
 typedef struct Typer {
     Parser *parser;
     ConstEvaluator *const_evaluator;
@@ -51,6 +58,7 @@ typedef struct Typer {
     DynamicArray anonymous_types; // of *Type. One anonymous struct or enum for each set of members e.g struct { age: int; }, so that the same members are the same type
 
     DynamicArray function_locals;       // of *AstIdentifier. The variables declared in the functions being checked, see warn_unused_locals()
+    DynamicArray pending_newtype_methods; // of PendingNewtypeMethod. Methods of newtypes that aren't resolved yet, see register_method_early()
     bool         plain_assignment_target; // Set while checking the place of 'x = value', which gives x a value without using it
 } Typer;
 
@@ -125,6 +133,8 @@ bool check_switch(Typer *typer, AstSwitch *sw);
 bool check_struct_defn(Typer *typer, AstStruct *ast_struct);
 bool import_declarations(Parser *parser, AstImport *import, AstFile *to_file);
 Type *make_newtype(Typer *typer, Type *base, AstIdentifier *ident);
+bool check_type_alias(Typer *typer, AstDeclaration *decl);
+bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl);
 static char *qualified_declaration_name(AstIdentifier *ident);
 void add_used_namespace(Typer *typer, AstFile *file, Namespace *ns);
 TypeStruct *instantiate_generic_struct(Typer *typer, TypeGenericInstance *instance);
@@ -1615,6 +1625,14 @@ bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl) {
         if (receiver_type->kind != TYPE_NAME) continue;
 
         AstIdentifier *type_ident = lookup_from_scope(typer->parser, file->scope, receiver_type->name);
+        // A newtype that isn't resolved yet gets the method when it is (check_type_alias), so its methods can be called above
+        // where they are declared, like those of a struct. It can't be resolved now, e.g string isn't before the prelude is
+        if (type_ident && type_ident->decl && (type_ident->decl->flags & DECLARATION_NEWTYPE) && !(type_ident->flags & IDENTIFIER_IS_RESOLVED)) {
+            if (typer->pending_newtype_methods.capacity == 0) typer->pending_newtype_methods = da_init(8, sizeof(PendingNewtypeMethod));
+            PendingNewtypeMethod pending = {type_ident, file, decl};
+            da_append(&typer->pending_newtype_methods, pending);
+            continue;
+        }
         if (type_ident == NULL || type_ident->type == NULL) continue;
 
         TypeStruct *holder = NULL;
@@ -1623,6 +1641,9 @@ bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl) {
             holder = (TypeStruct *)type_ident->type;
         }
         else if ((type_ident->flags & IDENTIFIER_IS_NAME_OF_ENUM) && type_ident->type->kind == TYPE_ENUM) {
+            holder = method_holder_of(typer, type_ident->type);
+        }
+        else if (type_ident->decl && (type_ident->decl->flags & DECLARATION_NEWTYPE) && type_ident->type->newtype) {
             holder = method_holder_of(typer, type_ident->type);
         }
         if (holder == NULL) continue;
@@ -3276,6 +3297,21 @@ bool check_type_alias(Typer *typer, AstDeclaration *decl) {
     ident->flags |= IDENTIFIER_IS_RESOLVED | IDENTIFIER_IS_TYPE_ALIAS;
     decl->head.flags  |= AST_FLAG_IS_TYPE_CHECKED;
     ident->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
+
+    // The methods of the newtype that were seen before it was resolved
+    if (decl->flags & DECLARATION_NEWTYPE) {
+        for (int i = 0; i < typer->pending_newtype_methods.count; i++) {
+            PendingNewtypeMethod *pending = &((PendingNewtypeMethod *)typer->pending_newtype_methods.items)[i];
+            if (pending->newtype != ident) continue;
+            PendingNewtypeMethod method = *pending;
+            da_remove(&typer->pending_newtype_methods, i);
+            i -= 1;
+            AstFile *file = typer->current_file;
+            typer->current_file = method.file;
+            register_method_early(typer, method.file, method.decl);
+            typer->current_file = file;
+        }
+    }
     return true;
 }
 
@@ -10083,10 +10119,12 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
     // A newtype only goes with itself, e.g Meters + Meters, or an untyped number, e.g distance * 2. The amount of a shift is any integer
     bool is_shift = binary->operator == TOKEN_BITWISE_SHIFT_LEFT || binary->operator == TOKEN_BITWISE_SHIFT_RIGHT;
     if (ti_lhs->newtype != ti_rhs->newtype && !(is_shift && rhs == TYPE_INTEGER && !ti_rhs->newtype)) {
-        // A number written next to it is a number of the newtype, e.g distance == -4.0
+        // A number written next to it is a number of the newtype, e.g distance == -4.0, and a string one a string of it,
+        // e.g path == "build/out.exe"
         AstExpr *other_side = ti_lhs->newtype ? binary->right : binary->left;
         Type    *newtype    = ti_lhs->newtype ? ti_lhs : ti_rhs;
-        if (is_number_literal(other_side) && is_primitive_type(newtype->kind)) {
+        bool string_literal = other_side->head.kind == AST_LITERAL && ((AstLiteral *)other_side)->kind == LITERAL_STRING && newtype->kind == TYPE_STRING;
+        if ((is_number_literal(other_side) && is_primitive_type(newtype->kind)) || string_literal) {
             Type *typed = check_expression(typer, other_side, newtype);
             if (!typed) return NULL;
             if (other_side == binary->right) ti_rhs = typed; else ti_lhs = typed;

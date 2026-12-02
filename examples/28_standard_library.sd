@@ -32,9 +32,9 @@ main :: () {
 
     // os: files and the environment
     path := "saad_note.txt";
-    os.writeFile(path, "Saad was here");
-    print("The file says: %", os.readFile(path));
-    os.removeFile(path);
+    os.writeFile(path as os.Path, "Saad was here");
+    print("The file says: %", os.readFile(path as os.Path));
+    os.removeFile(path as os.Path);
     home, found := os.getEnv("HOME");
     if found { print("Home is %", home); }
 

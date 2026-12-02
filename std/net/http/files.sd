@@ -52,8 +52,8 @@ ContentTypes :: [
 
 // Answers with the file at the path, with its Content-Type. false when there is no such file, e.g a folder
 serveFile :: (w: *ResponseWriter, r: *Request, path: string) -> bool {
-    if !os.fileExists(path) || os.isDirectory(path) { return false; }
-    text, err := os.readFile(path);
+    if !os.fileExists(path as os.Path) || os.isDirectory(path as os.Path) { return false; }
+    text, err := os.readFile(path as os.Path);
     if err != null { return false; }
     w.setHeader("Content-Type", contentTypeOf(path));
     w.setHeader("Cache-Control", "public, max-age=3600");

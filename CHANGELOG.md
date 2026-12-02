@@ -2,6 +2,20 @@
 
 What changed in each version of Saad: the language, the compiler, the standard library and the tools. The newest is first.
 
+## Unreleased
+
+* `os` names: the functions that give information start with `get`, and names aren't shortened.
+  `os.makeDir` is `os.makeDirectory` and `os.listDir` is `os.listDirectory`
+* `os.Path`, a newtype of `string` for paths, which the functions of `os` take and give. A string written in the program is
+  one, e.g `os.readFile("config.txt")`, and another string is cast, e.g `args[1] as os.Path`. Its methods: `join`,
+  `getBaseName`, `getDirectoryName`, `getExtension`, `withExtension`, `isAbsolute` and `toString`, and `os.joinPath`
+* New in `os`: `getCurrentDirectory`, `setCurrentDirectory`, `getExecutablePath`, `getHomeDirectory`, `getTempDirectory`,
+  `getProcessorCount`, `exists`, `copyFile`, `makeDirectoryAll`, `removeDirectory` and `getFileInfo`. A `FileInfo` is the
+  same on Windows and Linux: the size, all of Windows' attributes (`os.FileAttributes`), the times it was made, read and
+  written, the number of links, and the ids of the file and its volume
+* Newtypes: a string literal next to a newtype of a string is one, e.g `path == "out.exe"`, and a method of a newtype can be
+  called above where it is declared (docs/newtypes.md)
+
 ## Update v0.26.0 - 22. Nov 2026
 
 * Reflection is easier to use, with fewer casts (docs/reflection.md):

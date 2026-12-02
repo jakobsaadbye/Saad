@@ -128,13 +128,13 @@ write :: method (g: *EntityGenerator, files: [..]GeneratedFile) -> ([..]string, 
     folder := g.folder;
     removed: [..]string;
     for dir in [folder, fmt.sprint("%/entity", folder)] {
-        if os.makeDir(dir) != null {
+        if os.makeDirectory(dir as os.Path) != null {
             return removed, errors.make("Can't make the folder %", dir);
         }
     }
 
     // The files of the last run
-    old, readErr := os.readFile(fmt.sprint("%/database.sd", folder));
+    old, readErr := os.readFile(fmt.sprint("%/database.sd", folder) as os.Path);
     hadOld := readErr == null;
     if hadOld {
         for line in old.split("\n") {
@@ -147,9 +147,9 @@ write :: method (g: *EntityGenerator, files: [..]GeneratedFile) -> ([..]string, 
                 }
                 if written { continue; }
                 path := fmt.sprint("%/%", folder, name);
-                text, notRead := os.readFile(path);
+                text, notRead := os.readFile(path as os.Path);
                 generated := text.startsWith(GeneratedMark) || text.startsWith(OldGeneratedMark);
-                if notRead == null && generated && os.removeFile(path) == null {
+                if notRead == null && generated && os.removeFile(path as os.Path) == null {
                     removed.add(name);
                 }
             }
@@ -158,7 +158,7 @@ write :: method (g: *EntityGenerator, files: [..]GeneratedFile) -> ([..]string, 
 
     for file in files {
         path := fmt.sprint("%/%", folder, file.name);
-        if os.writeFile(path, file.code) != null {
+        if os.writeFile(path as os.Path, file.code) != null {
             return removed, errors.make("Can't write %", path);
         }
 

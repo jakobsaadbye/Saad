@@ -1130,7 +1130,7 @@ load :: method (r: *TemplateRenderer, name: string) -> *Template {
     }
     previous := mem.setAllocator(mem.heap());
     path := fmt.sprint("%/%", t.folder, name);
-    source, err := os.readFile(path);
+    source, err := os.readFile(path as os.Path);
     if err != null {
         mem.setAllocator(previous);
         t.mutex.unlock();

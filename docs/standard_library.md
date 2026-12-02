@@ -140,24 +140,81 @@ Without values, the message is as it is written, so `errors.make(text)` takes a 
 
 ## os
 
+The functions that give information start with `get`, e.g `os.getCurrentDirectory()`, and names aren't shortened,
+e.g `makeDirectory`. Paths are `os.Path`, see below.
+
 ```odin
 text, err := os.readFile("config.txt");     // the whole file. err is an os.NotFound when it isn't there
 text := os.readFile("config.txt");          // the same, and the error is thrown (see docs/errors.md)
 os.writeFile("out.txt", "Hello");           // creates or replaces. An os.IOError when it can't, thrown here
 os.appendFile("log.txt", "line\n");
-os.fileExists("out.txt");                   // a bool: it asks, and can't fail
+os.fileExists("out.txt");                   // a bool: a file, and it can't fail
+os.exists("images");                        // a bool: a file or a folder
 os.renameFile("out.txt", "new.txt");
+os.copyFile("a.txt", "b.txt");              // replaces b.txt if it is there
 _ := os.removeFile("new.txt");              // taken: a file that isn't there isn't thrown
-os.makeDir("out");                          // also fine when it was there before
-names, err := os.listDir("images");         // the names in a folder, sorted, without . and ..
+info := os.getFileInfo("main.sd");          // see FileInfo below
+
 os.isDirectory("images");                   // a bool
+os.makeDirectory("out");                    // also fine when it was there before
+os.makeDirectoryAll("build/debug/obj");     // and the folders it is in, like mkdir -p
+os.removeDirectory("build/tmp");            // only an empty folder. An os.IOError when it has files
+names, err := os.listDirectory("images");   // the names in a folder, sorted, without . and ..
+
+os.getCurrentDirectory();                   // the folder relative paths start from, an os.Path
+os.setCurrentDirectory("build");
+os.getExecutablePath();                     // e.g C:\Saad\bin\saad.exe, of the program that runs
+os.getHomeDirectory();                      // USERPROFILE, or HOME on Linux
+os.getTempDirectory();                      // without a separator at the end
+os.getProcessorCount();                     // logical processors, e.g for how many threads to start
+
 home, found := os.getEnv("HOME");
 os.setEnv("LANG", "C");                     // for this process and what it runs; "" removes it
 code := os.run("echo hi");                  // runs a shell command, returns its exit code
 text, code := os.output("git status");      // runs a shell command, returns what it wrote and its exit code
-args := os.args();                          // the command line, args[0] is the program
+args := os.args();                  // the command line, args[0] is the program
 os.exit(1);
 ```
+
+### Paths
+
+`os.Path` is a `newtype` of `string`, so it has methods of its own. A string written in the program is one, e.g
+`os.readFile("config.txt")` or `path == "build/out.exe"`, and another string is made one with a cast, e.g
+`args[1] as os.Path`. `path.toString()` gives the string back. Both `/` and `\` are separators, and the methods work on
+the text only:
+
+```odin
+p := os.joinPath("build", "debug", "out.exe"); // build/debug/out.exe, without double separators
+p.join("symbols", "out.pdb");                  // build/debug/out.exe/symbols/out.pdb
+p.getBaseName();                               // out.exe
+p.getDirectoryName();                          // build/debug, or . when there is no folder
+p.getExtension();                              // .exe, or "" when there is none, also of .gitignore
+p.withExtension(".pdb");                       // build/debug/out.pdb. "" removes it
+p.isAbsolute();                                // false. True for /usr, C:\Saad and \\server\share
+os.getExecutablePath().getDirectoryName().join("data");   // a folder next to the program
+```
+
+### FileInfo
+
+`os.getFileInfo(path)` gives the same struct on Windows and Linux. What a system doesn't record is empty, e.g the
+attributes `.system` and `.archive` on Linux. A symlink isn't followed: the information is of the link itself.
+
+```odin
+info.size                 // in bytes, 0 for a folder
+info.attributes           // os.FileAttributes, an enumflags, e.g info.attributes.has(.readOnly | .hidden)
+info.created              // time.Time. On Linux, where the file system doesn't record it, when its information last changed
+info.accessed             // time.Time
+info.modified             // time.Time, e.g to build something again only when its source changed
+info.linkCount            // the names (hard links) of the file, usually 1
+info.fileId               // unique on its volume. Two paths are the same file when fileId and volumeId are equal
+info.volumeId
+info.isDirectory()        // and isSymlink(), isHidden() and isReadOnly()
+```
+
+The attributes are all of Windows': `readOnly`, `hidden`, `system`, `directory`, `archive`, `device`, `temporary`,
+`sparse`, `symlink` (also another reparse point, e.g a junction), `compressed`, `offline`, `notContentIndexed`,
+`encrypted`, `integrityStream`, `virtual`, `noScrubData`, `pinned`, `unpinned`, `recallOnOpen` and `recallOnDataAccess`.
+Linux has `directory`, `symlink`, `readOnly` (no one may write it), `hidden` (a name that starts with a `.`) and `device`.
 
 `os.output` runs the command with cmd.exe and puts it in quotes first, so a command that starts with a quoted path
 works, e.g `os.output("\"C:/Program Files/tool.exe\" \"my file.txt\"")`.
@@ -870,6 +927,6 @@ c.string{p}.toString();             // a pointer of C, made into one
 ## Ideas for later
 
 * `strings` with `contains`, `trim`, `replace` and `join`. (Numbers are read with `text.toInt()` and `text.toFloat()`.)
-* `os.listDir`, and a `path` namespace (`join`, `extension`, `directory`).
+* `os.walkDir`, to visit the files of the folders in a folder too.
 * `math` vectors of its own, apart from raylib's.
 * `hash` (e.g fnv1a, crc32), `base64` (e.g fnv1a, crc32) and `threads` (a portable layer over `os.windows`).
