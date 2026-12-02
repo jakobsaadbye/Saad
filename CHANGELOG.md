@@ -17,6 +17,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `getProcessorCount`, `exists`, `copyFile`, `makeDirectoryAll`, `removeDirectory` and `getFileInfo`. A `FileInfo` is the
   same on Windows and Linux: the size, all of Windows' attributes (`os.FileAttributes`), the times it was made, read and
   written, the number of links, and the ids of the file and its volume
+* `saad build` exits with 1 when the program has errors, like `saad check` (it was -1, which Windows gives as 0xFFFFFFFF)
+* `net`: a `listen` or `dial` that fails on Windows has the kind of its error again, e.g `net.InUse` or `net.Refused`
+* The tests run on many threads, each as a process of its own: `.\runtests.ps1 --threads 16`, with a summary and the
+  time at the end. `saad build --out <file>` writes the program there instead of `build/out.exe`
 * Newtypes: a string literal next to a newtype of a string is one, e.g `path == "out.exe"`, and a method of a newtype can be
   called above where it is declared (docs/newtypes.md)
 
