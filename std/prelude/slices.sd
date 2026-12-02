@@ -11,6 +11,24 @@
 // A type's own method of the same name wins, e.g List has its own indexOf.
 //
 
+// A new List with a copy of the elements, which can grow, e.g [3, 1, 2].toList(), or a part of a list as a list of its
+// own, list.slice(1, 3).toList(). It gets its memory from the allocator, null is the allocator of the thread
+toList :: method <T>(elements: []T, allocator: Allocator = null) -> [..]T {
+    result: [..]T;
+    result.allocator = allocator;
+    result.reserve(elements.count);
+    for element in elements {
+        result.add(element);
+    }
+    return result;
+}
+
+// The elements as a slice: a view of them, not a copy, e.g of a fixed array or a List. A change through the slice is a
+// change of the array or the list. A list's slice is good until the list grows, which can move its elements
+toSlice :: method <T>(elements: []T) -> []T {
+    return elements;
+}
+
 // Sorts the elements in place from smallest to largest with <, or from largest to smallest when reverse is true,
 // e.g scores.sort(reverse: true)
 sort :: method <T>(elements: []T, reverse: bool = false) {
@@ -24,12 +42,7 @@ sort :: method <T>(elements: []T, reverse: bool = false) {
 // The elements themselves don't change, e.g [3, 1, 2].sorted() is [1, 2, 3] and [3, 1, 2].sorted(reverse: true) is
 // [3, 2, 1]. The list gets its memory from the allocator, null is the heap
 sorted :: method <T>(elements: []T, reverse: bool = false, allocator: Allocator = null) -> [..]T {
-    result: [..]T;
-    result.allocator = allocator;
-    result.reserve(elements.count);
-    for element in elements {
-        result.add(element);
-    }
+    result := elements.toList(allocator);
     result.sort(reverse);
     return result;
 }

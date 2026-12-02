@@ -1,0 +1,45 @@
+namespace collections;
+
+//////////////////////////////////
+// The collections of the prelude, in the namespace collections: List (list.sd), Map (map.sd), Optional (optional.sd),
+// the hashes of the keys of a Map (hash.sd) and the interfaces of the collection protocol (this file). Every file has
+// them without an import, as if it had 'use collections;': its own declarations and its uses win over them.
+// [..]T is another way to write List<T>, and ?T of Optional<T>.
+//
+// The syntax for collections comes from methods, so any struct can have it:
+//   c[k]                     index(k) to read, or indexRef(k) which gives a pointer to the element
+//   for x in c               elements(), which gives a slice of the elements
+//   [a, b, c]                reserve(n) and add(x) when a collection is wanted
+//   [k1: v1, k2: v2]         reserve(n) and set(k, v)
+//////////////////////////////////
+
+//
+// The collection protocol as interfaces (docs/collections.md, docs/interfaces.md). A collection doesn't name them: it is
+// each one whose methods it has, e.g a [..]int is an Iterable<int>, a Growable<int> and an Indexable<i64, int>. So code
+// can take any collection, as a value or a constraint:
+//
+//     total :: (xs: Iterable<int>) -> int { sum := 0; for x in xs { sum += x; } return sum; }
+//     total(&list);
+//
+// The syntax of collections works on them too: for x in xs, xs[k], and the literals where one is wanted
+//
+
+// for x in c, and c where a []T is wanted
+Iterable :: interface <T> {
+    elements :: method () -> []T;
+}
+
+// [a, b, c] where the collection is wanted
+Growable :: interface <T> {
+    add :: method * (value: T);
+}
+
+// c[k] and c[k] = v
+Indexable :: interface <K, V> {
+    indexRef :: method (key: K) -> *V;
+}
+
+// [k1: v1, k2: v2] where the collection is wanted
+Keyed :: interface <K, V> {
+    set :: method * (key: K, value: V);
+}

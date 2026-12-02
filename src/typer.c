@@ -446,8 +446,8 @@ bool prepare_file_scope(Typer *typer, AstFile *file) {
     if (file->ns && !import_namespace_siblings(typer, file)) ok = false;
 
     // The imported files and namespaces aren't checked for this, as one of them can import this file back. E.g
-    // std/prelude/collections.sd as the main file: a file that it imports through others uses List<T>, whose
-    // 'allocator: Allocator' is looked up from collections.sd before its import of allocator.sd is checked
+    // std/prelude/collections/list.sd as the main file: a file that it imports through others uses List<T>, whose
+    // 'allocator: Allocator' is looked up from list.sd before its import of allocator.sd is checked
     for (int i = 0; i < file->imports.count; i++) {
         AstImport *import = ((AstImport **)file->imports.items)[i];
         if (import->failed) continue;
@@ -590,7 +590,8 @@ bool is_prelude_identifier(Typer *typer, AstIdentifier *ident) {
     Parser *parser = typer->parser;
     AstFile *file  = ident->head.file;
     if (file == NULL) return false;
-    if (file == parser->collections_file) return true;
+    if (parser->collections_ns && file->ns == parser->collections_ns) return true;
+    if (file == parser->any_file) return true;
     if (file == parser->expression_trees_file) return true;
     if (file == parser->errors_file) return true;
     if (file == parser->allocator_file || file == parser->thread_blocks_file) return true;
@@ -622,10 +623,12 @@ void add_used_identifier(Typer *typer, AstFile *file, AstIdentifier *ident) {
     if (existing->head.file == file) return;
     if (existing->flags & (IDENTIFIER_IS_IMPORTED_NAME | IDENTIFIER_IS_NAMESPACE)) return;
 
+    // A use wins over the prelude, whichever of them comes first
     if (is_prelude_identifier(typer, existing)) {
         replace_in_scope(file->scope, existing, ident);
         return;
     }
+    if (is_prelude_identifier(typer, ident)) return;
 
     if (existing->flags & IDENTIFIER_IS_AMBIGUOUS) {
         for (int i = 0; i < existing->ambiguous.count; i++) {
@@ -916,18 +919,14 @@ TypeStruct *instantiate_generic_struct(Typer *typer, TypeGenericInstance *instan
     Parser *parser = typer->parser;
 
     // The standard collections e.g [..]T is List<T> are looked up in the standard library, even if a file has its own List
-    AstBlock *scope = typer->current_scope;
-    if (instance->is_standard) {
-        if (parser->collections_file == NULL) {
-            report_error_ast(parser, LABEL_ERROR, (Ast *)(instance), "Compiler Error: The standard collections are not loaded");
-            return NULL;
-        }
-        scope = parser->collections_file->scope;
+    if (instance->is_standard && parser->collections_ns == NULL) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)(instance), "Compiler Error: The standard collections are not loaded");
+        return NULL;
     }
 
     AstIdentifier *ident = NULL;
     if (instance->is_standard) {
-        ident = lookup_from_scope(parser, scope, instance->head.name);
+        ident = find_namespace_declaration(parser->collections_ns, instance->head.name);
     } else {
         ident = lookup_type_identifier(typer, instance->head.name, (Ast *)instance);
         if (ident == NULL && strchr(instance->head.name, '.')) return NULL; // Reported by lookup_type_identifier
@@ -3867,7 +3866,7 @@ check_identifiers_vs_values:
 }
 
 //
-// Optionals: ?T is Optional<T> from std/prelude/collections.sd
+// Optionals: ?T is Optional<T> from std/prelude/collections/optional.sd
 //
 
 bool is_optional_type(Type *type) {
@@ -3882,12 +3881,10 @@ bool is_standard_collection(Type *type, const char *name) {
     AstStruct *generic = node->generic_struct;
     if (strcmp(generic->identifier->name, name) != 0) return false;
 
-    // Only the one of the standard collections, not a struct of a program that has the same name
+    // Only the one of the standard collections, the namespace collections of the prelude, not a struct of a program
+    // that has the same name (a program can't add files to a namespace of the standard library)
     AstFile *file = generic->head.file;
-    if (file == NULL || file->absolute_path == NULL) return false;
-    size_t len = strlen(file->absolute_path);
-    const char *suffix = "collections.sd";
-    return len >= strlen(suffix) && strcmp(file->absolute_path + len - strlen(suffix), suffix) == 0;
+    return file && file->ns && file->ns->is_standard && strcmp(file->ns->name, "collections") == 0;
 }
 
 Type *optional_inner_type(Type *type) {
@@ -6369,7 +6366,7 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
     return true;
 }
 
-// Rewrites E.from(n) of an enum E, e.g Color.from(n), as enumFromNumber<E>(n) of std/prelude/collections.sd, which gives a ?E:
+// Rewrites E.from(n) of an enum E, e.g Color.from(n), as enumFromNumber<E>(n) of std/prelude/any.sd, which gives a ?E:
 // the value, or empty when the number isn't one. False after an error
 static bool rewrite_enum_from(Typer *typer, AstFunctionCall *call) {
     AstMemberAccess *ma = (AstMemberAccess *)call->expression;
@@ -6390,8 +6387,8 @@ static bool rewrite_enum_from(Typer *typer, AstFunctionCall *call) {
     Type *enum_type = named->type;
     if (enum_type == NULL || enum_type->kind != TYPE_ENUM) return true;
 
-    AstFile *collections = typer->parser->collections_file;
-    AstIdentifier *function = collections ? find_identifier_in_scope(collections->scope, "enumFromNumber") : NULL;
+    AstFile *any_file = typer->parser->any_file;
+    AstIdentifier *function = any_file ? find_identifier_in_scope(any_file->scope, "enumFromNumber") : NULL;
     if (function == NULL) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)call, "Compiler Error: enumFromNumber of the prelude wasn't found");
         return false;
@@ -8236,7 +8233,7 @@ AstExpr *collection_as_slice(Typer *typer, AstExpr *expr, Type *wanted) {
 // Returns an instance of a collection from the standard library e.g Map<string, int>
 TypeStruct *instantiate_standard_collection(Typer *typer, char *name, Type *arg0, Type *arg1, Ast *site) {
     Parser *parser = typer->parser;
-    if (parser->collections_file == NULL) {
+    if (parser->collections_ns == NULL) {
         report_error_ast(parser, LABEL_ERROR, site, "Compiler Error: The standard collections are not loaded");
         return NULL;
     }
@@ -9943,8 +9940,12 @@ static bool operator_may_fit(Typer *typer, AstFunctionDefn *op, Type **operands,
     if (op->head.head.flags & AST_FLAG_IS_TYPE_CHECKED) return true;
 
     // The prelude is checked first, and uses no operator of a namespace, which would be checked inside of it
-    AstFile *prelude = typer->parser->collections_file;
-    if (prelude && prelude->check_state != 2 && op->head.head.file && op->head.head.file->ns) return false;
+    Namespace *prelude = typer->parser->collections_ns;
+    bool prelude_checked = true;
+    for (int i = 0; prelude && i < prelude->files.count; i++) {
+        if (((AstFile **)prelude->files.items)[i]->check_state != 2) prelude_checked = false;
+    }
+    if (!prelude_checked && op->head.head.file && op->head.head.file->ns) return false;
     for (int i = 0; i < count; i++) {
         Type *param = (((AstIdentifier **)op->parameters.items)[i])->type;
         if (param == NULL) return true;
@@ -10936,10 +10937,10 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
             ident = lookup_from_scope(typer->parser, typer->current_scope, ident_name);
         }
 
-        // collections.sd is below errors.sd in the prelude, so it doesn't import it, but calls its panics by name, e.g
+        // The collections are below errors.sd in the prelude, so it doesn't import it, but calls its panics by name, e.g
         // panicEmptyOptional() of value(). An instance of Optional<T> is checked where it is used, which sees them anyway
         AstFile *errors_file = typer->parser->errors_file;
-        if (ident == NULL && errors_file && literal->head.head.file && literal->head.head.file == typer->parser->collections_file) {
+        if (ident == NULL && errors_file && literal->head.head.file && literal->head.head.file->ns && literal->head.head.file->ns == typer->parser->collections_ns) {
             ident = find_identifier_in_scope(errors_file->scope, ident_name);
         }
 

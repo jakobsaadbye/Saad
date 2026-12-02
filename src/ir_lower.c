@@ -1131,6 +1131,13 @@ static Value convert_aggregate(Lowerer *L, Value value, Type *to, Ast *site) {
     bool from_fixed = from->kind == TYPE_ARRAY && ((TypeArray *) from)->array_kind == ARRAY_FIXED;
 
     if (to_slice && from_fixed) {
+        // A constant array is in read-only memory, and a slice can change its elements, e.g Nums.sort(). So the slice is of
+        // a copy, as of an array literal: the constant is a value, and it doesn't change
+        if (value.addr.kind == IR_ADDR_GLOBAL && L->module->globals.items[value.addr.base]->readonly) {
+            Value copy = temp_place(L, from, "constant.copy");
+            emit_memcpy(L, addr_to_ptr(L, copy.addr), addr_to_ptr(L, value.addr), type_storage_size(from));
+            value = copy;
+        }
         Value slice = temp_place(L, to, "slice");
         emit_store(L, IR_PTR, slice.addr, addr_to_ptr(L, value.addr));
         emit_store(L, IR_I64, addr_add(slice.addr, 8), emit_const(L, IR_I64, fixed_array_count((TypeArray *) from)));
@@ -3484,7 +3491,7 @@ static void emit_trace_of_returned_error(Lowerer *L, int err, int line) {
     AstFile *file = L->ast_func ? L->ast_func->head.head.file : NULL;
     if (file == NULL || is_runtime_file(L, file)) return;
     if (file->ns && strcmp(file->ns->name, "errors") == 0) return;
-    // The prelude, e.g allocateNew of new(Error) in collections.sd
+    // The prelude, e.g allocateNew of new(Error) in allocator.sd
     const char *runtime = L->parser->runtime_file_path;
     const char *slash   = runtime ? strrchr(runtime, '/') : NULL;
     const char *back    = runtime ? strrchr(runtime, '\\') : NULL;
