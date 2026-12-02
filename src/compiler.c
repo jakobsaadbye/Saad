@@ -557,10 +557,9 @@ static AstFile *take_parsed_file(Parser *main, ParseJob *job) {
     AstFile *file = job->file;
     if (file == NULL) return NULL;
 
-    // The scope of a file has the scope of the file parsed before it as its parent, as when one parser parses the files
-    // one after the other (new_block() takes the current scope, which is the last file's). Names that aren't found in
-    // a file are looked up in the files before it
-    file->scope->parent = main->current_scope;
+    // A file sees its own declarations, those of its namespace, what it imports and the prelude: not the files that were
+    // parsed before it
+    file->scope->parent = NULL;
 
     // The main parser is at the end of the file, as if it had parsed it: what it reports next is about this file
     main->current_file  = file;
@@ -1135,7 +1134,8 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
 
     // ----------- Typecheck -----------
     report.typer_time_start = wall_clock();
-    bool typed = check_file(&typer, main_file);
+    bool prepared = prepare_program(&typer, parsed_files);
+    bool typed = check_file(&typer, main_file) && prepared;
     if (program_index.all_std) {
         for (int i = 0; i < parser.namespaces.count; i++) {
             Namespace *ns = ((Namespace **)parser.namespaces.items)[i];

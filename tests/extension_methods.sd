@@ -1,0 +1,20 @@
+// Methods and where they are seen, from tests/namespaces/ext_*:
+//
+// * A method declared with its type, in the same namespace, is seen wherever the type is: area of ext_shapes.Box
+// * One declared in another namespace is an extension of the type, seen in that namespace and where it is imported or
+//   used: perimeter of ext_more, double of ext_game
+// * All the methods are on their types before anything is checked, so the order of the files doesn't matter: double
+//   is declared through 'use' in the first file of ext_game, and used in the last
+
+import ext_shapes;
+import ext_more;
+import ext_game;
+
+main :: () {
+    b := ext_shapes.Box{2, 3};
+    assert(b.area() == 6);
+    assert(b.perimeter() == 10);
+    assert(b.double().area() == 24);
+    assert(ext_game.doubledArea(b) == 24);
+    assert(ext_game.doubledPerimeter(b) == 20);
+}

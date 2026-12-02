@@ -1,0 +1,4 @@
+namespace leak_b;
+
+// Calls a function of leak_a without importing it
+callsHelper :: () -> int { return leakHelper(); }

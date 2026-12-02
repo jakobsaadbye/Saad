@@ -1,0 +1,5 @@
+namespace seen_user;
+
+import seen_more;
+
+nothing :: () {}

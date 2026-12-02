@@ -4,6 +4,13 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* Where a method can be called has a rule of its own, which doesn't depend on the order of the files (docs/namespaces.md):
+  a method declared with its type is seen wherever the type is, and one that another namespace declares (an extension,
+  e.g `xz :: method (v: raylib.Vector3)` in a namespace game) is seen in that namespace and where it is imported or used.
+  Every method is put on its type before anything is checked: a method on a type of a `use` or an import could be
+  missing in another file of the namespace, depending on the names of the files
+* A file only sees its own namespace, its imports and the prelude. It also saw the declarations of the files that were
+  parsed before it, e.g a function of a namespace it didn't import
 * The x64 backend takes about half the time: the labels of the code of a function have no names (they aren't in the
   program), runs of instructions are one item of the assembler until a jump or a label, and the live intervals are
   ordered by counting their starts instead of with qsort. aov: x64 codegen 0.110 s -> 0.062 s, the same program
