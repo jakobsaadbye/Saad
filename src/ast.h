@@ -135,6 +135,7 @@ typedef enum AstFlags {
     AST_FLAG_THROWS_ON_ERROR                       = 1 << 12, // A call that gives an error which isn't taken, e.g 'text := os.readFile(p);'. The error is thrown
     AST_FLAG_OPERAND_CHECKED                       = 1 << 13, // An operand of an operator of its own, which was checked before the call that replaces the operator. It isn't checked again
     AST_FLAG_WARNED                                = 1 << 14, // A warning was given about it, so that an expression that is checked again doesn't warn twice
+    AST_FLAG_DECL_IN_PROGRESS                      = 1 << 15, // A declaration that check_declaration_of() checks. Met again while checking it, its value uses itself
 } AstFlags;
 
 typedef struct Ast {

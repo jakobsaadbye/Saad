@@ -19,6 +19,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
   written, the number of links, and the ids of the file and its volume
 * A constant array of the values of an enum that is declared further down, or in a file of the namespace that is checked
   later, had no size, so its elements read other data, e.g `Kinds :: [Kind.car, Kind.bus];` above `Kind :: enum {...}`
+* A constant whose value uses itself is an error instead of a crash of the compiler, e.g `A :: B; B :: A;`, or a constant
+  `Named :: [Named{...}];` above a struct of the same name
 * The files of a folder are read in the order of their names, so a program is compiled the same on Windows and Linux
 * `saad build` exits with 1 when the program has errors, like `saad check` (it was -1, which Windows gives as 0xFFFFFFFF)
 * `net`: a `listen` or `dial` that fails on Windows has the kind of its error again, e.g `net.InUse` or `net.Refused`
