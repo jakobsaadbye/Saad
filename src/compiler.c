@@ -611,6 +611,8 @@ static bool link_imports(Parser *parser, DynamicArray parsed_files) {
 }
 
 // Copies a DLL the program imports next to it, e.g packages/raylib/lib/raylib.dll. A DLL of Windows isn't in packages/
+static char *program_folder(CompilerConfig *config);
+
 static void copy_library(CompilerConfig *config, const char *library) {
     char *packages = join_path(config->compiler_path, "packages");
     DIR *d = opendir(packages);
@@ -624,7 +626,7 @@ static void copy_library(CompilerConfig *config, const char *library) {
         if (!from) continue;
 
         char target[1024];
-        snprintf(target, sizeof(target), "./build/%s", library);
+        snprintf(target, sizeof(target), "%s/%s", program_folder(config), library);
         struct stat source_info, target_info;
         bool up_to_date = stat(path, &source_info) == 0 && stat(target, &target_info) == 0 && target_info.st_size == source_info.st_size && target_info.st_mtime >= source_info.st_mtime;
         if (!up_to_date) {
@@ -642,8 +644,25 @@ static void copy_library(CompilerConfig *config, const char *library) {
     closedir(d);
 }
 
+// Where the program is written: --out, or ./build/out.exe (./build/out.o with --elf)
+static const char *program_path(CompilerConfig *config) {
+    if (config->output_path) return config->output_path;
+    return config->emit_elf ? "./build/out.o" : "./build/out.exe";
+}
+
+// The folder of the program, for the libraries that are copied next to it
+static char *program_folder(CompilerConfig *config) {
+    char *folder = strdup(program_path(config));
+    char *slash = strrchr(folder, '/');
+    char *backslash = strrchr(folder, '\\');
+    if (backslash && (!slash || backslash > slash)) slash = backslash;
+    if (slash) *slash = '\0';
+    else       strcpy(folder, ".");
+    return folder;
+}
+
 // Writes the program of the object: ./build/out.exe, which imports the libraries of the externs (copied next to it),
-// or ./build/out.o with --elf
+// or ./build/out.o with --elf. Or where --out says
 static bool write_program(CompilerConfig *config, IrModule *module, AsmObject *obj) {
     // The libraries of the externs, e.g kernel32.dll. The others are in the C runtime
     for (int i = 0; i < module->globals.count; i++) {
@@ -653,15 +672,15 @@ static bool write_program(CompilerConfig *config, IrModule *module, AsmObject *o
     }
 
     if (config->emit_elf) {
-        if (!elf_write(obj, "./build/out.o", "ms_")) {
-            printf("error: Couldn't write ./build/out.o\n");
+        if (!elf_write(obj, program_path(config), "ms_")) {
+            printf("error: Couldn't write %s\n", program_path(config));
             return false;
         }
         return true;
     }
 
     char error[256];
-    if (!pe_write(obj, "./build/out.exe", error, sizeof(error))) {
+    if (!pe_write(obj, program_path(config), error, sizeof(error))) {
         printf("error: %s\n", error);
         return false;
     }
@@ -693,7 +712,7 @@ static bool link_program(CompilerConfig *config, IrModule *module, X64Output *x6
 // LLVM writes ./build/out.o for the Linux harness
 static bool compile_with_llvm(CompilerConfig *config, IrModule *module) {
     int level = llvm_opt_level(config);
-    if (config->emit_elf) return llvm_compile_module(module, true, level, config->debug, "./build/out.o", NULL, NULL);
+    if (config->emit_elf) return llvm_compile_module(module, true, level, config->debug, program_path(config), NULL, NULL);
 
     uint8_t *bytes = NULL;
     size_t size = 0;
@@ -726,7 +745,8 @@ static bool run_executable(CompilerConfig *config, bool output_to_console) {
 #ifdef _WIN32
     StringBuilder sb = sb_init(256);
     // cmd.exe takes away the first and the last quote of a command that starts with one, so the whole command is in quotes too
-    sb_append(&sb, "\"\"%s\\build\\out.exe\"", config->working_directory);
+    if (config->output_path) sb_append(&sb, "\"\"%s\"", config->output_path);
+    else                     sb_append(&sb, "\"\"%s\\build\\out.exe\"", config->working_directory);
     for (int i = 0; i < config->program_argc; i++) append_quoted_argument(&sb, config->program_argv[i]);
     if (!output_to_console) sb_append(&sb, " >nul");
     sb_append(&sb, "\"");

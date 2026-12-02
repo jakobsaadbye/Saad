@@ -92,11 +92,14 @@ givenNone :: (o: *Copy) -> [..]string {
 
 // Starts the test again with the arguments of a case, and gives what it read, or the message and exit code of a mistake
 run :: <T>(name: string, arguments: []string) -> (Read<T>, string, int) {
-    command := sprint("'%'", os.args()[0]);
-    for argument in arguments { command = sprint("% '%'", command, argument); }
+    // In double quotes, which both sh and cmd.exe take (none of the arguments has a " or a $ in it)
+    command := sprint("\"%\"", os.args()[0]);
+    for argument in arguments { command = sprint("% \"%\"", command, argument); }
     os.setEnv("CLI_TEST", name);
     text, code := os.output(command);
+    // The line ends with \r\n on Windows, where the console writes \n so
     if text.endsWith("\n") { text = text.slice(0, text.len - 1); }
+    if text.endsWith("\r") { text = text.slice(0, text.len - 1); }
     read: Read<T>;
     if code == 0 && text.startsWith("{") {
         decoded, err := json.decode<Read<T>>(text);

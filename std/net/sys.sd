@@ -50,6 +50,7 @@ SockAddrIn :: struct {
 
     SolSocket   :: 0xFFFF;    // SOL_SOCKET
     SoReuseAddr :: 4;
+    SoExclusiveAddrUse :: -5;   // SO_EXCLUSIVEADDRUSE, ~SO_REUSEADDR: no other socket can bind the address while it is open
     SoRcvTimeo  :: 0x1006;
     SoSndTimeo  :: 0x1005;
     SendFlags   :: 0;

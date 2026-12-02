@@ -38,7 +38,8 @@ typedef struct Command {
     { "--check-memory", "Find uses of the memory of arenas that were cleared or freed, at a cost of speed and memory" }, \
     { "--os <os>",   "The OS of #if: windows or linux" }, \
     { "--elf",       "Write build/out.o for Linux (tools/linux)" }, \
-    { "--dump",      "Write the IR and the registers to build/out.ir and out.regalloc.txt" }
+    { "--dump",      "Write the IR and the registers to build/out.ir and out.regalloc.txt" }, \
+    { "--out <file>", "Write the program there instead of build/out.exe (or build/out.o), e.g for tests that build at once" }
 
 // Add new commands here
 static Command commands[] = {
@@ -106,6 +107,15 @@ Command *find_command(const char *name) {
     return NULL;
 }
 
+// A path of the folder saad was started in made absolute, for a file that may not be there yet (realpath needs it)
+static char *absolute_output_path(const char *path) {
+    bool absolute = path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
+    if (absolute) return strdup(path);
+    char here[4096];
+    if (!getcwd(here, sizeof(here))) return strdup(path);
+    return join_path(here, path);
+}
+
 // Parses the options after the input file. Returns false on an unknown option
 bool parse_options(CompilerConfig *config, int argc, char const *argv[], int first_option) {
     config->opt_level = -1;
@@ -159,6 +169,11 @@ bool parse_options(CompilerConfig *config, int argc, char const *argv[], int fir
             program_completion.line      = atoi(middle + 1);
             program_completion.character = atoi(last + 1);
             i++;
+            continue;
+        }
+        if (strcmp(option, "--out") == 0 && i + 1 < argc) {
+            // Made absolute now, as the compiler changes its directory to the one of the main file
+            config->output_path = absolute_output_path(argv[++i]);
             continue;
         }
         if (strcmp(option, "--overlay") == 0 && i + 1 < argc) {
