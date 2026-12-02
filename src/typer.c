@@ -8281,8 +8281,17 @@ Type *check_array_literal(Typer *typer, AstArrayLiteral *array_lit, Type *ctx_ty
     // Size the array literal
     switch (array->array_kind) {
     case ARRAY_FIXED: {
-        // array->count     = array_lit->expressions.count;
-        // array->capacity  = array_lit->expressions.count;
+        // An enum that isn't checked yet has no size, e.g one in another file that is checked later, whose values the
+        // elements are: Kinds :: [Kind.car, Kind.bus]
+        Type *sized_by = array->elem_type;
+        while (sized_by->kind == TYPE_ARRAY && ((TypeArray *)sized_by)->array_kind == ARRAY_FIXED) sized_by = ((TypeArray *)sized_by)->elem_type;
+        if (sized_by->kind == TYPE_ENUM && ((TypeEnum *)sized_by)->node && !(((TypeEnum *)sized_by)->node->head.flags & AST_FLAG_IS_TYPE_CHECKED)) {
+            Typer current_state = *typer;
+            Type *ok = check_enum_defn(typer, ((TypeEnum *)sized_by)->node);
+            typer_restore_state(typer, current_state);
+            if (!ok) return NULL;
+            resize_fixed_array(array->elem_type);
+        }
         array->head.size = array->capacity * array->elem_type->size;
 
         // No space is reserved other than the variable itself

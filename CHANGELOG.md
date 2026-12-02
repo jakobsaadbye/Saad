@@ -17,6 +17,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `getProcessorCount`, `exists`, `copyFile`, `makeDirectoryAll`, `removeDirectory` and `getFileInfo`. A `FileInfo` is the
   same on Windows and Linux: the size, all of Windows' attributes (`os.FileAttributes`), the times it was made, read and
   written, the number of links, and the ids of the file and its volume
+* A constant array of the values of an enum that is declared further down, or in a file of the namespace that is checked
+  later, had no size, so its elements read other data, e.g `Kinds :: [Kind.car, Kind.bus];` above `Kind :: enum {...}`
+* The files of a folder are read in the order of their names, so a program is compiled the same on Windows and Linux
 * `saad build` exits with 1 when the program has errors, like `saad check` (it was -1, which Windows gives as 0xFFFFFFFF)
 * `net`: a `listen` or `dial` that fails on Windows has the kind of its error again, e.g `net.InUse` or `net.Refused`
 * The tests run on many threads, each as a process of its own: `.\runtests.ps1 --threads 16`, with a summary and the
