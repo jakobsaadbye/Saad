@@ -753,7 +753,10 @@ hover :: (m: rpc.Message) {
     }
     p := projects.indexRef(place.program);
 
-    text := fmt.sprint("```saad\n%\n```", signatureOf(p, sym));
+    // The attributes above the signature, as they are written, e.g @Route("/posts")
+    signature := signatureOf(p, sym);
+    if sym.attributes != "" { signature = fmt.sprint("%\n%", sym.attributes, signature); }
+    text := fmt.sprint("```saad\n%\n```", signature);
     if sym.doc != "" {
         text = fmt.sprint("%\n\n%", text, sym.doc);
     }

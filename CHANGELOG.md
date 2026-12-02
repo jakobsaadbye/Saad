@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A hover in the editor shows the attributes of a declaration above its signature, as they are written, e.g
+  `@Route("/posts")` of a function, `@attribute` of a struct or `@json.Field(name: "id")` of a member. `saad index`
+  gives them with each symbol (docs/lsp.md)
 * A function of a generic struct that doesn't use the struct's type parameters can be called on the generic struct
   itself, e.g `List.makeStatic<int>()` with `makeStatic :: <U>(...) -> List<U>` inside `List :: struct <T>`. One that
   uses `T` still needs type arguments, e.g `List<int>.make()`, and the error says which parameter it uses

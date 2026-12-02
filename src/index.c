@@ -617,6 +617,59 @@ static char *trailing_comment(AstFile *file, int line) {
     return NULL;
 }
 
+// The attributes written on a declaration, as they are written, one per line: the lines that start with '@' right above
+// it, e.g '@Route("/posts")', then the ones before its name on its own line, e.g '@json.Field(name: "id")' of
+// '@json.Field(name: "id") id: int;'. NULL if it has none
+static char *attributes_text(AstFile *file, Pos name) {
+    if (file->text == NULL || name.line < 1) return NULL;
+    int line_count;
+    int *starts = line_starts_of(file, &line_count);
+    if (name.line > line_count) return NULL;
+
+    // Only a name that starts its line, or comes after attributes on it, has them. e.g not the field of
+    // 'Route :: struct { path: string; }', whose line has the attributes of the struct above it
+    char *line_start = file->text + starts[name.line - 1];
+    char *name_at    = file->text + name.input_idx;
+    char *before     = line_start;
+    while (before < name_at && (*before == ' ' || *before == '\t')) before++;
+    if (before < name_at && *before != '@') return NULL;
+
+    // The lines above, from the first one that is an attribute
+    int first = name.line;
+    for (int l = name.line - 1; l >= 1; l--) {
+        char *text = file->text + starts[l - 1];
+        while (*text == ' ' || *text == '\t') text++;
+        if (text[0] != '@') break;
+        first = l;
+    }
+
+    StringBuilder sb = sb_init(64);
+    for (int l = first; l < name.line; l++) {
+        char *text = file->text + starts[l - 1];
+        while (*text == ' ' || *text == '\t') text++;
+        char *end = text;
+        while (*end && *end != '\n' && *end != '\r') end++;
+        while (end > text && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (sb.cursor > 0) sb_append(&sb, "\n");
+        sb_append(&sb, "%.*s", (int)(end - text), text);
+    }
+
+    // Before the name on its line
+    char *text = before;
+    if (text < name_at) {
+        char *end = name_at;
+        while (end > text && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (sb.cursor > 0) sb_append(&sb, "\n");
+        sb_append(&sb, "%.*s", (int)(end - text), text);
+    }
+
+    if (sb.cursor == 0) {
+        sb_free(&sb);
+        return NULL;
+    }
+    return sb_to_string(&sb);
+}
+
 // The doc of a member of a struct, union or enum: the comment above it, or else the one at the end of its line
 static char *member_doc_comment(AstFile *file, int line) {
     char *doc = doc_comment(file, line);
@@ -726,9 +779,14 @@ void write_index_json(FILE *out, bool success) {
         sb_int(&sb, s->container >= 0 ? new_id[s->container] : -1);
         bool can_have_doc = strcmp(s->kind, "variable") != 0 && strcmp(s->kind, "parameter") != 0;
         char *doc = !can_have_doc ? NULL : is_member_kind(s->kind) ? member_doc_comment(s->file, s->start.line) : doc_comment(s->file, s->start.line);
-        if (doc) {
+        char *attributes = !can_have_doc ? NULL : attributes_text(s->file, s->name_start);
+        if (doc || attributes) {
             sb_copy_string(&sb, ",");
-            json_write_string(&sb, doc);
+            json_write_string(&sb, doc ? doc : "");
+        }
+        if (attributes) {
+            sb_copy_string(&sb, ",");
+            json_write_string(&sb, attributes);
         }
         sb_copy_string(&sb, "]");
     }
