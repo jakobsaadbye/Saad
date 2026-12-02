@@ -1,0 +1,35 @@
+namespace collections;
+
+// A value that may be missing. ?T is the same as Optional<T>
+//
+//     age: ?int;                  // empty
+//     age = 36;                   // a T becomes a ?T where one is wanted
+//     age = null;                 // empty again
+//     if age.hasValue() { print("%", age.value()); }
+//     years := age ?? 0;          // the value, or what comes after ?? when it is empty
+//     zip := user?.address?.zip;  // empty when user or its address is empty
+//     if age == null { ... }      // the same as !age.hasValue()
+//
+// An empty optional has the zero value of T, so == compares two optionals by their values
+Optional :: struct <T> {
+    item:    T;
+    present: bool;
+
+    hasValue :: method () -> bool {
+        return self.present;
+    }
+
+    // The value. The program stops with an error when there is none, so check hasValue() first, or use valueOr or ??
+    value :: method () -> T {
+        if !self.present { panicEmptyOptional(); }
+        return self.item;
+    }
+
+    // The value, or the fallback when there is none. The fallback is always computed, unlike with ??
+    valueOr :: method (fallback: T) -> T {
+        if self.present {
+            return self.item;
+        }
+        return fallback;
+    }
+}

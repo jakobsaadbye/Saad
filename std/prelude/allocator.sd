@@ -198,3 +198,28 @@ checkedFree :: (memory: *u8, size: i64) {
         madvise(memory, size as u64, 4);           // MADV_DONTNEED
     }
 }
+
+//
+// new
+//
+
+// What new(T) and new(T, allocator) are: a T with the defaults of its type, in memory of the allocator (null is the
+// allocator of the thread). Free it with mem.delete(p, allocator), or with the arena it is in
+allocateNew :: <T>(allocator: Allocator = null) -> *T {
+    size := sizeof(T);
+    if size == 0 { size = 1; }
+    memory := resizeMemory(allocator, null, 0, size) as *T;
+    value: T;
+    *memory = value;
+    return memory;
+}
+
+// What new value is, e.g new Point{1, 2}: a copy of the value in memory of the allocator (null is the allocator of the
+// thread)
+allocateCopy :: <T>(value: T, allocator: Allocator = null) -> *T {
+    size := sizeof(T);
+    if size == 0 { size = 1; }
+    memory := resizeMemory(allocator, null, 0, size) as *T;
+    *memory = value;
+    return memory;
+}

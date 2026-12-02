@@ -7,7 +7,8 @@ std/
     any.sd          The methods of any: reading and changing a value through its type, e.g v.member("x").setInt(1)
     allocator.sd    The Allocator interface, the heap, the allocator of the thread, and the memory of --check-memory
     thread_blocks.sd  The blocks of the @threadLocal globals of each thread
-    collections.sd  List<T> ([..]T), Map<K, V>, Optional<T> and the collection interfaces (Iterable<T>, ...)
+    collections/    the namespace collections: List<T> ([..]T, list.sd), Map<K, V> (map.sd), Optional<T> (optional.sd),
+                    the hashes of keys (hash.sd) and the collection interfaces (Iterable<T>, ..., interfaces.sd)
     slices.sd       Methods on slices, arrays and lists: sort, reverse, indexOf, contains, ...
     expression_trees.sd  Expr<F> and ExprNode: a lambda as the tree of what it does (see docs/expression_trees.md)
     string.sd       The methods of string (slice, split, indexOf, free, ...) and of char (isDigit, isLetter, isSpace,
@@ -60,7 +61,7 @@ imports, and what a file may use follows from its layer:
 | Layer | Files | Imports | So it may use |
 | --- | --- | --- | --- |
 | 0 | `runtime.sd`, `allocator.sd`, `thread_blocks.sd`, `std/c` | only `std/c` and `runtime.sd` | C, and itself. No `List`, no `panic`: a misuse is an `assert` |
-| 1 | `slices.sd`, `collections.sd` | layer 0 | allocators, but no `panic` or strings |
+| 1 | `slices.sd`, `collections/` | layer 0 | allocators, but no `panic` or strings |
 | 2 | `string.sd`, `expression_trees.sd`, `errors.sd` | layers 0 and 1 | lists, maps and each other |
 | | every other file, e.g `std/allocators`, `std/mem.sd`, a program | all of the prelude | everything |
 
@@ -860,7 +861,7 @@ mem.delete(p);                     // with the allocator it came from, e.g mem.d
 ```
 
 `new(T, allocator)` is `allocateNew<T>(allocator)` and `new value` is `allocateCopy(value)`, functions of the prelude
-(`std/prelude/collections.sd`) that take the memory with `resizeMemory`.
+(`std/prelude/collections/`) that take the memory with `resizeMemory`.
 
 ## reflect
 

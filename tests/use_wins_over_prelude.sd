@@ -1,0 +1,11 @@
+// A namespace that is used wins over the prelude: ledger has an Entry, like the Entry of a Map of the prelude. Using it
+// isn't ambiguous, whichever of the two comes first
+
+use ledger;
+
+main :: () {
+    e := Entry{amount: 3};
+    assert(e.amount == 3);
+    m := ["a": 1];
+    assert(m["a"] == 1);
+}

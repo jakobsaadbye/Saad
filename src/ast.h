@@ -206,7 +206,7 @@ typedef struct AstImport {
     char    *string;
     char    *resolved_path;
     AstFile *imported_file;
-    bool     is_prelude; // The import of std/prelude/collections.sd that every file gets. A file's own declarations win over the ones it imports
+    bool     is_prelude; // An import of the prelude that every file gets, e.g 'use collections;'. A file's own declarations win over the ones it imports
     bool     failed;     // The file or namespace wasn't found. It is reported, and left out (drop_failed_import in compiler.c)
     bool     declarations_imported; // Its declarations are in the scope of the file, before the imported file is checked. See check_file()
     bool     names_added; // The names it gives the file are in its scope, e.g the m of 'import math as m;'. See add_import_names()

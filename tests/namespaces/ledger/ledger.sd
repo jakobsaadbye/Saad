@@ -1,0 +1,4 @@
+namespace ledger;
+
+// Has an Entry of its own, like the Entry of a Map in the prelude
+Entry :: struct { amount: int; }

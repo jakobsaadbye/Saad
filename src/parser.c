@@ -51,6 +51,7 @@ AstExpr *parse_range_or_normal_expression(Parser *parser);
 bool starts_array_literal(Parser *parser);
 char *parse_dotted_name(Parser *parser);
 char *qualified_name(Parser *parser, const char *name);
+bool is_collections_file(Parser *parser, const char *file_path);
 void add_referenced_root(Parser *parser, char *name);
 bool starts_struct_literal(Parser *parser);
 int  scan_type_arguments(Parser *parser, int lookahead);
@@ -110,6 +111,8 @@ Parser parser_init(Lexer *lexer) {
 // The name of a declaration with the namespace of the current file e.g "raylib.Color", or NULL if the file has no namespace
 char *qualified_name(Parser *parser, const char *name) {
     if (parser->current_file == NULL || parser->current_file->ns == NULL) return NULL;
+    // The collections of the prelude are seen everywhere, and are written without their namespace, e.g List<int>
+    if (parser->collections_path && is_collections_file(parser, parser->current_file->absolute_path)) return NULL;
 
     StringBuilder sb = sb_init(32);
     sb_append(&sb, "%s.%s", parser->current_file->ns->name, name);
@@ -188,8 +191,29 @@ void dump_file_declarations(AstFile *file) {
     printf("\n");
 }
 
-// The files that std/prelude/collections.sd is built on (the runtime and the C bindings in std/c) don't
+// The files that std/prelude/collections is built on (the runtime and the C bindings in std/c) don't
 // import it, so that there are no circular imports
+// A file of std/prelude/collections, the namespace collections
+bool is_collections_file(Parser *parser, const char *file_path) {
+    size_t length = strlen(parser->collections_path);
+    return strncmp(file_path, parser->collections_path, length) == 0 && (file_path[length] == '/' || file_path[length] == '\\');
+}
+
+// 'use name;' of a namespace of the prelude, which every file has without writing it, e.g 'use collections;'. A file's
+// own declarations and its uses win over the names it gives
+void generate_prelude_use(Parser *parser, char *name) {
+    AstImport *use = ast_allocate(parser, sizeof(AstImport));
+    use->head.kind  = AST_IMPORT;
+    use->head.file  = parser->current_file;
+    use->head.flags = AST_FLAG_COMPILER_GENERATED;
+    use->string     = name;
+    use->path       = name;
+    use->kind       = IMPORT_USE;
+    use->is_prelude = true;
+    da_insert(&parser->current_file->statements, use, 0);
+    da_append(&parser->current_file->imports, use);
+}
+
 bool is_file_below_collections(Parser *parser, char *file_path) {
     if (parser->runtime_file_path && strcmp(file_path, parser->runtime_file_path) == 0) return true;
     if (parser->allocator_file_path && strcmp(file_path, parser->allocator_file_path) == 0) return true;
@@ -672,18 +696,15 @@ AstFile *parse_file(Parser *parser, char *file_path) {
         }
     }
 
-    // Every file imports the standard collections (List, Map), except the files they are built on
-    if (parser->collections_file_path && strcmp(file_path, parser->collections_file_path) == 0) {
-        parser->collections_file = file;
-    }
-    else if (parser->collections_file_path && !is_file_below_collections(parser, file_path)) {
-        ok = generate_and_add_import(parser, "collections", parser->collections_file_path);
-        if (!ok) return NULL;
-
-        AstImport *prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
-        prelude->is_prelude = true;
+    // Every file uses the standard collections (List, Map, Optional), except the files they are built on, and their own
+    // files, which see each other as the files of a namespace do
+    if (parser->any_file_path && strcmp(file_path, parser->any_file_path) == 0) parser->any_file = file;
+    if (parser->collections_path && !is_collections_file(parser, file_path) && !is_file_below_collections(parser, file_path)) {
+        generate_prelude_use(parser, "collections");
 
         ok = generate_and_add_import(parser, "slices", parser->slices_file_path);
+        if (!ok) return NULL;
+        AstImport *prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
         if (!ok) return NULL;
         prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
         prelude->is_prelude = true;

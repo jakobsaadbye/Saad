@@ -29,7 +29,7 @@ typedef struct Parser {
     // The prelude in std/prelude is imported by every file without an import. Its files are in layers, and a file only
     // imports the layers below it (see docs/standard_library.md):
     //   0  runtime.sd, allocator.sd, thread_blocks.sd, std/c   only std/c and the runtime
-    //   1  slices.sd, collections.sd                           and allocator.sd
+    //   1  slices.sd, collections/ (the namespace collections)   and allocator.sd
     //   2  string.sd, expression_trees.sd, errors.sd           and the collections
     //   Every other file imports all of them
     char *runtime_file_path;
@@ -37,9 +37,11 @@ typedef struct Parser {
     AstFile *allocator_file;
     char *thread_blocks_file_path; // std/prelude/thread_blocks.sd: the blocks of the @threadLocal globals
     AstFile *thread_blocks_file;
-    char *collections_file_path;
-    AstFile *collections_file; // std/prelude/collections.sd, holding List and Map. Every other file imports it
-    char *any_file_path;       // std/prelude/any.sd, the methods of any
+    char *collections_path;      // Absolute path of std/prelude/collections: the namespace collections, holding List, Map and
+                                 // Optional. Every file above it has 'use collections;' without writing it
+    Namespace *collections_ns;   // Found after the files are parsed
+    char *any_file_path;       // std/prelude/any.sd, the methods of any, and enumFromNumber
+    AstFile *any_file;
     char *slices_file_path;    // std/prelude/slices.sd, the methods on slices. Every file but itself imports it
     char *expression_trees_file_path; // std/prelude/expression_trees.sd, Expr<F> and the functions that build one
     AstFile *expression_trees_file;   // Every file that imports the collections imports it, but itself
