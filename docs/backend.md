@@ -76,8 +76,10 @@ The compiler has the LLVM backend when it is built with LLVM, which is then link
 
 * `build.sh` finds LLVM with `llvm-config`, e.g after `apt install llvm-18-dev libzstd-dev`. When the static libraries
   can't be linked, it uses LLVM's shared library instead.
-* `make.bat` uses `llvm-config` of a MinGW build of LLVM on the PATH, e.g of MSYS2 (`pacman -S mingw-w64-x86_64-llvm`).
-* `SAAD_LLVM=0` builds without it. Then `--llvm` says that the compiler has no LLVM.
+* `make.bat` builds without LLVM, and `make.bat --llvm` with it, from `llvm-config` of a MinGW build of LLVM on the
+  PATH, e.g of MSYS2 (`pacman -S mingw-w64-x86_64-llvm mingw-w64-x86_64-gcc`, with `C:\msys64\mingw64\bin` first on
+  the PATH, so that its gcc links LLVM). Without `llvm-config`, `--llvm` is an error instead of a build without it.
+* `SAAD_LLVM=0 ./build.sh` builds without it. A compiler without LLVM says so for `saad build --llvm`.
 
 LLVM takes longer: about 8 seconds for `examples/blog/server.sd` at `-O2`, against 0.5 seconds for the x64 backend and
 0.9 seconds at `-O0`.
