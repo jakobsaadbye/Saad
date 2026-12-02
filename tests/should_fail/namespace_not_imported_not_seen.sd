@@ -1,0 +1,9 @@
+// expect-error: Undeclared identifier 'leakHelper'
+
+// leak_b calls leakHelper of leak_a without importing it. It was found when leak_a happened to be parsed first
+import leak_a;
+import leak_b;
+
+main :: () {
+    x := leak_a.leakHelper() + leak_b.callsHelper();
+}

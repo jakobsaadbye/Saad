@@ -171,6 +171,9 @@ typedef struct AstFile {
     Namespace   *ns;               // The namespace declared with 'namespace a.b;' at the top of the file, or NULL
     DynamicArray referenced_roots; // of char*. First names of qualified names e.g the 'math' in math.sin(x), so that their namespaces get loaded
     int          check_state;      // 0 not checked, 1 being checked, 2 checked. Files can use each other
+    bool         scope_prepared;     // The names it sees are in its scope: its namespace, imports and uses (prepare_file_scope)
+    bool         scope_ok;
+    bool         methods_registered; // Its methods are on their types (register_methods_early)
     int         *line_starts;      // Where each line of text starts, made when first needed (see line_starts_of)
     int          line_count;
     int          std_state;        // Whether it is a file of the standard library, for the index: 0 not known yet, 1 it is, 2 it isn't
@@ -206,6 +209,8 @@ typedef struct AstImport {
     bool     is_prelude; // The import of std/prelude/collections.sd that every file gets. A file's own declarations win over the ones it imports
     bool     failed;     // The file or namespace wasn't found. It is reported, and left out (drop_failed_import in compiler.c)
     bool     declarations_imported; // Its declarations are in the scope of the file, before the imported file is checked. See check_file()
+    bool     names_added; // The names it gives the file are in its scope, e.g the m of 'import math as m;'. See add_import_names()
+    bool     names_ok;
     bool     declarations_ok;
 
     ImportKind kind;

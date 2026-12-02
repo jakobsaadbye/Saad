@@ -41,7 +41,9 @@ std_name := math.sqrt(2.0); // a fully qualified name works without an import
   the prelude.
 * When two `use`s bring in the same name, using it is an error that lists where it is declared and how to
   write it with its namespace. It is not an error as long as the name isn't used.
-* Methods belong to their type, so `xs.add(1)` needs no import.
+* A file sees its own declarations, those of the other files of its namespace, what it imports and uses, and the
+  prelude. Nothing else, whatever order the files are compiled in.
+* Methods are seen by other rules, see below: `xs.add(1)` needs no import.
 * `import "fmt";` (a string) is the old way to import a file. It still works, with a warning for files in
   a namespace. For a namespace of the standard library it means `use fmt;`.
 
@@ -49,6 +51,29 @@ Structs and enums are told apart by their namespace: `game.render.Vec2` and `geo
 types, also inside generic instances and anonymous structs. Their names in error messages and `typeof`
 include the namespace. Functions of a namespace get it as a prefix of their symbol, e.g.
 `game$physics$collide`.
+
+## Methods
+
+Where a method can be called depends only on where it is declared:
+
+* **Declared with its type**, in the same namespace (or the same file, for a file without a namespace), a method belongs
+  to the type. It can be called wherever the type is, without an import, like the methods of `List` and `string`.
+* **Declared in another namespace** than its type's, a method is an extension of the type. It is seen in the files of
+  that namespace, and in the files that import or use it:
+
+```odin
+namespace game;
+use raylib;
+
+xz :: method (v: Vector3) -> Vector2 { return {v.x, v.z}; }   // An extension of raylib.Vector3
+```
+
+  Every file of `game` can call `position.xz()`, and so can a file with `import game;` or `use game;`. Elsewhere it is
+  an error that says to import `game`.
+* A `@private` method is seen only in its namespace.
+* The order of the files doesn't matter: every method is put on its type before anything is checked, so a method can
+  be used above where it is declared, and in any file of its namespace.
+* A type has one method of a name. Two namespaces that give a type a method of the same name is an error.
 
 ## Attributes
 

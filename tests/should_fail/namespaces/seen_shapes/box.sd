@@ -1,0 +1,3 @@
+namespace seen_shapes;
+
+Box :: struct { w: int; h: int; }

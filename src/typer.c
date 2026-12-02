@@ -171,8 +171,12 @@ AstIdentifier *resolve_qualified_name(Typer *typer, AstExpr *expr, bool *failed)
 AstIdentifier *lookup_type_identifier(Typer *typer, char *name, Ast *site);
 AstIdentifier *find_namespace_declaration(Namespace *ns, char *name);
 bool check_namespace_files(Typer *typer, Namespace *ns);
+bool add_import_names(Typer *typer, AstFile *file, AstImport *import);
+static bool add_import_names_once(Typer *typer, AstFile *file, AstImport *import);
+bool prepare_file_scope(Typer *typer, AstFile *file);
 bool is_declared_by(AstIdentifier *ident, AstFile *file);
 bool report_if_not_visible(Typer *typer, AstIdentifier *ident, Ast *site);
+bool report_if_extension_not_seen(Typer *typer, AstFunctionDefn *method, Ast *site);
 void report_if_deprecated(Typer *typer, AstIdentifier *ident, Ast *site);
 AstLiteral *make_resolved_identifier_literal(Typer *typer, AstIdentifier *ident, Ast *at);
 AstFunctionDefn *readonly_self_method(Typer *typer, AstExpr *expr);
@@ -391,27 +395,11 @@ bool check_file(Typer *typer, AstFile *ast_file) {
     typer->parser->current_file  = ast_file;
     typer->parser->current_scope = ast_file->scope;
 
-    if (ast_file->ns) {
-        bool ok = import_namespace_siblings(typer, ast_file);
-        if (!ok) return false;
-    }
-
-    bool all_ok = register_methods_early(typer, ast_file); // A method with an error is skipped
-
-    // The names of the imported files and used namespaces are in its scope before any of them is checked, as one of them
-    // can import this file back. E.g std/prelude/collections.sd as the main file: a file that it imports through others
-    // uses List<T>, whose 'allocator: Allocator' is looked up from collections.sd before its import of allocator.sd is checked
-    for (int i = 0; i < ast_file->imports.count; i++) {
-        AstImport *import = ((AstImport **)ast_file->imports.items)[i];
-        if (import->failed || import->declarations_imported) continue;
-        if (import->kind == IMPORT_USE && import->ns) {
-            add_used_namespace(typer, ast_file, import->ns); // e.g 'use c;' of allocator.sd
-            continue;
-        }
-        if (import->kind != IMPORT_FILE || !import->imported_file) continue;
-        import->declarations_imported = true;
-        import->declarations_ok       = import_declarations(typer->parser, import, ast_file);
-        if (!import->declarations_ok) all_ok = false;
+    // Done for every file before any is checked (prepare_program), unless the compiler checks only some, e.g for an editor
+    bool all_ok = prepare_file_scope(typer, ast_file);
+    if (!ast_file->methods_registered) {
+        ast_file->methods_registered = true;
+        if (!register_methods_early(typer, ast_file)) all_ok = false; // A method with an error is skipped
     }
 
     // The imports first, as the other files of the namespace, which are checked next, can use declarations of this one
@@ -439,6 +427,67 @@ bool check_file(Typer *typer, AstFile *ast_file) {
 
     ast_file->check_state = 2;
     return all_ok && !ast_file->has_syntax_errors;
+}
+
+// Puts the names that a file sees in its scope: the declarations of the other files of its namespace, those of the files
+// it imports, and the names that its imports and uses give. A file sees nothing else, but the prelude. Once per file
+bool prepare_file_scope(Typer *typer, AstFile *file) {
+    if (file->scope_prepared) return file->scope_ok;
+    file->scope_prepared = true;
+
+    AstFile  *current_file  = typer->current_file;
+    AstBlock *current_scope = typer->current_scope;
+    typer->current_file          = file;
+    typer->current_scope         = file->scope;
+    typer->parser->current_file  = file;
+    typer->parser->current_scope = file->scope;
+
+    bool ok = true;
+    if (file->ns && !import_namespace_siblings(typer, file)) ok = false;
+
+    // The imported files and namespaces aren't checked for this, as one of them can import this file back. E.g
+    // std/prelude/collections.sd as the main file: a file that it imports through others uses List<T>, whose
+    // 'allocator: Allocator' is looked up from collections.sd before its import of allocator.sd is checked
+    for (int i = 0; i < file->imports.count; i++) {
+        AstImport *import = ((AstImport **)file->imports.items)[i];
+        if (import->failed) continue;
+        if (import->kind == IMPORT_FILE) {
+            if (!import->imported_file || import->declarations_imported) continue;
+            import->declarations_imported = true;
+            import->declarations_ok       = import_declarations(typer->parser, import, file);
+            if (!import->declarations_ok) ok = false;
+        } else if (import->ns) {
+            if (!add_import_names(typer, file, import)) ok = false;   // e.g 'use c;' of allocator.sd
+        }
+    }
+
+    typer->current_file          = current_file;
+    typer->current_scope         = current_scope;
+    typer->parser->current_file  = current_file;
+    typer->parser->current_scope = current_scope;
+    file->scope_ok = ok;
+    return ok;
+}
+
+// Before anything is checked, each file gets the names that it sees, and then every method of the program is put on its
+// type. So which methods a value has doesn't depend on the order the files are checked in. False when there were errors,
+// which are reported, and the checking goes on
+bool prepare_program(Typer *typer, DynamicArray files) {
+    bool ok = true;
+    for (int i = 0; i < files.count; i++) {
+        if (!prepare_file_scope(typer, ((AstFile **)files.items)[i])) ok = false;
+    }
+    for (int i = 0; i < files.count; i++) {
+        AstFile *file = ((AstFile **)files.items)[i];
+        if (file->methods_registered) continue;
+        file->methods_registered = true;
+        typer->current_file          = file;
+        typer->current_scope         = file->scope;
+        typer->parser->current_file  = file;
+        typer->parser->current_scope = file->scope;
+        if (!register_methods_early(typer, file)) ok = false;
+    }
+    return ok;
 }
 
 void dump_scope_levels(AstBlock *scope) {
@@ -630,9 +679,7 @@ void add_used_namespace(Typer *typer, AstFile *file, Namespace *ns) {
 }
 
 bool check_namespace_import(Typer *typer, AstImport *import) {
-    Parser    *parser = typer->parser;
-    AstFile   *file   = typer->current_file;
-    Namespace *ns     = import->ns;
+    Namespace *ns = import->ns;
 
     Typer current_state = *typer;
     bool ok = check_namespace_files(typer, ns);
@@ -647,6 +694,23 @@ bool check_namespace_import(Typer *typer, AstImport *import) {
     } else {
         index_namespace_use((Ast *)import, import->path_start, import->path_end, ns, last_part);
     }
+
+    return add_import_names(typer, typer->current_file, import);
+}
+
+// The names an import of a namespace gives its file: the m of 'import math as m;', the sin of 'import math.sin;', or
+// every public declaration of math for 'use math;'. Once per import: before anything is checked (prepare_file_scope),
+// so the methods of the file can be put on types it imports, and again when the import is checked, which does nothing
+bool add_import_names(Typer *typer, AstFile *file, AstImport *import) {
+    if (import->names_added) return import->names_ok;
+    import->names_added = true;
+    import->names_ok    = add_import_names_once(typer, file, import);
+    return import->names_ok;
+}
+
+static bool add_import_names_once(Typer *typer, AstFile *file, AstImport *import) {
+    Parser    *parser = typer->parser;
+    Namespace *ns     = import->ns;
 
     if (import->kind == IMPORT_USE) {
         add_used_namespace(typer, file, ns);
@@ -673,7 +737,11 @@ bool check_namespace_import(Typer *typer, AstImport *import) {
         if (!is_poisoned_name(parser, import->name)) report_error_ast(parser, LABEL_ERROR, (Ast *)import, "'%s' is not declared in the namespace '%s'", import->name, ns->name);
         return false;
     }
-    if (!report_if_not_visible(typer, target, (Ast *)import)) return false;
+    AstFile *current = typer->current_file;
+    typer->current_file = file;
+    bool visible = report_if_not_visible(typer, target, (Ast *)import);
+    typer->current_file = current;
+    if (!visible) return false;
 
     AstIdentifier *ident = ast_allocate(parser, sizeof(AstIdentifier));
     memcpy(ident, target, sizeof(AstIdentifier));
@@ -1589,6 +1657,25 @@ bool register_generic_method(Typer *typer, AstFunctionDefn *generic) {
     return register_method(typer, generic, generic_struct);
 }
 
+// The declaration of the type that a receiver names: e.g Vector3, in the scope of the file (also from 'use raylib;'), or
+// raylib.Vector3 of an imported namespace, or of any namespace by its full name. NULL when it isn't known
+static AstIdentifier *receiver_type_identifier(Typer *typer, AstFile *file, char *name) {
+    char *dot = strrchr(name, '.');
+    if (dot == NULL) return lookup_from_scope(typer->parser, file->scope, name);
+
+    char *prefix = strndup(name, dot - name);
+    Namespace *ns = NULL;
+    AstIdentifier *ns_ident = strchr(prefix, '.') ? NULL : lookup_from_scope(typer->parser, file->scope, prefix);
+    if (ns_ident && (ns_ident->flags & IDENTIFIER_IS_NAMESPACE)) ns = ns_ident->ns;   // e.g import math as m; ... m.Vec2
+    if (ns == NULL) ns = find_namespace(typer->parser, prefix);                      // e.g game.render.Vec2
+    free(prefix);
+    if (ns == NULL) return NULL;
+
+    AstIdentifier *ident = find_namespace_declaration(ns, dot + 1);
+    if (ident && (ident->flags & IDENTIFIER_IS_PRIVATE) && ns != file->ns) return NULL;   // Reported when it is checked
+    return ident;
+}
+
 // Adds the methods declared at the top-level of a file to their receiver structs before anything is checked, so that methods can
 // be called before they are declared. Methods on other receivers than a struct name, like *List<int>, are added when they are checked
 bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl) {
@@ -1624,7 +1711,7 @@ bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl) {
 
         if (receiver_type->kind != TYPE_NAME) continue;
 
-        AstIdentifier *type_ident = lookup_from_scope(typer->parser, file->scope, receiver_type->name);
+        AstIdentifier *type_ident = receiver_type_identifier(typer, file, receiver_type->name);
         // A newtype that isn't resolved yet gets the method when it is (check_type_alias), so its methods can be called above
         // where they are declared, like those of a struct. It can't be resolved now, e.g string isn't before the prelude is
         if (type_ident && type_ident->decl && (type_ident->decl->flags & DECLARATION_NEWTYPE) && !(type_ident->flags & IDENTIFIER_IS_RESOLVED)) {
@@ -2978,6 +3065,70 @@ bool report_if_not_visible(Typer *typer, AstIdentifier *ident, Ast *site) {
     if (decl && decl->ns) report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is private to the namespace '%s'", ident->name, decl->ns->name);
     else                  report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is private to its file", ident->name);
     report_error_ast(typer->parser, LABEL_NOTE, (Ast *)ident, "Here is the declaration of '%s'", ident->name);
+    return false;
+}
+
+// The file that declares the type of a method's receiver, or NULL for the types of the language, e.g int and string
+static AstFile *receiver_type_file(AstFunctionDefn *method) {
+    if (method->parameters.count == 0) return NULL;
+    Type *type = ((AstIdentifier **)method->parameters.items)[0]->type;
+    if (type && type->kind == TYPE_POINTER) type = ((TypePointer *)type)->pointer_to;
+    if (type == NULL) return NULL;
+    if (type->newtype) return type->newtype->head.file;
+    if (type->kind == TYPE_STRUCT) {
+        AstStruct *node = ((TypeStruct *)type)->node;
+        if (node && node->generic_struct) node = node->generic_struct;
+        return node ? node->head.file : NULL;
+    }
+    if (type->kind == TYPE_ENUM) {
+        AstIdentifier *ident = ((TypeEnum *)type)->identifier;
+        return ident ? ident->head.file : NULL;
+    }
+    return NULL;
+}
+
+// Two files in the same namespace, or the same file when it is in none
+static bool same_home(AstFile *a, AstFile *b) {
+    return a == b || (a && b && a->ns && a->ns == b->ns);
+}
+
+// If the file sees the declarations of the other: they are in the same namespace, or it imports or uses that namespace
+// (or the file, when it is in none)
+static bool file_sees(AstFile *file, AstFile *other) {
+    if (same_home(file, other)) return true;
+    for (int i = 0; i < file->imports.count; i++) {
+        AstImport *import = ((AstImport **)file->imports.items)[i];
+        if (import->failed) continue;
+        if (other->ns && import->ns == other->ns) return true;
+        if (!other->ns && import->imported_file == other) return true;
+    }
+    return false;
+}
+
+// A method declared with its type, in the same namespace, can be called wherever the type is. One that another
+// namespace declares, e.g 'xz :: method (v: raylib.Vector3)' in a namespace game, is an extension of the type: it is
+// called where that namespace is seen, in its own files and the files that import or use it. The prelude's methods
+// are seen everywhere
+bool report_if_extension_not_seen(Typer *typer, AstFunctionDefn *method, Ast *site) {
+    AstFunctionDefn *declared = method->generic_function ? method->generic_function : method;
+    AstFile *method_file = declared->head.head.file;
+    AstFile *from        = typer->current_file;
+    if (method_file == NULL || from == NULL || declared->identifier == NULL) return true;
+    if (is_prelude_identifier(typer, declared->identifier)) return true;
+    AstFile *type_file = receiver_type_file(declared);
+    if (type_file && same_home(type_file, method_file)) return true;   // Declared with its type
+    if (file_sees(from, method_file)) return true;
+
+    const char *type_name = type_to_str(((AstIdentifier **)declared->parameters.items)[0]->type);
+    if (method_file->ns) {
+        report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is a method that the namespace '%s' gives %s, so it is only seen where '%s' is",
+                         declared->identifier->name, method_file->ns->name, type_name, method_file->ns->name);
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "Import the namespace, e.g 'import %s;'. A method declared with its type, in the same namespace, is seen wherever the type is", method_file->ns->name);
+    } else {
+        report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is a method that %s gives %s, so it is only seen in that file and the files that import it",
+                         declared->identifier->name, method_file->absolute_path, type_name);
+    }
+    report_error_ast(typer->parser, LABEL_NOTE, (Ast *)declared->identifier, "Here is the method");
     return false;
 }
 
@@ -6331,6 +6482,7 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
 
             if (func_defn->identifier) {
                 if (!report_if_not_visible(typer, func_defn->identifier, (Ast *)ma->right)) return NULL;
+                if (!report_if_extension_not_seen(typer, func_defn, (Ast *)ma->right)) return NULL;
                 report_if_deprecated(typer, func_defn->identifier, (Ast *)ma->right);
             }
 
