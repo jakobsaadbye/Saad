@@ -1,0 +1,8 @@
+namespace ext_game;
+
+import ext_shapes;
+import ext_more;
+
+// Uses the extension of another file of the namespace, and one of an imported namespace
+doubledArea :: (b: ext_shapes.Box) -> int { return b.double().area(); }
+doubledPerimeter :: (b: ext_shapes.Box) -> int { return b.double().perimeter(); }

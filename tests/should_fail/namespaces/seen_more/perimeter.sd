@@ -1,0 +1,5 @@
+namespace seen_more;
+
+import seen_shapes;
+
+perimeter :: method (b: seen_shapes.Box) -> int { return 2 * (b.w + b.h); }
