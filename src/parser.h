@@ -46,6 +46,10 @@ typedef struct Parser {
     char *errors_file_path;  // std/prelude/errors.sd, error and the functions that throw. Imported like expression_trees.sd
     AstFile *errors_file;
     char *c_bindings_path;     // Absolute path of std/c. The prelude is built on these files, so they don't import it
+    char *stdlib_path;         // Absolute path of std, to count its lines apart from the program's
+    long long lines_parsed;    // Of all the files parsed, for the report of 'saad build': lines per second
+    long long stdlib_lines_parsed;
+    int       files_parsed;
 
     DynamicArray namespaces; // of *Namespace. All the namespaces found in the project and the standard library
     DynamicArray thread_locals; // of *AstIdentifier. The global variables with @threadLocal, laid out in the block of each thread

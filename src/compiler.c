@@ -287,6 +287,9 @@ static int llvm_opt_level(CompilerConfig *config) {
 
 typedef struct CompilerReport {
     CompilerConfig *config;
+    long long lines;           // Of all the files that were parsed, the standard library's included
+    long long stdlib_lines;
+    int       files;
     clock_t lex_time_start;
     clock_t lex_time_end;
     clock_t parse_time_start;
@@ -385,7 +388,9 @@ void print_compiler_report(CompilerReport cr) {
         printf("   Asm + Link:\t %.3f s.\n", dt_asm_link);
     }
     printf("   Total:\t %.3lf s.\n", dt_backend);
-    printf("Total time: %.3lf s.\n\n", dt_total);
+    printf("Total time: %.3lf s.\n", dt_total);
+    printf("Lines: %lld in %d files (%lld of the program, %lld of the standard library), %.0f lines/s.\n\n",
+           cr.lines, cr.files, cr.lines - cr.stdlib_lines, cr.stdlib_lines, dt_total > 0 ? cr.lines / dt_total : 0.0);
 }
 
 int old_stdout = -1;
@@ -943,6 +948,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     parser.allocator_file_path      = join_path(prelude_path, "allocator.sd");
     parser.thread_blocks_file_path  = join_path(prelude_path, "thread_blocks.sd");
     parser.c_bindings_path          = get_absolute_path(c_bindings_path);
+    parser.stdlib_path              = get_absolute_path(config->stdlib_path);
     parser.read_source              = read_source;
     ConstEvaluator ce     = const_evaluator_init(&parser);
     Typer typer           = typer_init(&parser, &ce);
@@ -1028,6 +1034,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
         }
         report.codegen_time_end = clock();
         report.asm_and_link_time_start = report.asm_and_link_time_end = clock();
+        report.lines = parser.lines_parsed; report.stdlib_lines = parser.stdlib_lines_parsed; report.files = parser.files_parsed;
         if (output_to_console) print_compiler_report(report);
         if (config->run_program && !run_executable(config, output_to_console)) {
             cleanup();
@@ -1055,6 +1062,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     report.asm_and_link_time_end = clock();
 
     if (output_to_console) {
+        report.lines = parser.lines_parsed; report.stdlib_lines = parser.stdlib_lines_parsed; report.files = parser.files_parsed;
         print_compiler_report(report);
     }
 

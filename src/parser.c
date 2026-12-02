@@ -597,7 +597,17 @@ AstFile *parse_file(Parser *parser, char *file_path) {
     if (file_text == NULL) {
         return NULL;
     }
-    
+
+    // Its lines, for the report: a last line without a newline counts too
+    long long lines = 0;
+    const char *c = file_text;
+    for (; *c; c++) if (*c == '\n') lines++;
+    if (c > file_text && c[-1] != '\n') lines++;
+    parser->lines_parsed += lines;
+    parser->files_parsed += 1;
+    size_t stdlib_length = parser->stdlib_path ? strlen(parser->stdlib_path) : 0;
+    if (stdlib_length && strncmp(file_path, parser->stdlib_path, stdlib_length) == 0) parser->stdlib_lines_parsed += lines;
+
     // Tokenize the file text
     parser->lexer->file_path = file_path;
     parser->lexer->file_text = file_text;
