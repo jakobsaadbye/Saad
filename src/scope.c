@@ -132,7 +132,44 @@ AstIdentifier *lookup_from_scope(Parser *parser, AstBlock *scope, char *ident_na
     }
 }
 
+// Remembers that the name is declared somewhere, see Parser.declared_names
+static void note_declared_name(Parser *parser, char *name) {
+    if (name == NULL) return;
+    if ((parser->declared_names_count + 1) * 2 > parser->declared_names_capacity) {
+        int capacity = parser->declared_names_capacity ? parser->declared_names_capacity * 2 : 1024;
+        char **names = calloc(capacity, sizeof(char *));
+        for (int i = 0; i < parser->declared_names_capacity; i++) {
+            char *old = parser->declared_names[i];
+            if (old == NULL) continue;
+            unsigned int at = hash_name(old) & (capacity - 1);
+            while (names[at]) at = (at + 1) & (capacity - 1);
+            names[at] = old;
+        }
+        free(parser->declared_names);
+        parser->declared_names = names;
+        parser->declared_names_capacity = capacity;
+    }
+    unsigned int at = hash_name(name) & (parser->declared_names_capacity - 1);
+    while (parser->declared_names[at]) {
+        if (strcmp(parser->declared_names[at], name) == 0) return;
+        at = (at + 1) & (parser->declared_names_capacity - 1);
+    }
+    parser->declared_names[at] = name;
+    parser->declared_names_count++;
+}
+
+bool is_declared_name(Parser *parser, const char *name) {
+    if (parser->declared_names_capacity == 0) return false;
+    unsigned int at = hash_name(name) & (parser->declared_names_capacity - 1);
+    while (parser->declared_names[at]) {
+        if (strcmp(parser->declared_names[at], name) == 0) return true;
+        at = (at + 1) & (parser->declared_names_capacity - 1);
+    }
+    return false;
+}
+
 AstIdentifier *add_identifier_to_scope(Parser *parser, AstBlock *scope, AstIdentifier *ident) {
+    note_declared_name(parser, ident->name);
     AstIdentifier *existing = find_identifier_in_scope(scope, ident->name);
     if (existing) {
         if (!is_declared_before_used((Ast *)existing, (Ast *)ident)) {

@@ -465,80 +465,79 @@ KeywordMatch match_keyword(Lexer *lexer) {
     int keyword_start = lexer->char_idx;
     int keyword_len   = i;
 
+    // Compared in place, as most words are names: each length has its own keywords, so the first letter and then the
+    // bytes decide it without a copy of the word
     char *src   = &lexer->file_text[keyword_start];
-    char *text  = (char *)(malloc(keyword_len + 1));
-    memset(text, '\0', keyword_len + 1);
-    memcpy(text, src, keyword_len);
 
     TokenType token = TOKEN_NONE;
     if (keyword_len == 2) {
-        if (strcmp(text, "if") == 0) token = TOKEN_IF;
-        if (strcmp(text, "as") == 0) token = TOKEN_AS;
-        if (strcmp(text, "in") == 0) token = TOKEN_IN;
-        if (strcmp(text, "u8") == 0) token = TOKEN_TYPE_U8;
-        if (strcmp(text, "i8") == 0) token = TOKEN_TYPE_I8;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "if", 2) == 0) token = TOKEN_IF;
+        if (token == TOKEN_NONE && src[0] == 'a' && memcmp(src, "as", 2) == 0) token = TOKEN_AS;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "in", 2) == 0) token = TOKEN_IN;
+        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "u8", 2) == 0) token = TOKEN_TYPE_U8;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "i8", 2) == 0) token = TOKEN_TYPE_I8;
     }
     if (keyword_len == 3) {
-        if (strcmp(text, "try") == 0) token = TOKEN_TRY;
-        if (strcmp(text, "new") == 0) token = TOKEN_NEW;
-        if (strcmp(text, "use") == 0) token = TOKEN_USE;
-        if (strcmp(text, "int") == 0) token = TOKEN_TYPE_INT;
-        if (strcmp(text, "for") == 0) token = TOKEN_FOR;
-        if (strcmp(text, "u16") == 0) token = TOKEN_TYPE_U16;
-        if (strcmp(text, "u32") == 0) token = TOKEN_TYPE_U32;
-        if (strcmp(text, "u64") == 0) token = TOKEN_TYPE_U64;
-        if (strcmp(text, "i16") == 0) token = TOKEN_TYPE_I16;
-        if (strcmp(text, "i32") == 0) token = TOKEN_TYPE_I32;
-        if (strcmp(text, "i64") == 0) token = TOKEN_TYPE_I64;
-        if (strcmp(text, "f32") == 0) token = TOKEN_TYPE_F32;
-        if (strcmp(text, "f64") == 0) token = TOKEN_TYPE_F64;
-        if (strcmp(text, "any") == 0) token = TOKEN_ANY;
+        if (token == TOKEN_NONE && src[0] == 't' && memcmp(src, "try", 3) == 0) token = TOKEN_TRY;
+        if (token == TOKEN_NONE && src[0] == 'n' && memcmp(src, "new", 3) == 0) token = TOKEN_NEW;
+        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "use", 3) == 0) token = TOKEN_USE;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "int", 3) == 0) token = TOKEN_TYPE_INT;
+        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "for", 3) == 0) token = TOKEN_FOR;
+        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "u16", 3) == 0) token = TOKEN_TYPE_U16;
+        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "u32", 3) == 0) token = TOKEN_TYPE_U32;
+        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "u64", 3) == 0) token = TOKEN_TYPE_U64;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "i16", 3) == 0) token = TOKEN_TYPE_I16;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "i32", 3) == 0) token = TOKEN_TYPE_I32;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "i64", 3) == 0) token = TOKEN_TYPE_I64;
+        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "f32", 3) == 0) token = TOKEN_TYPE_F32;
+        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "f64", 3) == 0) token = TOKEN_TYPE_F64;
+        if (token == TOKEN_NONE && src[0] == 'a' && memcmp(src, "any", 3) == 0) token = TOKEN_ANY;
     }
     if (keyword_len == 4) {
-        if (strcmp(text, "uint") == 0) token = TOKEN_TYPE_UINT;
-        if (strcmp(text, "null") == 0) token = TOKEN_LITERAL_NULL;
-        if (strcmp(text, "char") == 0) token = TOKEN_TYPE_CHAR;
-        if (strcmp(text, "bool") == 0) token = TOKEN_TYPE_BOOL;
-        if (strcmp(text, "void") == 0) token = TOKEN_TYPE_VOID;
-        if (strcmp(text, "true") == 0) token = TOKEN_LITERAL_TRUE;
-        if (strcmp(text, "case") == 0) token = TOKEN_CASE;
-        if (strcmp(text, "else") == 0) token = TOKEN_ELSE;
-        if (strcmp(text, "enum") == 0) token = TOKEN_ENUM;
+        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "uint", 4) == 0) token = TOKEN_TYPE_UINT;
+        if (token == TOKEN_NONE && src[0] == 'n' && memcmp(src, "null", 4) == 0) token = TOKEN_LITERAL_NULL;
+        if (token == TOKEN_NONE && src[0] == 'c' && memcmp(src, "char", 4) == 0) token = TOKEN_TYPE_CHAR;
+        if (token == TOKEN_NONE && src[0] == 'b' && memcmp(src, "bool", 4) == 0) token = TOKEN_TYPE_BOOL;
+        if (token == TOKEN_NONE && src[0] == 'v' && memcmp(src, "void", 4) == 0) token = TOKEN_TYPE_VOID;
+        if (token == TOKEN_NONE && src[0] == 't' && memcmp(src, "true", 4) == 0) token = TOKEN_LITERAL_TRUE;
+        if (token == TOKEN_NONE && src[0] == 'c' && memcmp(src, "case", 4) == 0) token = TOKEN_CASE;
+        if (token == TOKEN_NONE && src[0] == 'e' && memcmp(src, "else", 4) == 0) token = TOKEN_ELSE;
+        if (token == TOKEN_NONE && src[0] == 'e' && memcmp(src, "enum", 4) == 0) token = TOKEN_ENUM;
     }
     if (keyword_len == 5) {
-        if (strcmp(text, "catch") == 0) token = TOKEN_CATCH;
-        if (strcmp(text, "throw") == 0) token = TOKEN_THROW;
-        if (strcmp(text, "defer") == 0) token = TOKEN_DEFER;
-        if (strcmp(text, "float") == 0) token = TOKEN_TYPE_FLOAT;
-        if (strcmp(text, "false") == 0) token = TOKEN_LITERAL_FALSE;
-        if (strcmp(text, "break") == 0) token = TOKEN_BREAK;
-        if (strcmp(text, "while") == 0) token = TOKEN_WHILE;
-        if (strcmp(text, "union") == 0) token = TOKEN_UNION;
+        if (token == TOKEN_NONE && src[0] == 'c' && memcmp(src, "catch", 5) == 0) token = TOKEN_CATCH;
+        if (token == TOKEN_NONE && src[0] == 't' && memcmp(src, "throw", 5) == 0) token = TOKEN_THROW;
+        if (token == TOKEN_NONE && src[0] == 'd' && memcmp(src, "defer", 5) == 0) token = TOKEN_DEFER;
+        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "float", 5) == 0) token = TOKEN_TYPE_FLOAT;
+        if (token == TOKEN_NONE && src[0] == 'f' && memcmp(src, "false", 5) == 0) token = TOKEN_LITERAL_FALSE;
+        if (token == TOKEN_NONE && src[0] == 'b' && memcmp(src, "break", 5) == 0) token = TOKEN_BREAK;
+        if (token == TOKEN_NONE && src[0] == 'w' && memcmp(src, "while", 5) == 0) token = TOKEN_WHILE;
+        if (token == TOKEN_NONE && src[0] == 'u' && memcmp(src, "union", 5) == 0) token = TOKEN_UNION;
     }
     if (keyword_len == 6) {
-        if (strcmp(text, "struct") == 0) token = TOKEN_STRUCT;
-        if (strcmp(text, "method") == 0) token = TOKEN_METHOD;
-        if (strcmp(text, "switch") == 0) token = TOKEN_SWITCH;
-        if (strcmp(text, "string") == 0) token = TOKEN_STRING;
-        if (strcmp(text, "return") == 0) token = TOKEN_RETURN;
-        if (strcmp(text, "assert") == 0) token = TOKEN_ASSERT;
-        if (strcmp(text, "typeof") == 0) token = TOKEN_TYPEOF;
-        if (strcmp(text, "sizeof") == 0) token = TOKEN_SIZEOF;
-        if (strcmp(text, "import") == 0) token = TOKEN_IMPORT;
-        if (strcmp(text, "extern") == 0) token = TOKEN_EXTERN;
+        if (token == TOKEN_NONE && src[0] == 's' && memcmp(src, "struct", 6) == 0) token = TOKEN_STRUCT;
+        if (token == TOKEN_NONE && src[0] == 'm' && memcmp(src, "method", 6) == 0) token = TOKEN_METHOD;
+        if (token == TOKEN_NONE && src[0] == 's' && memcmp(src, "switch", 6) == 0) token = TOKEN_SWITCH;
+        if (token == TOKEN_NONE && src[0] == 's' && memcmp(src, "string", 6) == 0) token = TOKEN_STRING;
+        if (token == TOKEN_NONE && src[0] == 'r' && memcmp(src, "return", 6) == 0) token = TOKEN_RETURN;
+        if (token == TOKEN_NONE && src[0] == 'a' && memcmp(src, "assert", 6) == 0) token = TOKEN_ASSERT;
+        if (token == TOKEN_NONE && src[0] == 't' && memcmp(src, "typeof", 6) == 0) token = TOKEN_TYPEOF;
+        if (token == TOKEN_NONE && src[0] == 's' && memcmp(src, "sizeof", 6) == 0) token = TOKEN_SIZEOF;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "import", 6) == 0) token = TOKEN_IMPORT;
+        if (token == TOKEN_NONE && src[0] == 'e' && memcmp(src, "extern", 6) == 0) token = TOKEN_EXTERN;
     }
     if (keyword_len == 7) {
-        if (strcmp(text, "newtype") == 0) token = TOKEN_NEWTYPE;
-        if (strcmp(text, "default") == 0) token = TOKEN_DEFAULT;
+        if (token == TOKEN_NONE && src[0] == 'n' && memcmp(src, "newtype", 7) == 0) token = TOKEN_NEWTYPE;
+        if (token == TOKEN_NONE && src[0] == 'd' && memcmp(src, "default", 7) == 0) token = TOKEN_DEFAULT;
     }
     if (keyword_len == 8) {
-        if (strcmp(text, "continue") == 0) token = TOKEN_CONTINUE;
-        if (strcmp(text, "operator") == 0) token = TOKEN_OPERATOR;
+        if (token == TOKEN_NONE && src[0] == 'c' && memcmp(src, "continue", 8) == 0) token = TOKEN_CONTINUE;
+        if (token == TOKEN_NONE && src[0] == 'o' && memcmp(src, "operator", 8) == 0) token = TOKEN_OPERATOR;
     }
     if (keyword_len == 9) {
-        if (strcmp(text, "namespace") == 0) token = TOKEN_NAMESPACE;
-        if (strcmp(text, "interface") == 0) token = TOKEN_INTERFACE;
-        if (strcmp(text, "enumflags") == 0) token = TOKEN_ENUMFLAGS;
+        if (token == TOKEN_NONE && src[0] == 'n' && memcmp(src, "namespace", 9) == 0) token = TOKEN_NAMESPACE;
+        if (token == TOKEN_NONE && src[0] == 'i' && memcmp(src, "interface", 9) == 0) token = TOKEN_INTERFACE;
+        if (token == TOKEN_NONE && src[0] == 'e' && memcmp(src, "enumflags", 9) == 0) token = TOKEN_ENUMFLAGS;
     }
 
     if (token == TOKEN_NONE) {
@@ -551,20 +550,11 @@ KeywordMatch match_keyword(Lexer *lexer) {
 void make_identifier(Lexer *lexer, Pos pos_start) {
     Pos pos_end = get_current_position(lexer);
 
-    // @Cleanup - this is a bit meh, a lot of work, just to zero terminate the
-    //            identifier ...
+    // The name, zero terminated, in the arena of the names
     int   ident_length = pos_end.input_idx - pos_start.input_idx;
-    char *temp_buffer  = (char *)(malloc(ident_length + 1));
-    if (temp_buffer == NULL) {
-        printf("Internal Compiler Error: Failed to allocate memory for temporary buffer for an identifier");
-        exit(1);
-    }
-    memset(temp_buffer, '\0', ident_length + 1);
-    memcpy(temp_buffer, &lexer->file_text[pos_start.input_idx], ident_length);
-
     char *ident_name   = (char *)(arena_allocate(&lexer->identifier_names, ident_length + 1));
-    memcpy(ident_name, temp_buffer, ident_length + 1);
-    free(temp_buffer);
+    memcpy(ident_name, &lexer->file_text[pos_start.input_idx], ident_length);
+    ident_name[ident_length] = '\0';
 
     Token token = {0};
     token.type  = TOKEN_LITERAL_IDENTIFIER;

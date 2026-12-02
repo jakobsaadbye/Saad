@@ -61,9 +61,13 @@ done
 
 # A should_fail test can require the error output to contain some text with lines like:
 #   // expect-error: Conflicting types for type parameter 'T'
+# A test with a line '// check-only' is an error that only 'saad check' finds, e.g of a file of the project that a build
+# doesn't read
 for f in tests/should_fail/*.sd; do
     printf "%-56s " "$f"
-    output=$(./bin/saad build "$f" 2>&1)
+    command="build"
+    grep -q '^// check-only' "$f" && command="check"
+    output=$(./bin/saad $command "$f" 2>&1)
     code=$?
     output=$(printf '%s' "$output" | sed 's/\x1b\[[0-9;]*m//g') # Without colors
     missing=""
