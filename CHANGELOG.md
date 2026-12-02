@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* The x64 backend takes about half the time: the labels of the code of a function have no names (they aren't in the
+  program), runs of instructions are one item of the assembler until a jump or a label, and the live intervals are
+  ordered by counting their starts instead of with qsort. aov: x64 codegen 0.110 s -> 0.062 s, the same program
 * The files are parsed on several threads, as many as the computer has processors (`saad build --threads N` for
   another number). They are parsed in waves: the main file, then all the files it uses at once, then the files those
   use, and so on. Each file is parsed with a parser of its own, and the main thread takes the files over in the order

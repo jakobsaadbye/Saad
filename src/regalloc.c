@@ -72,15 +72,6 @@ static void interval_extend(LiveInterval *interval, int pos) {
     if (pos > interval->end)   interval->end   = pos;
 }
 
-static LiveInterval *sort_intervals_by;
-
-static int compare_intervals_by_start(const void *a, const void *b) {
-    const LiveInterval *x = &sort_intervals_by[*(const int *) a];
-    const LiveInterval *y = &sort_intervals_by[*(const int *) b];
-    if (x->start != y->start) return x->start - y->start;
-    return x->vreg - y->vreg;
-}
-
 RegAllocResult regalloc_function(IrFunction *func, TargetDesc *target) {
     RegAllocResult result = {0};
     int vreg_count = func->vreg_types.count;
@@ -184,8 +175,17 @@ RegAllocResult regalloc_function(IrFunction *func, TargetDesc *target) {
     for (int v = 0; v < vreg_count; v++) {
         if (result.intervals[v].start <= result.intervals[v].end) order[order_count++] = v;
     }
-    sort_intervals_by = result.intervals;
-    qsort(order, order_count, sizeof(int), compare_intervals_by_start);
+    // In the order of their starts, then of their vregs. The starts are positions from 0 to pos, so they are counted
+    // instead of compared (qsort took a third of the time of regalloc_function): the vregs are in order already, and
+    // the counting keeps that order for the same start
+    int *starts_before = calloc(pos + 2, sizeof(int));   // How many intervals start before each position
+    for (int i = 0; i < order_count; i++) starts_before[result.intervals[order[i]].start + 1]++;
+    for (int p = 1; p <= pos + 1; p++) starts_before[p] += starts_before[p - 1];
+    int *sorted = malloc(sizeof(int) * (order_count > 0 ? order_count : 1));
+    for (int i = 0; i < order_count; i++) sorted[starts_before[result.intervals[order[i]].start]++] = order[i];
+    for (int i = 0; i < order_count; i++) order[i] = sorted[i];
+    free(sorted);
+    free(starts_before);
 
     bool reg_free[TARGET_MAX_REGS];
     for (int r = 0; r < TARGET_MAX_REGS; r++) reg_free[r] = true;
