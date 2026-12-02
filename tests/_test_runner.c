@@ -42,7 +42,6 @@
 #define COLOR_DIM   "\x1b[90m"
 #define COLOR_RESET "\x1b[0m"
 
-#define NAME_WIDTH 60       // The dots after the name of a test go to here
 #define DETAIL_LINES 4      // Lines of the output of a test that failed, to see why
 
 typedef enum { TEST_RUN, TEST_SHOULD_FAIL } TestKind;
@@ -53,7 +52,7 @@ typedef struct {
     // The result, when done
     bool     done;
     bool     ok;
-    char    *verdict;       // e.g "OK", "FAILED (exit code 1)"
+    char    *verdict;       // Why it failed, e.g "exit code 1". NULL when it passed
     char    *details;       // Lines that say why it failed, or NULL
 } Test;
 
@@ -285,11 +284,11 @@ static void run_test(Test *test) {
         free(source);
 
         if (code == 0) {
-            finish(test, false, copy_text("FAILED (it compiled)"), NULL);
+            finish(test, false, copy_text("it compiled"), NULL);
         } else if (crashed(code)) {
             char verdict[200];
             char *why = describe_exit(code);
-            snprintf(verdict, sizeof(verdict), "FAILED (the compiler %s)", why);
+            snprintf(verdict, sizeof(verdict), "the compiler %s", why);
             free(why);
             finish(test, false, copy_text(verdict), last_lines(output, DETAIL_LINES, false));
         } else if (missing) {
@@ -298,9 +297,9 @@ static void run_test(Test *test) {
             sprintf(details, "    expected the error to contain: %s\n%s", missing, errors ? errors : "");
             free(errors);
             free(missing);
-            finish(test, false, copy_text("FAILED (wrong error)"), details);
+            finish(test, false, copy_text("wrong error"), details);
         } else {
-            finish(test, true, copy_text("OK (rejected)"), NULL);
+            finish(test, true, NULL, NULL);
         }
         free(output);
         return;
@@ -315,7 +314,7 @@ static void run_test(Test *test) {
     int code;
     char *output = run_command(command, &code);
     if (code != 0) {
-        finish(test, false, copy_text("COMPILE ERROR"), last_lines(output, 3, true));
+        finish(test, false, copy_text("compile error"), last_lines(output, 3, true));
         free(output);
         return;
     }
@@ -331,7 +330,7 @@ static void run_test(Test *test) {
     if (code != 0) {
         char verdict[200];
         char *why = describe_exit(code);
-        snprintf(verdict, sizeof(verdict), "RUN FAILED (%s)", why);
+        snprintf(verdict, sizeof(verdict), "%s", why);
         free(why);
         finish(test, false, copy_text(verdict), last_lines(output, DETAIL_LINES, false));
     } else {
@@ -390,15 +389,18 @@ static void add_folder(const char *folder, TestKind kind, const char *filter) {
     }
 }
 
+static int name_width = 0;   // The dots go to 2 past the longest path, so OK and FAILED line up
+
+// The whole line at once: a console on Windows writes unbuffered output a piece at a time
 static void print_result(const Test *test) {
-    char dots[NAME_WIDTH + 1];
-    int n = NAME_WIDTH - (int)strlen(test->path);
+    char line[1024];
+    int n = name_width - (int)strlen(test->path);
     if (n < 2) n = 2;
-    memset(dots, '.', n);
-    dots[n] = '\0';
-    printf("Run %s %s %s%s" COLOR_RESET "\n", test->path, dots, test->ok ? COLOR_GREEN : COLOR_RED, test->verdict);
-    if (test->details) printf("%s", test->details);
-    fflush(stdout);     // A pipe, e.g of PowerShell, buffers it otherwise
+    int at = snprintf(line, sizeof(line), "Run %s ", test->path);
+    for (int k = 0; k < n && at < (int)sizeof(line) - 64; k++) line[at++] = '.';
+    snprintf(line + at, sizeof(line) - at, " %s" COLOR_RESET "\n", test->ok ? COLOR_GREEN "OK" : COLOR_RED "FAILED");
+    fputs(line, stdout);
+    fflush(stdout);
 }
 
 int main(int argc, char **argv) {
@@ -439,6 +441,12 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (threads > test_count) threads = test_count;
+    for (int i = 0; i < test_count; i++) {
+        int length = (int)strlen(tests[i].path) + 2;
+        if (length > name_width) name_width = length;
+    }
+    static char out_buffer[1 << 16];
+    setvbuf(stdout, out_buffer, _IOFBF, sizeof(out_buffer));
     make_folder("build");
     make_folder("build/tests");
 
@@ -484,7 +492,9 @@ int main(int argc, char **argv) {
     if (failed > 0) {
         printf(COLOR_RED "Failed:" COLOR_RESET "\n");
         for (int i = 0; i < test_count; i++) {
-            if (!tests[i].ok) printf("    %s  " COLOR_DIM "%s" COLOR_RESET "\n", tests[i].path, tests[i].verdict);
+            if (tests[i].ok) continue;
+            printf("    %s  " COLOR_RED "%s" COLOR_RESET "\n", tests[i].path, tests[i].verdict ? tests[i].verdict : "");
+            if (tests[i].details) printf(COLOR_DIM "%s" COLOR_RESET, tests[i].details);
         }
         printf("\n");
     }
