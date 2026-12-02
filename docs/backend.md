@@ -1,19 +1,22 @@
 # The backend: from IR to out.exe
 
 ```
-IR (ir_lower.c) -> registers (regalloc.c) -> assembly text (x64_emit.c) -> machine code (x64_asm.c) -> out.exe (object_writer.c)
+IR (ir_lower.c) -> registers (regalloc.c) -> instructions (x64_emit.c) -> machine code (x64_asm.c) -> out.exe (object_writer.c)
 ```
 
 The compiler makes the program itself. No assembler or linker has to be installed: `saad.exe` and `std/` are all it
 needs, and `packages/` for the libraries of the standard library, e.g `raylib.dll`.
 
-* **x64_emit.c** writes the assembly in NASM's syntax, to `build/out.asm`, which is kept for reading. `saad build --dump`
-  also writes the IR to `build/out.ir` and the registers that regalloc.c gave each value to `build/out.regalloc.txt`
-  (the IR is also written when it is invalid).
-* **x64_asm.c** is an assembler for the part of NASM's syntax that x64_emit.c writes: the instructions it uses (about 45),
-  the sections `.text`, `.data` and `.rdata`, labels, and `db`/`dd`/`dq`/`times`/`align`. Jumps to labels are made as short
-  as they can be. A new instruction in x64_emit.c needs a case in `asm_encode()`; the assembler reports one it doesn't
-  know with the line of out.asm.
+* **x64_emit.c** gives the assembler each instruction as an `AsmOp` (e.g `ASM_OP_MOV`) and its operands (`x64_r`, `x64_m`,
+  `x64_rip`, `x64_i`), and the labels and the data, so no text is written and read again. `saad build --dump` also
+  writes the program as text in NASM's syntax to `build/out.asm`, for reading, besides the IR in `build/out.ir` and the
+  registers that regalloc.c gave each value in `build/out.regalloc.txt` (the IR is also written when it is invalid).
+* **x64_asm.c** is the assembler: `asm_emit()` encodes an instruction (about 45 of them, in `asm_encode()`), and
+  `asm_define_label()`, `asm_data()` and `asm_data_address()` make the labels and the sections `.text`, `.data` and
+  `.rdata`. Jumps to labels are made as short as they can be, once all of them are known (`asm_end()`). It also reads
+  text in the part of NASM's syntax that `--dump` writes (`x64_assemble()`, `asm_text()`), which the two runtime
+  functions of x64_emit.c are written in, and which `tools/linux/asm_driver.c` uses. A new instruction needs an
+  `AsmOp`, its name in `asm_op_names` and a case in `asm_encode()`.
 * **object_writer.c** writes what the assembler made:
   * `pe_write()`: `build/out.exe`. Each function of a DLL is called through a thunk, `jmp [rip + slot]`, where slot is
     its entry of the import address table, which Windows fills in when it loads the program. The entry point calls `main`,
@@ -22,7 +25,8 @@ needs, and `packages/` for the libraries of the standard library, e.g `raylib.dl
   * `elf_write()`: `build/out.o` for running the program on Linux (`saad build --elf`, see tools/linux).
   * `coff_write()`: an object file like `nasm -fwin64` writes, for comparing the two.
 
-On the 2.5 seconds that nasm and gcc took for `lsp/main.sd`, the assembler and the PE writer take 0.04 seconds.
+On the 2.5 seconds that nasm and gcc took for `lsp/main.sd`, the assembler and the PE writer took 0.04 seconds with text
+in between, and take 0.001 seconds since x64_emit.c gives the assembler the instructions directly.
 
 ## Libraries
 
@@ -117,7 +121,7 @@ The x64 backend makes the same debug information itself, with dwarf.c:
 
 * With `--debug`, x64_emit.c puts a label in the code where the line or the scope of the instructions changes, after the
   prologue and at the end of each function, and keeps the rbp offsets of the slots (`X64DebugFunction`).
-* After x64_assemble(), the labels have their addresses, and `dwarf_write()` writes `.debug_abbrev`, `.debug_info`,
+* After the assembler is done (`asm_end()`), the labels have their addresses, and `dwarf_write()` writes `.debug_abbrev`, `.debug_info`,
   `.debug_line` and `.debug_ranges` into the AsmObject: a subprogram per function, its variables at `rbp + offset`, a
   lexical block for each scope with variables, and the types like llvm_emit.c makes them. An address is a relocation to
   a label, and an offset into another debug section a section relative one, so `pe_write()` and `elf_write()` write them.
