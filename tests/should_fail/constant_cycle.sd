@@ -1,0 +1,8 @@
+// expect-error: is used in its own value
+
+A :: B;
+B :: A;
+
+main :: () {
+    x := A;
+}

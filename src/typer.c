@@ -3195,7 +3195,18 @@ bool check_declaration_of(Typer *typer, AstIdentifier *ident) {
         typer->enclosing_function = NULL;
     }
 
+    // Its value uses it, e.g 'Named :: [Named{"ada"}];' above a struct Named (a constant and a type of the same name),
+    // or 'A :: B; B :: A;'. Checking it again would never end
+    if (ident->decl->head.flags & AST_FLAG_DECL_IN_PROGRESS) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ident, "'%s' is used in its own value", ident->name);
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "If another declaration has the name '%s' too, e.g a type, give one of them another name", ident->name);
+        typer_restore_state(typer, saved_state);
+        return false;
+    }
+
+    ident->decl->head.flags |= AST_FLAG_DECL_IN_PROGRESS;
     bool ok = check_declaration(typer, ident->decl);
+    ident->decl->head.flags &= ~AST_FLAG_DECL_IN_PROGRESS;
     if (!ok) poison_declaration(typer->parser, ident->decl);
 
     DynamicArray stack = typer->enclosing_function_stack; // Might have been reallocated while checking
