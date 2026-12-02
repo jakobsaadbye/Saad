@@ -1,0 +1,12 @@
+// Two enums of the same name in two namespaces, from tests/namespaces/enums/. They were taken as the same enum declared
+// twice: "Compiler Error: Found an existing enum definition for Kind"
+
+import enums_a;
+import enums_b;
+
+main :: () {
+    a := enums_a.Kind.y;
+    b := enums_b.Kind.r;
+    assert(a as int == 1 && b as int == 2);
+    assert(enums_a.Kind.count == 2 && enums_b.Kind.count == 3);
+}

@@ -39,7 +39,8 @@ typedef struct Command {
     { "--os <os>",   "The OS of #if: windows or linux" }, \
     { "--elf",       "Write build/out.o for Linux (tools/linux)" }, \
     { "--dump",      "Write the IR and the registers to build/out.ir and out.regalloc.txt" }, \
-    { "--out <file>", "Write the program there instead of build/out.exe (or build/out.o), e.g for tests that build at once" }
+    { "--out <file>", "Write the program there instead of build/out.exe (or build/out.o), e.g for tests that build at once" }, \
+    { "--threads <n>", "Parse the files on n threads: as many as the computer has processors when not given" }
 
 // Add new commands here
 static Command commands[] = {
@@ -169,6 +170,14 @@ bool parse_options(CompilerConfig *config, int argc, char const *argv[], int fir
             program_completion.line      = atoi(middle + 1);
             program_completion.character = atoi(last + 1);
             i++;
+            continue;
+        }
+        if (strcmp(option, "--threads") == 0 && i + 1 < argc) {
+            parse_thread_count = atoi(argv[++i]);
+            if (parse_thread_count < 1) {
+                printf("Error: --threads takes a number of threads, e.g --threads 4\n\n");
+                return false;
+            }
             continue;
         }
         if (strcmp(option, "--out") == 0 && i + 1 < argc) {

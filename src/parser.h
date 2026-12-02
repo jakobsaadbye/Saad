@@ -68,6 +68,12 @@ typedef struct Parser {
     int    declared_names_count;
 
     char *(*read_source)(const char *path); // Reads a file to parse. NULL means read_entire_file(), 'saad index --overlay' gives the text of an editor
+
+    // A file is parsed with a parser and a lexer of its own, maybe on another thread, and then taken over by the main
+    // parser (see parse_all_files in compiler.c). These are for that
+    int          file_number;        // The number the next parsed file gets, AstFile.number
+    DynamicArray token_index_fields; // of int*. Where the parse kept an index of a token of its lexer, e.g first_token_index,
+                                     // so it can be moved when the tokens are added to the main lexer
 } Parser;
 
 // The target of #if, e.g 'OS == .windows'. Set by the compiler: linux with --elf, otherwise windows

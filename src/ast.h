@@ -176,6 +176,9 @@ typedef struct AstFile {
     int          std_state;        // Whether it is a file of the standard library, for the index: 0 not known yet, 1 it is, 2 it isn't
     Pos          ns_name_start; // The name in 'namespace a.b;', for an editor
     Pos          ns_name_end;
+    int          number;           // The order it was found in, from 0 for the main file. Makes names unique, see local_identity_of()
+    int          local_type_count; // The structs and enums declared in its functions so far, for their identities
+    int          value_count;      // The $value names made so far, see parse_multi_assignment
 } AstFile;
 
 // A namespace e.g 'game.physics'. Any number of files, in any folders, can declare that they are in it with 'namespace game.physics;'

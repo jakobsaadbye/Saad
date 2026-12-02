@@ -14,7 +14,7 @@ AstBlock *new_block(Parser *parser, BlockKind kind) {
     scope->identifiers = da_init(4, sizeof(AstIdentifier *));
     scope->enclosing_function = parser->enclosing_function;
     scope->belongs_to_struct  = NULL;
-    scope->scope_number      = global_scope_counter++;
+    scope->scope_number      = __atomic_fetch_add(&global_scope_counter, 1, __ATOMIC_RELAXED);   // Files are parsed on several threads
     if (parser->current_file && parser->current_file->blocks.item_size) da_append(&parser->current_file->blocks, scope);
 
     parser->current_scope = scope;
@@ -133,7 +133,7 @@ AstIdentifier *lookup_from_scope(Parser *parser, AstBlock *scope, char *ident_na
 }
 
 // Remembers that the name is declared somewhere, see Parser.declared_names
-static void note_declared_name(Parser *parser, char *name) {
+void note_declared_name(Parser *parser, char *name) {
     if (name == NULL) return;
     if ((parser->declared_names_count + 1) * 2 > parser->declared_names_capacity) {
         int capacity = parser->declared_names_capacity ? parser->declared_names_capacity * 2 : 1024;

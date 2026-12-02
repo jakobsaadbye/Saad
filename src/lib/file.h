@@ -133,13 +133,20 @@ char *get_absolute_path(const char *relative_path) {
     // don't depend on the current folder. A relative path is asked each time
     if (relative_path == NULL || relative_path[0] != '/') return realpath(relative_path, NULL);
 
+    // Files are parsed on several threads, so one thread at a time uses the cache
     static char **keys, **values;
     static int capacity, count;
+    static int lock;
+    while (__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE)) {}
     unsigned int h = 2166136261u;   // FNV-1a
     for (const unsigned char *c = (const unsigned char *)relative_path; *c; c++) h = (h ^ *c) * 16777619u;
     if (capacity > 0) {
         for (unsigned int at = h & (capacity - 1); keys[at]; at = (at + 1) & (capacity - 1)) {
-            if (strcmp(keys[at], relative_path) == 0) return values[at] ? strdup(values[at]) : NULL;
+            if (strcmp(keys[at], relative_path) == 0) {
+                char *found = values[at] ? strdup(values[at]) : NULL;
+                __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+                return found;
+            }
         }
     }
     char *result = realpath(relative_path, NULL);
@@ -166,6 +173,7 @@ char *get_absolute_path(const char *relative_path) {
     keys[at] = strdup(relative_path);
     values[at] = result ? strdup(result) : NULL;
     count++;
+    __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
     return result;
 #endif
 }
