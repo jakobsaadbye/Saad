@@ -199,7 +199,7 @@ fileError :: (what: string, path: Path) -> error {
     message: fmt.StringBuilder;
     message.add("% %", what, path);
     if !fileExists(path) && what == "Can't read" {
-        message.addString(": it isn't there");
+        message.add(". Searched from: %", getCurrentDirectory());
         return errors.make(message.toString(), kind: NotFound);
     }
     return errors.make(message.toString(), kind: IOError);
