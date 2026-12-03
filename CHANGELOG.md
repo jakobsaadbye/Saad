@@ -4,6 +4,19 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `assert` is a function of the prelude, in `std/prelude/assert.sd`, instead of a keyword, and takes a message:
+  `assert(user.age >= 18, "only adults")`. A failed assert says what it compared: the text of the condition, and for a
+  comparison the values of its two sides, which are worked out once:
+
+  ```
+  Panic: Assertion failed: xs.count == 3
+      left:  2
+      right: 3
+  ```
+
+  The compiler gives a statement `assert(...)` of the prelude the text and the values (`check_assert_call()`), and the
+  failure is reported by `assertFailed` of assert.sd, which is left out of traces, so the place of the assert is still
+  first (docs/errors.md, `tests/assert.sd`)
 * A return can give the values of a call that gives several together with other values, e.g
   `return grid.fromIndex(index), true;` in a function that returns `(int, int, bool)`, or `return pair(), pair();`
   (`tests/return_values_of_calls.sd`)

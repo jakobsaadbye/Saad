@@ -20,7 +20,6 @@ AstEnum         *parse_enum_defn(Parser *parser);
 AstIf           *parse_if(Parser *parser);
 AstFor          *parse_for(Parser *parser);
 AstWhile        *parse_while(Parser *parser);
-AstAssert       *parse_assert(Parser *parser);
 AstExpr         *parse_new(Parser *parser);
 AstTypeof       *parse_typeof(Parser *parser);
 AstReturn       *parse_return(Parser *parser);
@@ -406,7 +405,7 @@ static bool has_values(Parser *parser, AstDeclaration *decl) {
 static bool is_statement_of_a_function(Ast *stmt) {
     switch (stmt->kind) {
     case AST_RETURN: case AST_DEFER: case AST_TRY: case AST_THROW: case AST_IF: case AST_SWITCH: case AST_FOR: case AST_WHILE: case AST_BREAK_OR_CONTINUE:
-    case AST_BLOCK: case AST_ASSIGNMENT: case AST_ASSERT:
+    case AST_BLOCK: case AST_ASSIGNMENT:
         return true;
     case AST_EXPR_STMT: {
         AstExpr *expr = ((AstExprStmt *)stmt)->expr;
@@ -721,6 +720,18 @@ AstFile *parse_file(Parser *parser, char *file_path) {
         }
         else if (parser->expression_trees_file_path) {
             ok = generate_and_add_import(parser, "expression_trees", parser->expression_trees_file_path);
+            if (!ok) return NULL;
+            prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
+            prelude->is_prelude = true;
+        }
+
+        if (parser->assert_file_path && strcmp(file_path, parser->assert_file_path) == 0) {
+            parser->assert_file = file;
+        }
+        else if (parser->assert_file_path && !(parser->errors_file_path && strcmp(file_path, parser->errors_file_path) == 0) &&
+                 !(parser->any_file_path && strcmp(file_path, parser->any_file_path) == 0)) {
+            // assert.sd is above errors.sd and any.sd, which it uses
+            ok = generate_and_add_import(parser, "assert", parser->assert_file_path);
             if (!ok) return NULL;
             prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
             prelude->is_prelude = true;
@@ -1631,12 +1642,6 @@ Ast *parse_statement(Parser *parser) {
         boc->token              = token;
 
         stmt = (Ast *)boc;
-        statement_ends_with_semicolon = true;
-        matched_a_statement = true;
-    }
-
-    else if (token.type == TOKEN_ASSERT) {
-        stmt = (Ast *)(parse_assert(parser));
         statement_ends_with_semicolon = true;
         matched_a_statement = true;
     }
@@ -4421,32 +4426,6 @@ AstSizeof *parse_sizeof(Parser *parser) {
     ast_sizeof->type            = type;
 
     return ast_sizeof;
-}
-
-AstAssert *parse_assert(Parser *parser) {
-    Token start_token = peek_next_token(parser);
-    expect(parser, start_token, TOKEN_ASSERT);
-    eat_token(parser);
-
-    Token next = peek_next_token(parser);
-    expect(parser, next, '(');
-    eat_token(parser);
-
-    AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
-    if (!expr) return NULL;
-
-    next = peek_next_token(parser);
-    expect(parser, next, ')');
-    eat_token(parser);
-
-    AstAssert *assertion = (AstAssert *)(ast_allocate(parser, sizeof(AstAssert)));
-    assertion->head.kind  = AST_ASSERT;
-    assertion->head.file  = parser->current_file;
-    assertion->head.start = start_token.start;
-    assertion->head.end   = next.end;
-    assertion->expr       = expr;
-
-    return assertion;
 }
 
 bool parse_expression_list(Parser *parser, DynamicArray *exprs) {

@@ -98,8 +98,6 @@ typedef struct Lowerer {
     // Module state
     PtrMap           const_globals;   // AstIdentifier* -> global index of an aggregate constant
     PtrMap           c_texts;         // const char* that lives as long as the AST, e.g a file path -> global index of it as C text
-    int              assert_filename_global; // Cached per file
-    AstFile         *assert_filename_file;
 
     int              thread_block_slot; // Per function: the slot with the block of the @threadLocal globals of the thread, or -1
     PtrMap           thread_offsets;    // AstIdentifier* -> offset of a @threadLocal global in the block
@@ -3217,43 +3215,6 @@ static void lower_assignment(Lowerer *L, AstAssignment *assign) {
     emit_store(L, ir_type_of(type), lhs.addr, result);
 }
 
-static void lower_assert(Lowerer *L, AstAssert *assertion) {
-    // A failed assert throws a Panic, with the place of the assert in its trace
-    IrBlock *failed = create_block(L, "assert.failed");
-    IrBlock *ok     = create_block(L, "assert.ok");
-    lower_condition(L, assertion->expr, ok, failed);
-    set_block(L, failed);
-    emit_errors_call(L, "panicAssertion", 0, NULL);
-    emit_trace_frame(L, assertion->head.start.line);
-    emit_unwind(L);
-    set_block(L, ok);
-}
-
-// The assert of the C runtime, which ends the program. Not used: an assert throws
-__attribute__((unused)) static void lower_assert_with_c(Lowerer *L, AstAssert *assertion) {
-    // runtime_builtin_assert(condition: bool, filename: string, line: u64)
-    int args[3];
-    args[0] = lower_scalar_as(L, assertion->expr, primitive_type(PRIMITIVE_BOOL));
-
-    AstFile *file = assertion->head.file;
-    if (L->assert_filename_file != file) {
-        // The path is used as is (no escape sequences: Windows paths contain backslashes)
-        char *path = file->absolute_path;
-        int len = (int) strlen(path);
-        IrGlobal *data = ir_global_data(L->module, "filename", path, len + 1, 1, true);
-        int64_t header[2] = { 0, len };
-        IrGlobal *str = ir_global_data(L->module, "filename_string", header, 16, 8, true);
-        IrReloc reloc = { 0, data->index };
-        ir_array_push(str->relocs, reloc);
-        L->assert_filename_global = str->index;
-        L->assert_filename_file = file;
-    }
-    args[1] = emit_global_addr(L, L->assert_filename_global);
-    args[2] = emit_const(L, IR_I64, assertion->head.start.line);
-
-    emit_c_call(L, "runtime_builtin_assert", IR_VOID, 3, args);
-}
-
 static void lower_if(Lowerer *L, AstIf *ast_if) {
     IrBlock *done    = create_block(L, "if.end");
     IrBlock *then_bb = create_block(L, "if.then");
@@ -3465,10 +3426,10 @@ static void emit_errors_call(Lowerer *L, const char *name, int arg_count, int *a
 }
 
 // Adds the function that is being lowered, at the line, to the trace of the error that is being thrown. The functions of
-// errors.sd, e.g panic, are left out
+// errors.sd, e.g panic, are left out, and those of assert.sd, so the place of a failed assert is first in the trace
 static void emit_trace_frame(Lowerer *L, int line) {
     AstFile *file = L->ast_func ? L->ast_func->head.head.file : NULL;
-    if (file == NULL || is_runtime_file(L, file)) return;
+    if (file == NULL || is_runtime_file(L, file) || file == L->parser->assert_file) return;
     const char *function = L->ast_func->identifier && L->ast_func->identifier->name ? L->ast_func->identifier->name : "lambda";
     int args[3] = { emit_shared_c_text(L, function), emit_shared_c_text(L, file->absolute_path), emit_const(L, IR_I64, line) };
     emit_errors_call(L, "traceThrow", 3, args);
@@ -3858,9 +3819,13 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     switch (stmt->kind) {
     case AST_DECLARATION:       lower_declaration(L, (AstDeclaration *) stmt); return;
     case AST_ASSIGNMENT:        lower_assignment(L, (AstAssignment *) stmt); return;
-    case AST_EXPR_STMT:         lower_expr(L, ((AstExprStmt *) stmt)->expr); return;
+    case AST_EXPR_STMT: {
+        AstExprStmt *expr_stmt = (AstExprStmt *) stmt;
+        if (expr_stmt->lowered) lower_block(L, expr_stmt->lowered);   // assert(...), see check_assert_call()
+        else                    lower_expr(L, expr_stmt->expr);
+        return;
+    }
     case AST_BLOCK:             lower_block(L, (AstBlock *) stmt); return;
-    case AST_ASSERT:            lower_assert(L, (AstAssert *) stmt); return;
     case AST_IF:                lower_if(L, (AstIf *) stmt); return;
     case AST_SWITCH:            lower_block(L, ((AstSwitch *) stmt)->lowered); return;
     case AST_SWITCH_ARM: {
@@ -4134,7 +4099,6 @@ IrModule *lower_program(Parser *parser, AstFile *main_file) {
     Lowerer *L = calloc(1, sizeof(Lowerer));
     L->parser = parser;
     L->module = ir_module_new();
-    L->assert_filename_global = -1;
 
     pending_functions = (PendingFunctions){0};
     pending_thunks    = (typeof(pending_thunks)){0};

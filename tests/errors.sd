@@ -190,7 +190,9 @@ main :: () {
     try {
         assert(misses == 0);
     } catch (e) {
-        assert(e.message == "Assertion failed" && e.trace[0].line > 0);
+        // The message says the condition and the values of its two sides
+        assert(e.message == "Assertion failed: misses == 0\n    left:  4\n    right: 0", e.message);
+        assert(e.trace[0].line == 191);
     }
 
     // A catch can throw again, and the cause is kept

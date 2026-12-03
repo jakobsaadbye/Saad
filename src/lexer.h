@@ -87,7 +87,6 @@ typedef enum TokenType {
     TOKEN_TRIPLE_DOT   = 154,
     TOKEN_IN           = 155,
 
-    TOKEN_ASSERT       = 161,
     TOKEN_IF           = 162,
     TOKEN_ELSE         = 163,
     TOKEN_RETURN       = 164,

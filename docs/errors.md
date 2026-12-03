@@ -195,7 +195,10 @@ handlePost :: (req: Request) -> Response {
     does, e.g `p.next` of `&p.next.value`
   * a number cast to an enum that isn't one of its values, e.g `7 isn't a value of Status` (see `docs/enums.md`)
   * `saad build --unchecked` leaves the bounds checks, the null checks and the checks of enum casts out
-  * an `assert` whose condition is false, with the place of the assert first in the trace
+  * an `assert` whose condition is false, with the place of the assert first in the trace. The message says the
+    condition, and for a comparison the values of its two sides, e.g
+    `Assertion failed: xs.count == 3`, then `left:  2` and `right: 3` on lines of their own. `assert(cond, "why")`
+    puts the message first: `Assertion failed: why (cond)`
   * `mem.allocate` and `mem.resize` when there is no memory left
   * `panic("message")`
 

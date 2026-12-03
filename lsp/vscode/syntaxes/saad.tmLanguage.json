@@ -152,7 +152,7 @@
         },
         {
           "name": "keyword.other.saad",
-          "match": "\\b(new|assert|typeof|sizeof)\\b"
+          "match": "\\b(new|typeof|sizeof)\\b"
         }
       ]
     },

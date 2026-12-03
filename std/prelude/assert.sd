@@ -1,0 +1,175 @@
+// assert: a function of the prelude, like any other. It throws a Panic when its condition is false:
+//
+//     assert(xs.count == 3);
+//     assert(user.age >= 18, "only adults");
+//
+// The compiler gives a failing assert what it knows of the call: the text of the condition, and for a comparison the
+// values of its two sides, which are worked out once. So the Panic says what was compared, e.g
+//
+//     Assertion failed: xs.count == 3
+//         left:  2
+//         right: 3
+//
+// The place of the assert is first in the trace of the Panic, as this file is left out of traces
+use c;
+
+// Throws a Panic when the condition is false, with the message when there is one
+assert :: (condition: bool, message := "") {
+    if !condition { assertFailed(message, ""); }
+}
+
+// The compiler calls it for an assert whose condition is false, with the text of the condition and, for a comparison,
+// the values of its left and right side. Throws a Panic that says them
+assertFailed :: (message: string, condition: string, left: any = default, right: any = default) {
+    text: [..]u8;
+    text.allocator = heapAllocator();   // The message lives as long as the Panic
+    addText(&text, "Assertion failed");
+    if message.len > 0 {
+        addText(&text, ": ");
+        addText(&text, message);
+        if condition.len > 0 {
+            addText(&text, " (");
+            addText(&text, condition);
+            addText(&text, ")");
+        }
+    } else if condition.len > 0 {
+        addText(&text, ": ");
+        addText(&text, condition);
+    }
+    if !left.isEmpty() || !right.isEmpty() {
+        addText(&text, "\n    left:  ");
+        addValue(&text, left, 0);
+        addText(&text, "\n    right: ");
+        addValue(&text, right, 0);
+    }
+
+    result: string;
+    result.data = text.data;
+    result.len  = text.count;
+    panic(result);
+}
+
+@private
+addText :: (text: *[..]u8, s: string) {
+    for i in 0..s.len { text.add(s.data[i]); }
+}
+
+@private
+addFormatted :: (text: *[..]u8, buffer: *u8) {
+    addText(text, c.string{buffer}.toString());
+}
+
+// The value as it is written in Saad, e.g 3, 1.5, "ada", 'a', .open, null, Point{x: 1, y: 2} or [1, 2, 3]
+@private
+addValue :: (text: *[..]u8, v: any, depth: int) {
+    if v.isEmpty() {
+        addText(text, "null");
+        return;
+    }
+    buffer: [64]u8;
+    type := v.type;
+    switch type.kind {
+        case .bool {
+            if *(v.data as *bool) { addText(text, "true"); }
+            else                  { addText(text, "false"); }
+        }
+        case .int {
+            if type.isChar() {
+                text.add('\'');
+                text.add(*(v.data as *u8));
+                text.add('\'');
+            } else if type.size == 8 && !type.isSigned() {
+                sprintf(buffer.data, "%llu", *(v.data as *u64));
+                addFormatted(text, buffer.data);
+            } else {
+                n, _ := v.toInt();
+                sprintf(buffer.data, "%lld", n);
+                addFormatted(text, buffer.data);
+            }
+        }
+        case .float {
+            f, _ := v.toFloat();
+            sprintf(buffer.data, "%g", f);
+            addFormatted(text, buffer.data);
+        }
+        case .string {
+            text.add('"');
+            addText(text, *(v.data as *string));
+            text.add('"');
+        }
+        case .enum {
+            name, named := v.enumName();
+            if named {
+                text.add('.');
+                addText(text, name);
+            } else {
+                n, _ := v.toInt();
+                sprintf(buffer.data, "%lld", n);
+                addFormatted(text, buffer.data);
+            }
+        }
+        case .pointer {
+            address := *(v.data as **void);
+            if address == null { addText(text, "null"); }
+            else {
+                sprintf(buffer.data, "0x%p", address);
+                addFormatted(text, buffer.data);
+            }
+        }
+        case .any {
+            addValue(text, *(v.data as *any), depth);
+        }
+        else {
+            addCompound(text, v, depth);
+        }
+    }
+}
+
+// Optionals, lists, arrays and structs, with their values. Deep values, and long lists, are cut short with ...
+@private
+addCompound :: (text: *[..]u8, v: any, depth: int) {
+    type := v.type;
+    if type.isOptional() {
+        item, present := v.optional();
+        if present { addValue(text, item, depth); }
+        else       { addText(text, "null"); }
+        return;
+    }
+    if depth >= 3 {
+        addText(text, "...");
+        return;
+    }
+    if type.isSequence() {
+        text.add('[');
+        count := v.count();
+        for i in 0..count {
+            if i > 0 { addText(text, ", "); }
+            if i == 16 {
+                addText(text, "...");
+                break;
+            }
+            addValue(text, v.element(i), depth + 1);
+        }
+        text.add(']');
+        return;
+    }
+    structType := type.asStruct();
+    if structType != null && !type.isUnion() && !type.isMap() {
+        addText(text, type.name);
+        text.add('{');
+        first := true;
+        for *member in structType.members {
+            if member.isHidden() { continue; }
+            if !first { addText(text, ", "); }
+            first = false;
+            addText(text, member.name);
+            addText(text, ": ");
+            addValue(text, v.memberAt(member), depth + 1);
+        }
+        text.add('}');
+        return;
+    }
+    text.add('<');
+    addText(text, type.name);
+    text.add('>');
+}
