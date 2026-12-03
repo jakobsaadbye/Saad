@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A return can give the values of a call that gives several together with other values, e.g
+  `return grid.fromIndex(index), true;` in a function that returns `(int, int, bool)`, or `return pair(), pair();`
+  (`tests/return_values_of_calls.sd`)
 * `List.filled(count, value)` makes a list of `count` copies of a value, and `xs.fill(value)` makes every value of a list
   the value. Lists in the value get memory of their own for each element, so a grid is one line:
   `grid := List.filled(n, List.filled(n, false));` (docs/collections.md)
