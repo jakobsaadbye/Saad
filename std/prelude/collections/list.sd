@@ -17,6 +17,36 @@ List :: struct <T> {
         return result;
     }
 
+    // A list of 'count' values that are all the value, e.g List.filled(8, 0). A value that is a list, or has lists in it
+    // as its elements, is copied with its own memory for each element, so the lists of a grid don't share their memory:
+    //
+    //     grid := List.filled(rows, List.filled(columns, false));   // a [..][..]bool
+    //     grid[0][1] = true;                                       // only changes row 0
+    //
+    // The value itself isn't used after, so a list given as the value can be freed afterwards
+    filled :: <U>(count: i64, value: U, allocator := currentAllocator()) -> List<U> {
+        result: List<U>;
+        result.allocator = allocator;
+        result.reserve(count);
+        itemType := typeInfo<U>();
+        ownMemory := itemType.isList();
+        for i in 0..count {
+            result.add(value);
+            if ownMemory { copyListMemory(&result.data[i], itemType, allocator); }
+        }
+        return result;
+    }
+
+    // Makes every value of the list the value, like filled
+    fill :: method * (value: T) {
+        itemType := typeInfo<T>();
+        ownMemory := itemType.isList();
+        for i in 0..self.count {
+            self.data[i] = value;
+            if ownMemory { copyListMemory(&self.data[i], itemType, self.allocator); }
+        }
+    }
+
     // Adds a value at the end
     add :: method * (value: T) {
         if self.count == self.capacity {
@@ -200,5 +230,37 @@ List :: struct <T> {
             capacity = 4;
         }
         self.reserve(capacity);
+    }
+}
+
+// The layout of every List<T> in memory
+@private
+ListHeader :: struct {
+    data:      *u8;
+    count:     i64;
+    capacity:  i64;
+    allocator: Allocator;
+}
+
+// Gives the list at 'list', of the List type 'type', memory of its own with copies of its values, from the allocator. The
+// lists in it get theirs too, so a list of lists of any depth shares no memory with the one it was copied from
+@private
+copyListMemory :: (list: *void, type: *Type, allocator: Allocator) {
+    header   := list as *ListHeader;
+    itemType := type.elementType();
+    size     := itemType.size as i64;
+    if allocator == null { allocator = currentAllocator(); }
+
+    memory: *u8 = null;
+    if header.count > 0 {
+        memory = resizeMemory(allocator, null, 0, header.count * size) as *u8;
+        memcpy(memory, header.data, header.count * size);
+    }
+    header.data      = memory;
+    header.capacity  = header.count;
+    header.allocator = allocator;
+
+    if itemType.isList() {
+        for i in 0..header.count { copyListMemory(&memory[i * size], itemType, allocator); }
     }
 }

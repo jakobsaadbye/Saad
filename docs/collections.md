@@ -79,11 +79,25 @@ total := sum(xs);   // sum :: (values: []int) -> int
 | `tryFirst() -> ?T`, `tryLast() -> ?T` | For lists that might be empty, e.g `xs.tryLast() ?? 0` |
 | `isEmpty()`, `indexOf(value) -> i64` (-1 if missing), `contains(value)` | |
 | `reverse()`, `copy() -> List<T>` | |
+| `fill(value)` | Makes every value `value`, see `List.filled` below |
 | `reserve(capacity)`, `clear()` (keeps the memory), `free()` | |
 
 `List<T>.make(capacity := 4, allocator := currentAllocator()) -> List<T>` makes an empty list with room for `capacity`
 values, which keeps the allocator. Adding that many doesn't
 allocate again.
+
+`List.filled(count, value, allocator := currentAllocator())` makes a list of `count` values that are all `value`, and
+`xs.fill(value)` makes every value of a list `value`. A value that is a list, or has lists in it as its elements, is
+copied with memory of its own for each element, so the rows of a grid don't share their memory:
+
+```odin
+grid := List.filled(n, List.filled(n, false));   // a [..][..]bool of n by n
+grid[0][1] = true;                              // only changes row 0
+cube := List.filled(2, List.filled(3, List.filled(4, 0)));
+```
+
+The value isn't used after, so a list given as the value can be freed afterwards. Other values are copied as they are,
+e.g a struct with a pointer in it.
 
 Members: `data: *T`, `count: i64`, `capacity: i64`, `allocator: Allocator`. The capacity starts at
 4 and doubles.
