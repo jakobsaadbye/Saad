@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `List.filled(count, value)` makes a list of `count` copies of a value, and `xs.fill(value)` makes every value of a list
+  the value. Lists in the value get memory of their own for each element, so a grid is one line:
+  `grid := List.filled(n, List.filled(n, false));` (docs/collections.md)
 * A hover in the editor shows the attributes of a declaration above its signature, as they are written, e.g
   `@Route("/posts")` of a function, `@attribute` of a struct or `@json.Field(name: "id")` of a member. `saad index`
   gives them with each symbol (docs/lsp.md)
