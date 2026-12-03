@@ -149,7 +149,7 @@ static bool is_keyword_token(const FormatElement *e) {
 
 // A keyword that is used like a function, e.g typeof(x)
 static bool is_call_keyword(TokenType t) {
-    return t == TOKEN_TYPEOF || t == TOKEN_SIZEOF || t == TOKEN_ASSERT || t == TOKEN_NEW;
+    return t == TOKEN_TYPEOF || t == TOKEN_SIZEOF || t == TOKEN_NEW;
 }
 
 // The token ends an operand, so an operator after it is binary, e.g the - of a - b

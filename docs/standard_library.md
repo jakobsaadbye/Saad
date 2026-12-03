@@ -15,6 +15,8 @@ std/
                     toUpper, toLower, digitValue, ...)
     errors.sd       error, err.is, newError and panic, and the functions the compiler calls to throw, e.g for a
                     null pointer
+    assert.sd       assert(condition, message), and assertFailed, which the compiler calls for an assert that fails
+                    with the text of its condition and the values of the two sides of a comparison
   allocators/   namespace allocators: Arena (arena.sd) and Pool (pool.sd) (see docs/allocators.md)
   c/            namespace c: bindings for the C runtime (stdio, stdlib, string)
   cli/          namespace cli: the arguments of the command line, read into a struct (cli.parseArguments<T>)
@@ -60,9 +62,10 @@ imports, and what a file may use follows from its layer:
 
 | Layer | Files | Imports | So it may use |
 | --- | --- | --- | --- |
-| 0 | `runtime.sd`, `allocator.sd`, `thread_blocks.sd`, `std/c` | only `std/c` and `runtime.sd` | C, and itself. No `List`, no `panic`: a misuse is an `assert` |
-| 1 | `slices.sd`, `collections/` | layer 0 | allocators, but no `panic` or strings |
-| 2 | `string.sd`, `expression_trees.sd`, `errors.sd` | layers 0 and 1 | lists, maps and each other |
+| 0 | `runtime.sd`, `allocator.sd`, `thread_blocks.sd`, `std/c` | only `std/c` and `runtime.sd` | C, and itself. No `List`, no `panic`, no `assert` |
+| 1 | `slices.sd`, `collections/` | layer 0 | allocators, and `assert` and the panics of `errors.sd` by name (`check_literal()`), but no strings |
+| 2 | `string.sd`, `expression_trees.sd`, `errors.sd`, `any.sd` | layers 0 and 1 | lists, maps and each other |
+| 3 | `assert.sd` | layers 0 to 2 | everything of the prelude, e.g `panic` and the methods of `any` |
 | | every other file, e.g `std/allocators`, `std/mem.sd`, a program | all of the prelude | everything |
 
 * Something that `List`, `Map` or `new` need goes in a low layer, e.g the `Allocator` interface in `allocator.sd`.

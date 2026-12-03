@@ -74,7 +74,6 @@ char *token_type_to_str(TokenType token_type) {
         case TOKEN_AND_EQUAL:             return "&=";
         case TOKEN_SHIFT_LEFT_EQUAL:      return "<<=";
         case TOKEN_SHIFT_RIGHT_EQUAL:     return ">>=";
-        case TOKEN_ASSERT:                return "assert";
         case TOKEN_TYPEOF:                return "typeof";
         case TOKEN_SIZEOF:                return "sizeof";
         case TOKEN_AS:                    return "as";
@@ -463,7 +462,6 @@ static TokenType keyword_of(const char *word, int length) {
     case 'a':
         KEYWORD("as", TOKEN_AS);
         KEYWORD("any", TOKEN_ANY);
-        KEYWORD("assert", TOKEN_ASSERT);
         break;
     case 'b':
         KEYWORD("bool", TOKEN_TYPE_BOOL);

@@ -50,7 +50,6 @@ typedef enum AstKind {
     AST_DIRECTIVE,
     AST_IMPORT,
     AST_EXTERN,
-    AST_ASSERT,
     AST_RETURN,
     AST_DEFER,
     AST_TRY,
@@ -523,13 +522,9 @@ typedef struct AstFunctionCall {
 typedef struct AstExprStmt {
     AstExpr  head;
     AstExpr *expr;
+    AstBlock *lowered;   // Set for assert(...) of the prelude: what is checked and lowered instead (check_assert_call)
 } AstExprStmt;
 
-
-typedef struct AstAssert {
-    Ast      head;
-    AstExpr *expr;
-} AstAssert;
 
 typedef struct AstTypeof {
     AstExpr  head;

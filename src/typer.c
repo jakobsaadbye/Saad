@@ -594,6 +594,7 @@ bool is_prelude_identifier(Typer *typer, AstIdentifier *ident) {
     if (file == parser->any_file) return true;
     if (file == parser->expression_trees_file) return true;
     if (file == parser->errors_file) return true;
+    if (file == parser->assert_file) return true;
     if (file == parser->allocator_file || file == parser->thread_blocks_file) return true;
     if (parser->runtime_file_path && strcmp(file->absolute_path, parser->runtime_file_path) == 0) return true;
     if (parser->builtin_string_file_path && strcmp(file->absolute_path, parser->builtin_string_file_path) == 0) return true;
@@ -4899,7 +4900,301 @@ AstEnumerator *enum_value_is_unique(AstEnum *ast_enum, int value) {
     return NULL;
 }
 
+// How a side of a comparison in an assert is worked out
+typedef enum AssertOperand {
+    ASSERT_VALUE,      // Once, into a hidden local, e.g xs.count
+    ASSERT_CONSTANT,   // Where it is written, as it has no effects and takes its type from the other side, e.g 5, "ada"
+    ASSERT_TAKES_TYPE, // Into a hidden local of the type of the other side, e.g .open, default, {1, 2}, .verbose | .color
+} AssertOperand;
+
+static AssertOperand assert_operand_kind(AstExpr *expr) {
+    switch (expr->head.kind) {
+    case AST_LITERAL: {
+        LiteralKind kind = ((AstLiteral *)expr)->kind;
+        return kind == LITERAL_IDENTIFIER || kind == LITERAL_NULL ? ASSERT_VALUE : ASSERT_CONSTANT;
+    }
+    case AST_ENUM_LITERAL:   return ((AstEnumLiteral *)expr)->explicit_type == NULL ? ASSERT_TAKES_TYPE : ASSERT_VALUE;
+    case AST_STRUCT_LITERAL: return ((AstStructLiteral *)expr)->explicit_type == NULL ? ASSERT_TAKES_TYPE : ASSERT_VALUE;
+    case AST_DEFAULT_VALUE:  return ASSERT_TAKES_TYPE;
+    case AST_UNARY:          return assert_operand_kind(((AstUnary *)expr)->expr);
+    case AST_BINARY: {
+        // e.g -1 + 2 is a constant, and .verbose | .color takes the type of the other side
+        AssertOperand left  = assert_operand_kind(((AstBinary *)expr)->left);
+        AssertOperand right = assert_operand_kind(((AstBinary *)expr)->right);
+        if (left == right) return left;
+        return ASSERT_VALUE;
+    }
+    default:
+        return ASSERT_VALUE;
+    }
+}
+
+// A copy of a constant of an assert (ASSERT_CONSTANT), to give it to assertFailed too: an expression is checked once
+static AstExpr *copy_assert_constant(Typer *typer, AstExpr *expr) {
+    switch (expr->head.kind) {
+    case AST_LITERAL: {
+        AstLiteral *copy = ast_allocate(typer->parser, sizeof(AstLiteral));
+        *copy = *(AstLiteral *)expr;
+        copy->head.type = NULL;
+        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
+        return (AstExpr *)copy;
+    }
+    case AST_UNARY: {
+        AstUnary *copy = ast_allocate(typer->parser, sizeof(AstUnary));
+        *copy = *(AstUnary *)expr;
+        copy->head.type = NULL;
+        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
+        copy->expr = copy_assert_constant(typer, ((AstUnary *)expr)->expr);
+        return (AstExpr *)copy;
+    }
+    case AST_BINARY: {
+        AstBinary *copy = ast_allocate(typer->parser, sizeof(AstBinary));
+        *copy = *(AstBinary *)expr;
+        copy->head.type = NULL;
+        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
+        copy->left  = copy_assert_constant(typer, ((AstBinary *)expr)->left);
+        copy->right = copy_assert_constant(typer, ((AstBinary *)expr)->right);
+        return (AstExpr *)copy;
+    }
+    default:
+        return expr;
+    }
+}
+
+// Where the text of an expression starts: some nodes start at their operator, e.g a call at its '(', so this is the
+// start of the leftmost part of it, e.g the n of next() == 5
+static int expression_text_start(AstExpr *expr) {
+    int start = expr->head.start.input_idx;
+    AstExpr *left = NULL;
+    switch (expr->head.kind) {
+    case AST_BINARY:        left = ((AstBinary *)expr)->left; break;
+    case AST_FUNCTION_CALL: left = ((AstFunctionCall *)expr)->expression; break;
+    case AST_MEMBER_ACCESS: left = ((AstMemberAccess *)expr)->left; break;
+    case AST_ARRAY_ACCESS:  left = ((AstArrayAccess *)expr)->left; break;
+    case AST_CAST:          left = ((AstCast *)expr)->is_as_cast ? ((AstCast *)expr)->expr : NULL; break;
+    default: break;
+    }
+    if (left) {
+        int inner = expression_text_start(left);
+        if (inner < start) start = inner;
+    }
+    return start;
+}
+
+static bool is_null_literal(AstExpr *expr) {
+    return expr->head.kind == AST_LITERAL && ((AstLiteral *)expr)->kind == LITERAL_NULL;
+}
+
+// A local of the block that holds the value, checked, of the type, or of the type of the value when type is NULL
+// It is declared at 'at', the start of the assert, so that the uses in the condition and the call come after it
+static AstIdentifier *make_assert_local(Typer *typer, AstBlock *block, const char *side, AstExpr *value, Type *type, Ast *at) {
+    Parser *parser = typer->parser;
+    char *name = malloc(40);
+    snprintf(name, 40, "$assert%d_%s", typer->next_hidden_local_id++, side);
+
+    AstIdentifier *ident = ast_allocate(parser, sizeof(AstIdentifier));
+    ident->head.kind  = AST_IDENTIFIER;
+    ident->head.file  = value->head.file;
+    ident->head.start = at->start;
+    ident->head.end   = at->start;
+    ident->name       = name;
+    ident->scope      = block;
+
+    AstDeclaration *decl = ast_allocate(parser, sizeof(AstDeclaration));
+    decl->head.kind  = AST_DECLARATION;
+    decl->head.file  = value->head.file;
+    decl->head.start = at->start;
+    decl->head.end   = value->head.end;
+    decl->head.flags = AST_FLAG_COMPILER_GENERATED;
+    decl->idents     = da_init(1, sizeof(AstIdentifier *));
+    decl->values     = da_init(1, sizeof(AstExpr *));
+    decl->type       = type;
+    decl->flags      = (type ? DECLARATION_TYPED : DECLARATION_INFER) | DECLARATION_IS_COMPILER_GENERATED;
+    da_append(&decl->idents, ident);
+    da_append(&decl->values, value);
+    ident->decl = decl;
+    if (type) ident->type = type;
+
+    da_append(&block->identifiers, ident);
+    da_append(&block->statements, decl);
+    if (!check_statement(typer, (Ast *)decl)) return NULL;
+    return ident;
+}
+
+// assert(condition) and assert(condition, message) of the prelude (std/prelude/assert.sd) as a statement: the condition
+// is checked where it is written, and assertFailed of assert.sd is called when it is false, with the text of the
+// condition. For a comparison, the values of its two sides are worked out once, into hidden locals, and given too:
+//
+//     { $left := a; $right := b; if !($left == $right) { assertFailed(message, "a == b", $left, $right); } }
+//
+// The statement is that block (AstExprStmt.lowered). Returns 1 when it is done, 0 on an error, and -1 when the call
+// isn't one of the assert of the prelude, e.g of a function of the program named assert
+static int check_assert_call(Typer *typer, AstExprStmt *expr_stmt) {
+    Parser *parser = typer->parser;
+    AstExpr *expr  = expr_stmt->expr;
+    if (expr->head.kind != AST_FUNCTION_CALL || parser->assert_file == NULL) return -1;
+    AstFunctionCall *call = (AstFunctionCall *)expr;
+    if (call->expression->head.kind != AST_LITERAL || ((AstLiteral *)call->expression)->kind != LITERAL_IDENTIFIER) return -1;
+    if (strcmp(((AstLiteral *)call->expression)->as.value.identifier.name, "assert") != 0) return -1;
+
+    AstIdentifier *callee = lookup_from_scope(parser, typer->current_scope, "assert");
+    if (callee == NULL) callee = find_identifier_in_scope(parser->assert_file->scope, "assert");   // e.g in the collections
+    while (callee && callee->imported_from) callee = callee->imported_from;
+    if (callee == NULL || callee->head.file != parser->assert_file) return -1;
+
+    // The condition, and the message by its place or its name
+    AstExpr *condition = NULL, *message = NULL;
+    for (int i = 0; i < call->arguments.count; i++) {
+        AstArgument *arg = ((AstArgument **)call->arguments.items)[i];
+        bool named_message = arg->ident && strcmp(arg->ident->name, "message") == 0;
+        bool named_condition = arg->ident && strcmp(arg->ident->name, "condition") == 0;
+        if (arg->ident && !named_message && !named_condition) return -1;   // Checked as a call, which reports it
+        if (named_condition || (!arg->ident && condition == NULL)) condition = arg->value;
+        else if (named_message || (!arg->ident && message == NULL)) message = arg->value;
+        else return -1;
+    }
+    if (condition == NULL) return -1;
+
+    AstBlock *scope_before = typer->current_scope;
+    parser->current_scope  = typer->current_scope;
+    AstBlock *lowered      = new_block(parser, BLOCK_IMPERATIVE);
+    parser->current_scope  = scope_before;
+    lowered->head.file          = expr->head.file;
+    lowered->head.start         = expr->head.start;
+    lowered->head.end           = expr->head.end;
+    lowered->enclosing_function = scope_before->enclosing_function;
+    expr_stmt->lowered   = lowered;
+    typer->current_scope = lowered;
+
+    // The text of the condition, as it is written
+    AstFile *file = condition->head.file;
+    char *text = "";
+    int text_start = expression_text_start(condition);
+    if (file && file->text && condition->head.end.input_idx > text_start) {
+        int length = condition->head.end.input_idx - text_start;
+        text = malloc(length + 1);
+        memcpy(text, file->text + text_start, length);
+        text[length] = 0;
+    }
+
+    // A comparison of two values, which aren't both numbers or names of enum values without a type, nor null
+    AstExpr *test = condition;
+    AstIdentifier *left = NULL, *right = NULL;
+    AstExpr *shown_left = NULL, *shown_right = NULL;   // What assertFailed gets: a hidden local, or a constant as it is written
+    bool ok = true;
+    if (condition->head.kind == AST_BINARY) {
+        AstBinary *binary = (AstBinary *)condition;
+        TokenType op = binary->operator;
+        bool is_comparison = op == TOKEN_DOUBLE_EQUAL || op == TOKEN_NOT_EQUAL || op == '<' || op == '>' || op == TOKEN_LESS_EQUAL || op == TOKEN_GREATER_EQUAL;
+        AssertOperand left_kind  = assert_operand_kind(binary->left);
+        AssertOperand right_kind = assert_operand_kind(binary->right);
+        bool one_is_value = left_kind == ASSERT_VALUE || right_kind == ASSERT_VALUE;
+        if (is_comparison && one_is_value && !is_null_literal(binary->left) && !is_null_literal(binary->right)) {
+            // The value first, as a side that takes its type takes the type of the value, e.g x of .open == x
+            AstExpr *left_test = binary->left, *right_test = binary->right;
+            if (left_kind == ASSERT_VALUE) {
+                left = make_assert_local(typer, lowered, "left", binary->left, NULL, (Ast *)expr);
+                ok = left != NULL;
+                if (ok && right_kind != ASSERT_CONSTANT) {
+                    right = make_assert_local(typer, lowered, "right", binary->right, right_kind == ASSERT_TAKES_TYPE ? left->type : NULL, (Ast *)expr);
+                    ok = right != NULL;
+                }
+            } else {
+                right = make_assert_local(typer, lowered, "right", binary->right, NULL, (Ast *)expr);
+                ok = right != NULL;
+                if (ok && left_kind != ASSERT_CONSTANT) {
+                    left = make_assert_local(typer, lowered, "left", binary->left, right->type, (Ast *)expr);
+                    ok = left != NULL;
+                }
+            }
+            if (ok) {
+                if (left)  left_test  = (AstExpr *)make_resolved_identifier_literal(typer, left, (Ast *)binary->left);
+                if (right) right_test = (AstExpr *)make_resolved_identifier_literal(typer, right, (Ast *)binary->right);
+                test = (AstExpr *)make_binary(typer, op, left_test, right_test, (Ast *)binary);
+                shown_left  = left  ? (AstExpr *)make_resolved_identifier_literal(typer, left, (Ast *)condition)  : copy_assert_constant(typer, binary->left);
+                shown_right = right ? (AstExpr *)make_resolved_identifier_literal(typer, right, (Ast *)condition) : copy_assert_constant(typer, binary->right);
+            }
+        }
+    }
+
+    // if !(test) { assertFailed(message, "text", left, right); }
+    AstIdentifier *failed = ok ? find_identifier_in_scope(parser->assert_file->scope, "assertFailed") : NULL;
+    if (ok && failed == NULL) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)expr, "Compiler Error: assertFailed isn't in std/prelude/assert.sd");
+        ok = false;
+    }
+    if (ok) {
+        AstFunctionCall *fail = ast_allocate(parser, sizeof(AstFunctionCall));
+        fail->head.head       = expr->head;
+        fail->head.head.kind  = AST_FUNCTION_CALL;
+        fail->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        fail->expression      = (AstExpr *)make_resolved_identifier_literal(typer, failed, (Ast *)expr);
+        fail->arguments       = da_init(4, sizeof(AstArgument *));
+        fail->type_args       = da_init(1, sizeof(Type *));
+        fail->paren_start_token = call->paren_start_token;
+        AstExpr *args[4] = { message ? message : tree_string(typer, "", (Ast *)expr), tree_string(typer, text, (Ast *)condition), NULL, NULL };
+        int count = 2;
+        if (shown_left && shown_right) {
+            args[2] = shown_left;
+            args[3] = shown_right;
+            count = 4;
+        }
+        for (int i = 0; i < count; i++) {
+            AstArgument *argument = generate_argument_from_expr(typer, args[i]);
+            da_append(&fail->arguments, argument);
+        }
+
+        AstExprStmt *fail_stmt = ast_allocate(parser, sizeof(AstExprStmt));
+        fail_stmt->head.head       = expr->head;
+        fail_stmt->head.head.kind  = AST_EXPR_STMT;
+        fail_stmt->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        fail_stmt->expr            = (AstExpr *)fail;
+
+        parser->current_scope = lowered;
+        AstBlock *then_block = new_block(parser, BLOCK_IMPERATIVE);
+        parser->current_scope = scope_before;
+        then_block->head.file          = expr->head.file;
+        then_block->head.start         = expr->head.start;
+        then_block->head.end           = expr->head.end;
+        then_block->enclosing_function = scope_before->enclosing_function;
+        da_append(&then_block->statements, fail_stmt);
+
+        AstUnary *not        = ast_allocate(parser, sizeof(AstUnary));
+        not->head.head       = test->head;
+        not->head.head.kind  = AST_UNARY;
+        not->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        not->operator        = OP_NOT;
+        not->expr            = test;
+
+        AstIf *ast_if      = ast_allocate(parser, sizeof(AstIf));
+        ast_if->head.kind  = AST_IF;
+        ast_if->head.file  = expr->head.file;
+        ast_if->head.start = expr->head.start;
+        ast_if->head.end   = expr->head.end;
+        ast_if->head.flags = AST_FLAG_COMPILER_GENERATED;
+        ast_if->condition  = (AstExpr *)not;
+        ast_if->then_block = then_block;
+        ast_if->else_ifs   = da_init(1, sizeof(AstIf *));
+        da_append(&lowered->statements, ast_if);
+
+        // The condition is checked by the if, which says what is wrong with one that isn't a bool, e.g an error
+        ok = check_statement(typer, (Ast *)ast_if);
+        if (ok && message) {
+            Type *type = message->type;
+            if (type && type->kind != TYPE_STRING) {
+                report_error_ast(parser, LABEL_ERROR, (Ast *)message, "The message of an assert is a string, not a %s", type_to_str(type));
+                ok = false;
+            }
+        }
+    }
+    typer->current_scope = scope_before;
+    return ok ? 1 : 0;
+}
+
 bool check_expr_stmt(Typer *typer, AstExprStmt *expr_stmt) {
+    int assert_call = check_assert_call(typer, expr_stmt);
+    if (assert_call >= 0) return assert_call == 1;
+
     Type *expr_type = check_expression(typer, expr_stmt->expr, NULL);
     if (expr_type == NULL) {
         return false;
@@ -5131,14 +5426,6 @@ static bool check_condition_type(Typer *typer, AstExpr *expr, Type *type) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)expr, "A condition is a bool, but this is %s", text_bold(type_to_str(type)));
     }
     return false;
-}
-
-bool check_assert(Typer *typer, AstAssert *ast_assert) {
-    Type *expr_type = check_expression(typer, ast_assert->expr, NULL);
-    if (!expr_type) return false;
-    if (!check_condition_type(typer, ast_assert->expr, expr_type)) return false;
-
-    return true;
 }
 
 //
@@ -5921,7 +6208,6 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_DEFER:             return check_defer(typer, (AstDefer *)(stmt));
     case AST_TRY:               return check_try(typer, (AstTry *)(stmt));
     case AST_THROW:             return check_throw(typer, (AstThrow *)(stmt));
-    case AST_ASSERT:            return check_assert(typer, (AstAssert *)(stmt));
     case AST_IF:                return check_if(typer, (AstIf *)(stmt));
     case AST_SWITCH:            return check_switch(typer, (AstSwitch *)(stmt));
     case AST_SWITCH_ARM:        return check_switch_arm(typer, (AstSwitchArm *)(stmt));
@@ -10943,12 +11229,16 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
             ident = lookup_from_scope(typer->parser, typer->current_scope, ident_name);
         }
 
-        // The collections are below errors.sd in the prelude, so it doesn't import it, but calls its panics by name, e.g
-        // panicEmptyOptional() of value(). An instance of Optional<T> is checked where it is used, which sees them anyway
+        // The collections and slices.sd are below errors.sd and assert.sd in the prelude, so they don't import them, but
+        // call their panics and assert by name, e.g panicEmptyOptional() of value(). An instance of Optional<T> is
+        // checked where it is used, which sees them anyway
         AstFile *errors_file = typer->parser->errors_file;
-        if (ident == NULL && errors_file && literal->head.head.file && literal->head.head.file->ns && literal->head.head.file->ns == typer->parser->collections_ns) {
-            ident = find_identifier_in_scope(errors_file->scope, ident_name);
-        }
+        AstFile *assert_file = typer->parser->assert_file;
+        AstFile *calling_file = literal->head.head.file;
+        bool below_errors = calling_file && ((calling_file->ns && calling_file->ns == typer->parser->collections_ns) ||
+                                             (typer->parser->slices_file_path && calling_file->absolute_path && strcmp(calling_file->absolute_path, typer->parser->slices_file_path) == 0));
+        if (ident == NULL && errors_file && below_errors) ident = find_identifier_in_scope(errors_file->scope, ident_name);
+        if (ident == NULL && assert_file && below_errors) ident = find_identifier_in_scope(assert_file->scope, ident_name);
 
         if (ident == NULL) {
             if (!is_poisoned_name(typer->parser, ident_name)) {
