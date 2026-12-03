@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A method written inside a generic struct of a namespace is seen wherever the type is, like one of a struct that isn't
+  generic. It was taken for an extension method of the namespace, so e.g `db.posts.where(...)` of `dbms.Table<T>` needed
+  `import dbms;`, and `examples/blog` didn't build (`tests/generic_methods_seen.sd`)
 * `assert` is a function of the prelude, in `std/prelude/assert.sd`, instead of a keyword, and takes a message:
   `assert(user.age >= 18, "only adults")`. A failed assert says what it compared: the text of the condition, and for a
   comparison the values of its two sides, which are worked out once:

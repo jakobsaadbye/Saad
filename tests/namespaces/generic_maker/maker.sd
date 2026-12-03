@@ -1,0 +1,8 @@
+// Used by tests/generic_methods_seen.sd: gives a generic_box.Box, so its user needn't import generic_box
+namespace generic_maker;
+
+import generic_box;
+
+makeBox :: (item: int) -> generic_box.Box<int> {
+    return generic_box.Box<int>{item};
+}

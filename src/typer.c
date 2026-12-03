@@ -3118,6 +3118,13 @@ bool report_if_extension_not_seen(Typer *typer, AstFunctionDefn *method, Ast *si
     AstFile *from        = typer->current_file;
     if (method_file == NULL || from == NULL || declared->identifier == NULL) return true;
     if (is_prelude_identifier(typer, declared->identifier)) return true;
+
+    // A method written inside its struct is declared with its type, also one of a generic struct, whose receiver is
+    // then the type of the generic struct, e.g *Table<T>, which has no file of its own (receiver_type_file)
+    AstStruct *own = declared->self_struct;
+    if (own && own->generic_struct) own = own->generic_struct;
+    if (own && same_home(own->head.file, method_file)) return true;
+
     AstFile *type_file = receiver_type_file(declared);
     if (type_file && same_home(type_file, method_file)) return true;   // Declared with its type
     if (file_sees(from, method_file)) return true;

@@ -1,5 +1,7 @@
 namespace api;
 
+use entities;
+
 // What the endpoints answer with: the parts of the rows that a client needs
 
 PostSummary :: struct {
