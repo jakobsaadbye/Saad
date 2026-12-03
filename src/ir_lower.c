@@ -3804,35 +3804,38 @@ static void lower_break_or_continue(Lowerer *L, AstBreakOrContinue *boc) {
 static void lower_return(Lowerer *L, AstReturn *ret) {
     AstFunctionDefn *func_defn = L->ast_func;
 
+    // The values go to the return parameters in order. A call that gives several values gives the next ones, e.g
+    // 'return grid.fromIndex(index), true;' with fromIndex :: (...) -> (int, int)
+    int next = 0;
     for (int i = 0; i < ret->values.count; i++) {
         AstExpr *value = da_get_deref(ret->values, i);
         if (value->type->kind == TYPE_VOID) continue; // `return;`
 
-        // return f() of a function that gives several values: they are the values of this one
         if (value->type->kind == TYPE_TUPLE) {
-            if (value->head.kind != AST_FUNCTION_CALL || ret->values.count != 1) {
-                LOWER_NOT_IMPLEMENTED(L, value, "returning several values of a call together with other values");
+            if (value->head.kind != AST_FUNCTION_CALL) {
+                LOWER_NOT_IMPLEMENTED(L, value, "returning several values that don't come from a call");
             }
             TypeTuple *tuple = (TypeTuple *) value->type;
-            if (tuple->types.count != func_defn->lowered_return_params.count) {
-                lower_fail(L, (Ast *) value, "Compiler Error: The call gives %d values, and the function returns %d", tuple->types.count, func_defn->lowered_return_params.count);
+            if (next + tuple->types.count > func_defn->lowered_return_params.count) {
+                lower_fail(L, (Ast *) value, "Compiler Error: The values give more than the %d values that the function returns", func_defn->lowered_return_params.count);
             }
             int ret_slots[16];
             lower_call(L, (AstFunctionCall *) value, ret_slots, 16);
-            for (int j = 0; j < tuple->types.count; j++) {
-                AstIdentifier *ret_param = da_get_deref(func_defn->lowered_return_params, j);
-                Type *ret_type = da_get_deref(func_defn->return_types, j);
+            for (int j = 0; j < tuple->types.count; j++, next++) {
+                AstIdentifier *ret_param = da_get_deref(func_defn->lowered_return_params, next);
+                Type *ret_type = da_get_deref(func_defn->return_types, next);
                 int out_ptr = emit_load(L, IR_PTR, addr_slot(local_slot(L, ret_param), 0));
                 store_value(L, addr_vreg(out_ptr, 0), ret_type, value_place(addr_slot(ret_slots[j], 0), da_get_deref(tuple->types, j)), (Ast *) value);
             }
-            break;
+            continue;
         }
-        if (i >= func_defn->lowered_return_params.count) {
+        if (next >= func_defn->lowered_return_params.count) {
             lower_fail(L, (Ast *) value, "Compiler Error: More return values than return parameters");
         }
 
-        AstIdentifier *ret_param = da_get_deref(func_defn->lowered_return_params, i);
-        Type *ret_type = da_get_deref(func_defn->return_types, i);
+        AstIdentifier *ret_param = da_get_deref(func_defn->lowered_return_params, next);
+        Type *ret_type = da_get_deref(func_defn->return_types, next);
+        next++;
         int out_ptr = emit_load(L, IR_PTR, addr_slot(local_slot(L, ret_param), 0));
         store_expr(L, addr_vreg(out_ptr, 0), ret_type, value, false);
 

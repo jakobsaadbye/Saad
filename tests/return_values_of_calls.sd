@@ -1,0 +1,45 @@
+// A return can give the values of a call that gives several, together with other values, in their order
+Grid :: struct {
+    width: int;
+    cells: [..]bool;
+}
+
+getIndex :: method (grid: *Grid, i, j: int) -> int { return i * grid.width + j; }
+fromIndex :: method (grid: *Grid, index: int) -> (int, int) { return index / grid.width, index % grid.width; }
+
+// The row and column of the next cell that is set after (i, j), and if there is one
+getNextTree :: method (grid: *Grid, i, j: int) -> (int, int, bool) {
+    startIndex := grid.getIndex(i, j);
+    for index in startIndex + 1..grid.cells.count {
+        if grid.cells[index] {
+            return grid.fromIndex(index), true;
+        }
+    }
+    return 0, 0, false;
+}
+
+pair :: () -> (string, f64) { return "x", 1.5; }
+
+// The values of the call in the middle, and before and after it
+mixed :: () -> (int, string, f64, bool) { return 7, pair(), true; }
+
+// The values of two calls
+both :: () -> (string, f64, string, f64) { return pair(), pair(); }
+
+main :: () {
+    g := Grid{width: 3};
+    for k in 0..9 { g.cells.add(k == 5 || k == 7); }
+
+    a, b, found := g.getNextTree(0, 0);
+    assert(a == 1 && b == 2 && found);
+    c, d, found2 := g.getNextTree(1, 2);
+    assert(c == 2 && d == 1 && found2);
+    e, f, found3 := g.getNextTree(2, 1);
+    assert(e == 0 && f == 0 && !found3);
+
+    n, s, x, t := mixed();
+    assert(n == 7 && s == "x" && x == 1.5 && t);
+
+    s1, x1, s2, x2 := both();
+    assert(s1 == "x" && x1 == 1.5 && s2 == "x" && x2 == 1.5);
+}

@@ -9,7 +9,7 @@ List :: struct <T> {
     capacity:  i64;
     allocator: Allocator; // Null until it has memory: then the allocator of the thread, which it keeps
 
-    // An empty list with room for 'capacity' values, so that adding them doesn't need to allocate e.g List<int>.make(64)
+    // An empty list with room for 'capacity' values, so that adding them doesn't need to allocate e.g List.make<int>(64)
     make :: <U>(capacity: i64 = 4, allocator := currentAllocator()) -> List<U> {
         result: List<U>;
         result.allocator = allocator;

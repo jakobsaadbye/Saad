@@ -150,14 +150,14 @@ Map :: struct <K, V> {
 ## Constants in generic structs
 
 ```odin
-List :: struct <T> {
+Stack :: struct <T> {
     ...
-    make  :: (capacity := 2) -> List<T> {...}   // has the T of the struct, so no <T> of its own
-    Empty :: List<T>{};
+    make  :: (capacity := 2) -> Stack<T> {...}   // has the T of the struct, so no <T> of its own
+    Empty :: Stack<T>{};
 }
-xs := List<int>.make(64);
-IntList :: List<int>;
-ys := IntList.make(8);
+xs := Stack<int>.make(64);
+IntStack :: Stack<int>;
+ys := IntStack.make(8);
 ```
 
 * A constant inside a generic struct (a value or a function) is a constant of each instance. The parser records the
@@ -167,9 +167,9 @@ ys := IntList.make(8);
 * They are checked where they are first used (`check_instance_constant()`), not with the instance, so a constant that
   only works for some type arguments, e.g `Limit :: 10 as T`, is only an error where it is used with the others. A
   constant used by another constant, e.g `Two :: [Empty, Empty]`, is checked first.
-* `List<int>.make` in an expression: `parse_leaf()` reads `Name<...>` followed by a `.` as an identifier that names an
+* `Stack<int>.make` in an expression: `parse_leaf()` reads `Name<...>` followed by a `.` as an identifier that names an
   alias of the instance, which the compiler declares there (`parse_generic_instance_name()`). Its static members are then
-  found like those of `IntList :: List<int>;`. `List.make` without type arguments is an error with a hint, as `make`
+  found like those of `IntStack :: Stack<int>;`. `Stack.make` without type arguments is an error with a hint, as `make`
   uses `T`.
 * A function that doesn't use the type parameters of the struct is the same for every instance, so it is a function of
   the generic struct itself, and is called without type arguments of the struct:
@@ -177,9 +177,9 @@ ys := IntList.make(8);
   ```odin
   List :: struct <T> {
       ...
-      makeStatic :: <U>(capacity := 4) -> List<U> {...}   // only its own U
+      make :: <U>(capacity := 4) -> List<U> {...}   // only its own U
   }
-  xs := List.makeStatic<int>(16);
+  xs := List.make<int>(16);
   ```
 
   Whether it uses them is found in the text of its declaration (`declaration_uses_type_param()`), as the declaration

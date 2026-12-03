@@ -155,11 +155,11 @@ main :: () {
         assert(ys.capacity == 64 && ys.count == 0);
 
         // A list made with room for its values
-        zs := List<int>.make(16);
+        zs := List.make<int>(16);
         assert(zs.capacity == 16 && zs.count == 0);
         zs.add(1);
         assert(zs.count == 1 && zs[0] == 1);
-        ws: [..]string = List<string>.make();
+        ws: [..]string = List.make<string>();
         assert(ws.capacity == 4);
         ws.free();
         zs.free();
@@ -169,7 +169,7 @@ main :: () {
     {
         // A list made with an allocator, which it keeps
         counter: Counter;
-        xs := List<int>.make(8, allocator: &counter);
+        xs := List.make<int>(8, allocator: &counter);
         assert(counter.calls == 1 && counter.bytes == 8 * sizeof(int) && xs.capacity == 8);
         for i in 0..9 { xs.add(i); }
         assert(counter.calls == 2 && counter.bytes == 16 * sizeof(int));
