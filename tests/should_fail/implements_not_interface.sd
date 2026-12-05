@@ -1,0 +1,12 @@
+// expect-error: @implements takes interfaces, and P isn't one
+
+P :: struct {
+    x: int;
+}
+
+@implements(P)
+Q :: struct {
+    n: int;
+}
+
+main :: () {}

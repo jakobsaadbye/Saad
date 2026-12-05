@@ -165,6 +165,8 @@ AstFunctionDefn *find_slice_method(Typer *typer, const char *name);
 bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call);
 bool register_generic_method(Typer *typer, AstFunctionDefn *generic);
 bool register_methods_early(Typer *typer, AstFile *file);
+DynamicArray *implemented_interfaces(Typer *typer, TypeStruct *holder, Type *self_type);
+AstIdentifier *given_method(Typer *typer, TypeStruct *holder, Type *self_type, char *name);
 bool check_struct_statement(Typer *typer, AstStruct *ast_struct);
 char *type_identity(Type *type);
 AstIdentifier *resolve_qualified_name(Typer *typer, AstExpr *expr, bool *failed);
@@ -1758,6 +1760,13 @@ static bool register_method_or_poison(Typer *typer, AstFile *file, AstDeclaratio
     return false;
 }
 
+// A method of an interface with a body, which is made for each type that implements the interface (given_method)
+static bool is_given_method_declaration(AstDeclaration *decl) {
+    if (decl->values.count != 1) return false;
+    AstExpr *value = ((AstExpr **)decl->values.items)[0];
+    return value->head.kind == AST_FUNCTION_DEFN && ((AstFunctionDefn *)value)->is_given_method;
+}
+
 bool register_methods_early(Typer *typer, AstFile *file) {
     bool all_ok = true;
     for (int i = 0; i < file->statements.count; i++) {
@@ -1766,6 +1775,7 @@ bool register_methods_early(Typer *typer, AstFile *file) {
         if (stmt->kind == AST_STRUCT) {
             AstStruct *ast_struct = (AstStruct *)stmt;
             for (int j = 0; j < ast_struct->inside_methods.count; j++) {
+                if (is_given_method_declaration(((AstDeclaration **)ast_struct->inside_methods.items)[j])) continue;
                 if (!register_method_or_poison(typer, file, ((AstDeclaration **)ast_struct->inside_methods.items)[j])) all_ok = false;
             }
             continue;
@@ -1783,9 +1793,18 @@ bool check_struct_statement(Typer *typer, AstStruct *ast_struct) {
     bool ok = check_struct_defn(typer, ast_struct);
     if (!ok) return false;
 
+    // @implements(...) is checked at the declaration, as are the extend blocks of the struct with one
+    if (ast_struct->type_params.count == 0 && !ast_struct->is_interface && ast_struct->identifier && ast_struct->identifier->type &&
+        ast_struct->identifier->type->kind == TYPE_STRUCT) {
+        int errors = diagnostics.count;
+        implemented_interfaces(typer, (TypeStruct *)ast_struct->identifier->type, ast_struct->identifier->type);
+        if (diagnostics.count != errors) return false;
+    }
+
     AstBlock *scope = typer->current_scope;
     for (int i = 0; i < ast_struct->inside_methods.count; i++) {
         AstDeclaration *decl = ((AstDeclaration **)ast_struct->inside_methods.items)[i];
+        if (is_given_method_declaration(decl)) continue;
 
         typer->current_scope = ast_struct->members->parent;
         ok = check_declaration(typer, decl);
@@ -9498,6 +9517,249 @@ int embedded_offset(TypeStruct *outer, TypeStruct *inner, int depth) {
     return -1;
 }
 
+//
+// @implements(...): the interfaces a type implements, checked at the declaration, and the methods of the interfaces
+// with a body, which are made for each type that implements them (docs/extend_and_implements.md)
+//
+
+static AstBlock *binding_scope(Parser *parser, AstBlock *parent, Ast head) {
+    AstBlock *scope    = ast_allocate(parser, sizeof(AstBlock));
+    memset(scope, 0, sizeof(AstBlock));
+    scope->head        = head;
+    scope->kind        = BLOCK_IMPERATIVE;
+    scope->parent      = parent;
+    scope->statements  = da_init(1, sizeof(Ast *));
+    scope->identifiers = da_init(2, sizeof(AstIdentifier *));
+    scope->enclosing_function = parent ? parent->enclosing_function : NULL;
+    return scope;
+}
+
+static void bind_type(Parser *parser, AstBlock *scope, AstIdentifier *like, const char *name, Type *type) {
+    AstIdentifier *bound = ast_allocate(parser, sizeof(AstIdentifier));
+    if (like) memcpy(bound, like, sizeof(AstIdentifier));
+    else {
+        memset(bound, 0, sizeof(AstIdentifier));
+        bound->head.kind = AST_IDENTIFIER;
+        bound->head.file = scope->head.file;
+    }
+    bound->name   = (char *)name;
+    bound->type   = type;
+    bound->scope  = scope;
+    bound->flags |= IDENTIFIER_IS_CONSTANT | IDENTIFIER_IS_RESOLVED | IDENTIFIER_IS_TYPE_ALIAS;
+    da_append(&scope->identifiers, bound);
+}
+
+// The interfaces of an @implements(...), resolved in 'scope'. Each one must be an interface
+static bool resolve_implements(Typer *typer, int token_index, AstFile *file, AstBlock *scope, DynamicArray *out) {
+    DynamicArray types = da_init(2, sizeof(Type *));
+    if (!reparse_type_list(typer->parser, token_index, scope, file, &types)) return false;
+
+    AstFile  *saved_file  = typer->current_file;
+    AstBlock *saved_scope = typer->current_scope;
+    typer->current_file  = file;
+    typer->current_scope = scope;
+    bool ok = true;
+    for (int i = 0; i < types.count && ok; i++) {
+        Type *type = ((Type **)types.items)[i];
+        Type *resolved = resolve_type(typer, type);
+        if (!resolved) { ok = false; break; }
+        if (!is_interface_type(resolved)) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "@implements takes interfaces, and %s isn't one", type_to_str(resolved));
+            ok = false;
+            break;
+        }
+        bool seen = false;
+        for (int j = 0; j < out->count; j++) {
+            if (strcmp(type_identity(((Type **)out->items)[j]), type_identity(resolved)) == 0) seen = true;
+        }
+        if (!seen) da_append(out, resolved);
+    }
+    typer->current_file  = saved_file;
+    typer->current_scope = saved_scope;
+    return ok;
+}
+
+// The scope to resolve the @implements(...) of an extend block in, if the block is of the type, or NULL
+static AstBlock *extend_scope_for(Typer *typer, AstExtend *extend, TypeStruct *holder) {
+    AstFile *file = extend->file;
+    if (extend->type_params.count == 0) {
+        Type *target = reparse_extend_target(typer->parser, extend, file->scope);
+        if (!target) return NULL;
+        AstFile  *saved_file  = typer->current_file;
+        AstBlock *saved_scope = typer->current_scope;
+        typer->current_file  = file;
+        typer->current_scope = file->scope;
+        TyperState state = save_typer_state(typer);
+        diagnostics.muted += 1;
+        Type *resolved = resolve_type(typer, target);
+        diagnostics.muted -= 1;
+        if (!resolved) restore_typer_state(typer, &state);
+        typer->current_file  = saved_file;
+        typer->current_scope = saved_scope;
+        if (!resolved) return NULL;
+        TypeStruct *of = resolved->kind == TYPE_STRUCT ? (TypeStruct *)resolved : method_holder_of(typer, resolved);
+        return of == holder ? file->scope : NULL;
+    }
+
+    // A generic type, e.g extend Grid<T>: of the instances of the generic struct of that name
+    AstStruct *generic = holder->node->generic_struct;
+    if (generic == NULL || generic->type_params.count != extend->type_params.count) return NULL;
+    const char *name = extend->type_name;
+    const char *dot  = strrchr(name, '.');
+    if (strcmp(dot ? dot + 1 : name, generic->identifier->name) != 0) return NULL;
+    if (dot) {
+        AstFile *home = generic->head.file;
+        if (home == NULL || home->ns == NULL || strncmp(name, home->ns->name, dot - name) != 0 || home->ns->name[dot - name] != 0) return NULL;
+    }
+    AstBlock *scope = binding_scope(typer->parser, file->scope, extend->extend_token.type ? (Ast){0} : (Ast){0});
+    scope->head.file = file;
+    for (int i = 0; i < extend->type_params.count; i++) {
+        AstIdentifier *param = ((AstIdentifier **)extend->type_params.items)[i];
+        bind_type(typer->parser, scope, param, param->name, ((Type **)holder->node->type_args.items)[i]);
+    }
+    return scope;
+}
+
+// A pointer to a value of the type, as an interface holds it
+static Type *pointer_to(Typer *typer, Type *type) {
+    return (Type *)generate_pointer_to_type(typer->parser, type);
+}
+
+// Reports it when the type doesn't have what the interfaces of its @implements require
+static bool check_implemented(Typer *typer, Type *self_type, DynamicArray *interfaces, int first, Token at) {
+    bool ok = true;
+    for (int i = first; i < interfaces->count; i++) {
+        TypeStruct *iface = ((TypeStruct **)interfaces->items)[i];
+        char why[512];
+        const char *reason = interface_mismatch(typer, iface, pointer_to(typer, self_type), why, sizeof(why));
+        if (reason) {
+            report_error_range(typer->parser, at.start, at.end, "%s doesn't implement %s", type_to_str(self_type), type_to_str((Type *)iface));
+            report_error_ast(typer->parser, LABEL_HINT, NULL, "%s", reason);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// The interfaces the type implements: of its @implements(...), and of the extend blocks of it. Checked the first time
+DynamicArray *implemented_interfaces(Typer *typer, TypeStruct *holder, Type *self_type) {
+    AstStruct *node = holder->node;
+    if (node->implemented_known) return &node->implemented;
+    node->implemented_known = true;
+    node->implemented = da_init(2, sizeof(TypeStruct *));
+
+    AstStruct *declared = node->generic_struct ? node->generic_struct : node;
+    if (declared->implements_token_index && node->members) {
+        int before = node->implemented.count;
+        if (resolve_implements(typer, declared->implements_token_index, declared->head.file, node->members->parent, &node->implemented) && !node->is_interface) {
+            check_implemented(typer, self_type, &node->implemented, before, declared->implements_at);
+        }
+    }
+    for (int i = 0; i < typer->parser->implementing_extends.count; i++) {
+        AstExtend *extend = ((AstExtend **)typer->parser->implementing_extends.items)[i];
+        AstBlock  *scope  = extend_scope_for(typer, extend, holder);
+        if (scope == NULL) continue;
+        int before = node->implemented.count;
+        if (resolve_implements(typer, extend->implements_token_index, extend->file, scope, &node->implemented)) {
+            check_implemented(typer, self_type, &node->implemented, before, extend->implements_at);
+        }
+    }
+    return &node->implemented;
+}
+
+// The method of an interface with a body, made for the type, e.g contains of Iterable<int> for a Set<int>
+static AstFunctionDefn *make_given_method(Typer *typer, AstFunctionDefn *given, TypeStruct *iface, Type *self_type, TypeStruct *holder) {
+    Parser *parser = typer->parser;
+    StringBuilder key_sb = sb_init(32);
+    sb_append(&key_sb, "%s|%s", type_identity(self_type), type_identity((Type *)iface));
+    char *key = sb_to_string(&key_sb);
+    for (int i = 0; i < given->instances.count; i++) {
+        AstFunctionDefn *existing = ((AstFunctionDefn **)given->instances.items)[i];
+        if (strcmp(existing->instance_key, key) == 0) return existing;
+    }
+
+    AstBlock *scope = binding_scope(parser, given->body->parent, given->body->head);
+    AstStruct *generic = iface->node->generic_struct;
+    if (generic) {
+        for (int i = 0; i < generic->type_params.count; i++) {
+            AstIdentifier *param = ((AstIdentifier **)generic->type_params.items)[i];
+            bind_type(parser, scope, param, param->name, ((Type **)iface->node->type_args.items)[i]);
+        }
+    }
+    bind_type(parser, scope, NULL, "Self", self_type);
+
+    AstFunctionDefn *instance = reparse_generic_function(parser, given, scope);
+    if (!instance) return NULL;
+
+    StringBuilder name_sb = sb_init(32);
+    sb_append(&name_sb, "%s<%s>", given->identifier->name, type_to_str(self_type));
+
+    Type *parsed_type = instance->identifier ? instance->identifier->type : NULL;
+    AstIdentifier *ident = ast_allocate(parser, sizeof(AstIdentifier));
+    memcpy(ident, given->identifier, sizeof(AstIdentifier));
+    ident->type = NULL;
+    instance->identifier       = ident;
+    instance->generic_function = given;
+    instance->is_lambda        = given->is_lambda;
+    instance->type_args        = da_init(1, sizeof(Type *));
+    instance->instance_name    = sb_to_string(&name_sb);
+    instance->instance_key     = key;
+    da_append(&given->instances, instance);
+
+    if (instance->type_params.count > 0) instance->method_struct = holder;   // e.g map<U>: generic, made for each U
+    if (!register_method(typer, instance, holder)) return NULL;
+    if (instance->type_params.count > 0) {
+        // A generic function itself, e.g map<U>, checked for each U. check_generic_function_defn gives its signature
+        instance->generic_function = NULL;
+        ident->type = parsed_type;
+        Typer saved = *typer;
+        typer->current_file  = given->head.head.file;
+        typer->current_scope = scope;
+        Type *signature = check_generic_function_defn(typer, instance);
+        DynamicArray stack = typer->enclosing_function_stack;
+        typer_restore_state(typer, saved);
+        typer->enclosing_function_stack = stack;
+        if (!signature) return NULL;
+        return instance;
+    }
+
+    Typer saved_state = *typer;
+    typer->current_file        = given->head.head.file;
+    typer->current_scope       = scope;
+    typer->enclosing_loop      = NULL;
+    typer->inside_declaration  = NULL;
+    typer->array_literal_depth = 0;
+    Type *ok = check_function_defn(typer, instance);
+    DynamicArray stack = typer->enclosing_function_stack;
+    typer_restore_state(typer, saved_state);
+    typer->enclosing_function_stack = stack;
+    typer->inside_declaration       = saved_state.inside_declaration;
+    if (!ok) {
+        report_error_ast(parser, LABEL_NOTE, (Ast *)given->identifier, "... in '%s' of %s, made for %s", given->identifier->name, type_to_str((Type *)iface), type_to_str(self_type));
+        return NULL;
+    }
+    ident->type = instance->head.type;
+    return instance;
+}
+
+// The method 'name' that the type gets from an interface it implements, or NULL
+AstIdentifier *given_method(Typer *typer, TypeStruct *holder, Type *self_type, char *name) {
+    DynamicArray *interfaces = implemented_interfaces(typer, holder, self_type);
+    for (int i = 0; i < interfaces->count; i++) {
+        TypeStruct *iface = ((TypeStruct **)interfaces->items)[i];
+        AstStruct  *node  = iface->node->generic_struct ? iface->node->generic_struct : iface->node;
+        for (int j = 0; j < node->inside_methods.count; j++) {
+            AstDeclaration *decl = ((AstDeclaration **)node->inside_methods.items)[j];
+            if (!is_given_method_declaration(decl)) continue;
+            AstFunctionDefn *given = ((AstFunctionDefn **)decl->values.items)[0];
+            if (strcmp(given->identifier->name, name) != 0) continue;
+            AstFunctionDefn *instance = make_given_method(typer, given, iface, self_type, holder);
+            return instance ? instance->identifier : NULL;
+        }
+    }
+    return NULL;
+}
+
 Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
     if (ma->flags & MEMBER_ACCESS_FLAGS_OPTIONAL_CHAIN) return check_optional_chain(typer, (AstExpr *)ma, ma);
 
@@ -9672,6 +9934,7 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
         if (holder && is_literal_identifier(ma->right)) {
             char *name = ((AstLiteral *)ma->right)->as.value.identifier.name;
             AstIdentifier *method = get_struct_method(holder->node, name);
+            if (!method) method = given_method(typer, holder, value_type, name);
             if (method) {
                 ma->struct_type   = holder;
                 ma->access_kind   = MEMBER_ACCESS_STRUCT_MEMBER;
@@ -9716,6 +9979,9 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
         AstIdentifier *method = get_struct_method(struct_type->node, member_name);
         if (!method && struct_type->node->generic_struct) {
             method = get_struct_method(struct_type->node->generic_struct, member_name);
+        }
+        if (!method && !struct_type->node->is_interface && !get_struct_member(struct_type->node, member_name)) {
+            method = given_method(typer, struct_type, (Type *)struct_type, member_name);
         }
         if (method) {
             member = method;

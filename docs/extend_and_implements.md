@@ -222,6 +222,7 @@ is written.
 2. `extend` blocks without `@implements`. **Done** (`tests/extend.sd`): an extend block's methods are methods declared
    outside the type, with `self: *Type` and the block's type parameters added by the parser.
 3. Methods with bodies in interfaces, `@implements` on structs and `extend` blocks, and the check at the declaration.
+   **Done** (`tests/implements.sd`): a method with a body is made for each type that asks for it, with `self: *Self`.
 4. `Iterable` and `Sequence` in the prelude: the methods of slices move into them, and only implementers get them.
 5. `@implements` between interfaces, and an interface as another.
 6. The language server, with the quick fix that implements the methods of an interface, then `method` inside a type

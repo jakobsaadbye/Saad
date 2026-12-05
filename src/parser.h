@@ -62,6 +62,7 @@ typedef struct Parser {
     DynamicArray namespaces; // of *Namespace. All the namespaces found in the project and the standard library
     DynamicArray thread_locals; // of *AstIdentifier. The global variables with @threadLocal, laid out in the block of each thread
     DynamicArray operators;            // of *AstFunctionDefn. The operators of the program, e.g operator + :: (a: Vector2, b: Vector2) -> Vector2
+    DynamicArray implementing_extends; // of *AstExtend. The extend blocks with @implements(...)
     DynamicArray attributed_functions; // of *AstIdentifier. The functions with attribute values, e.g @Route("/posts"). See attributedFunctions()
     char *builtin_string_file_path;
 
@@ -99,6 +100,8 @@ TypeStruct     *generate_struct_type_with_data_and_count(Parser *parser, Type *t
 TypeStruct     *generate_struct_for_slice(Parser *parser, Type *type_data);
 AstFunctionDefn *reparse_generic_function(Parser *parser, AstFunctionDefn *generic, AstBlock *scope);
 AstFunctionDefn *reparse_short_lambda(Parser *parser, AstFunctionDefn *lambda, AstBlock *scope);
+bool            reparse_type_list(Parser *parser, int token_index, AstBlock *scope, AstFile *file, DynamicArray *types);
+Type           *reparse_extend_target(Parser *parser, AstExtend *extend, AstBlock *scope);
 bool            reparse_default_values(Parser *parser, AstDeclaration *generic_decl, AstBlock *scope, DynamicArray *values);
 AstDeclaration *reparse_struct_constant(Parser *parser, AstDeclaration *generic_decl, AstBlock *scope);
 TypeStruct     *generate_empty_struct_type(Parser *parser, char *name);

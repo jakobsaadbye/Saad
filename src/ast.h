@@ -388,6 +388,10 @@ typedef struct AstStruct {
     bool           is_interface;     // Shape :: interface { area :: method () -> f64; }. Its members are the hidden '$value' and '$table' (*void): the
                                      // value and the methods of its type. Its methods have no bodies. See docs/interfaces.md
                                      // that is held. The other members are the variants, which all start at the same offset
+    int            implements_token_index; // The first type of @implements(...) before it, or 0
+    Token          implements_at;
+    DynamicArray   implemented;            // of *TypeStruct. The interfaces it implements, resolved, with those of extend blocks
+    bool           implemented_known;
 } AstStruct;
 
 typedef struct AstEnum {
@@ -446,6 +450,7 @@ typedef struct AstFunctionDefn {
     bool            is_expression_tree;  // A short lambda given for an Expr<F>. It is only checked, and can use the variables around it.
                                          // head.replacement is the expression that makes the Expr<F>, which the backend lowers instead
     bool            is_extern;
+    bool            is_given_method;     // A method of an interface with a body: given to the types that @implements it, with self: *Self
     bool            is_interface_method; // A method of an interface, without a body. A call of it goes through the table of the interface value
     char           *extern_library; // The library of an extern function, e.g "kernel32.dll". NULL for the C runtime
     bool            is_variadic;
@@ -500,6 +505,9 @@ typedef struct AstExtend {
     DynamicArray type_params;        // Of AstIdentifier *, with their requirements
     int          type_token_index;   // The first token of the type, to parse its type again for each method
     Token        extend_token;
+    int          implements_token_index; // The first type of @implements(...) before it, or 0
+    Token        implements_at;
+    AstFile     *file;
 } AstExtend;
 
 typedef struct AstArgument {

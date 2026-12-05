@@ -1,0 +1,43 @@
+// @implements: a type gets the methods with a body of the interfaces it implements, its own winning, also of a generic
+// interface, a method with type parameters of its own, an extend block and a primitive
+use fmt;
+Countable :: interface {
+    count :: () -> int;
+    twice :: () -> int { return self.count() * 2; }
+    plus :: (n: int) -> int { return self.count() + n; }
+}
+Seq :: interface <T> {
+    first :: () -> T;
+    pair :: () -> [..]T { r: [..]T; r.add(self.first()); r.add(self.first()); return r; }
+    mapFirst :: <U>(f: (T) -> U) -> U { return f(self.first()); }
+}
+
+@implements(Countable)
+Bag :: struct {
+    n: int;
+    count :: () -> int { return self.n; }
+    plus :: (n: int) -> int { return 100; }       // Its own wins
+}
+
+@implements(Seq<T>)
+Box :: struct <T> { v: T; first :: () -> T { return self.v; } }
+
+Pt :: struct { x: int; }
+@implements(Countable)
+extend Pt { count :: () -> int { return self.x; } }
+
+@implements(Countable)
+extend int { count :: () -> int { return *self; } }
+
+main :: () {
+    b := Bag{3};
+    assert(b.twice() == 6 && b.plus(1) == 100);
+    bx := Box<int>{7};
+    p := bx.pair();
+    assert(p[1] == 7 && bx.mapFirst((x) => x * 3) == 21);
+    pt := Pt{5};
+    assert(pt.twice() == 10);
+    n := 4;
+    assert(n.twice() == 8);
+    print("ok");
+}

@@ -58,6 +58,7 @@ bool starts_type_alias(Parser *parser, int lookahead);
 bool starts_function_defn_at(Parser *parser, int cursor);
 bool parse_type_parameters(Parser *parser, DynamicArray *type_params);
 bool add_implicit_self(Parser *parser, AstFunctionDefn *method, AstStruct *self_struct);
+static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const char *type_name, DynamicArray *type_params, AstExtend *extend);
 bool parse_enumerators(Parser *parser, AstEnum *ast_enum);
 bool parse_expression_list(Parser *parser, DynamicArray *exprs);
 TypeEnum *make_enum_type(Parser *parser, AstEnum *ast_enum, AstIdentifier *ident);
@@ -88,6 +89,8 @@ static bool recovers_missing_semicolon(Parser *parser);
 AstBlock *parse_multi_assignment(Parser *parser, AstExpr *first);
 
 
+extern Ast parsed_extend_marker;
+
 Parser parser_init(Lexer *lexer) {
     Parser parser = {0};
     parser.lexer         = lexer;
@@ -101,6 +104,7 @@ Parser parser_init(Lexer *lexer) {
     parser.namespaces    = da_init(16, sizeof(Namespace *));
     parser.thread_locals = da_init(4, sizeof(AstIdentifier *));
     parser.attributed_functions = da_init(4, sizeof(AstIdentifier *));
+    parser.implementing_extends = da_init(2, sizeof(AstExtend *));
     parser.operators            = da_init(4, sizeof(AstFunctionDefn *));
     parser.token_index_fields   = da_init(16, sizeof(int *));
 
@@ -109,13 +113,14 @@ Parser parser_init(Lexer *lexer) {
 
 // An extend block at the top of a file, e.g 'extend raylib.Vector2 { length :: () -> f32 {...} }'. Its methods are added to the
 // statements of the file as methods declared outside of the type, with 'self' of the type
-static bool parse_extend(Parser *parser, AstFile *file) {
+static AstExtend *parse_extend(Parser *parser, AstFile *file) {
     Token extend_token = peek_next_token(parser);
     eat_token(parser);
 
     AstExtend *extend = ast_allocate(parser, sizeof(AstExtend));
     memset(extend, 0, sizeof(AstExtend));
     extend->extend_token     = extend_token;
+    extend->file             = file;
     extend->type_params      = da_init(1, sizeof(AstIdentifier *));
     extend->type_token_index = parser->current_token_index;
 
@@ -125,25 +130,25 @@ static bool parse_extend(Parser *parser, AstFile *file) {
         char *name = first.as_value.value.identifier.name;
         if (peek_token(parser, 1).type == '.') {
             name = parse_dotted_name(parser);
-            if (!name) return false;
+            if (!name) return NULL;
         } else {
             eat_token(parser);
         }
         extend->type_name = name;
         if (peek_next_token(parser).type == '<') {
-            if (!parse_type_parameters(parser, &extend->type_params)) return false;
+            if (!parse_type_parameters(parser, &extend->type_params)) return NULL;
         }
     } else {
         // A type that isn't a name, e.g int or string
         Type *type = parse_type(parser);
-        if (!type) return false;
+        if (!type) return NULL;
         extend->type_name = (char *)type_to_str(type);
     }
 
     Token open = peek_next_token(parser);
     if (open.type != '{') {
         report_error_token(parser, LABEL_ERROR, open, "Expected a '{' after the type of the extend block, e.g extend Vector2 { ... }");
-        return false;
+        return NULL;
     }
     eat_token(parser);
 
@@ -154,11 +159,11 @@ static bool parse_extend(Parser *parser, AstFile *file) {
         if (next.type == TOKEN_END) {
             report_error_token(parser, LABEL_ERROR, open, "The extend block isn't closed with a '}'");
             parser->current_extend = NULL;
-            return false;
+            return NULL;
         }
 
         Ast *stmt = parse_statement(parser);
-        if (!stmt) { parser->current_extend = NULL; return false; }
+        if (!stmt) { parser->current_extend = NULL; return NULL; }
 
         bool is_method = false;
         if (stmt->kind == AST_DECLARATION) {
@@ -172,12 +177,12 @@ static bool parse_extend(Parser *parser, AstFile *file) {
             report_error_ast(parser, LABEL_ERROR, stmt, "An extend block has only methods, e.g length :: () -> f64 { ... }");
             report_error_ast(parser, LABEL_HINT, NULL, "Members, constants and @static functions are declared in the type itself");
             parser->current_extend = NULL;
-            return false;
+            return NULL;
         }
         da_append(&file->statements, stmt);
     }
     parser->current_extend = NULL;
-    return true;
+    return extend;
 }
 
 // The name of a declaration with the namespace of the current file e.g "raylib.Color", or NULL if the file has no namespace
@@ -867,6 +872,7 @@ AstFile *parse_file(Parser *parser, char *file_path) {
         }
 
         Ast *stmt = parse_statement(parser);
+        if (stmt == &parsed_extend_marker) continue;
         if (stmt && is_statement_of_a_function(stmt)) {
             report_error_ast(parser, LABEL_ERROR, stmt, "Syntax Error: Only declarations can be at the top of a file, e.g 'main :: () { ... }'. This must be inside a function");
             stmt = NULL;
@@ -1354,7 +1360,10 @@ bool starts_function_defn_at(Parser *parser, int cursor) {
 
 // The attributes of the language e.g @private and @deprecated("use add instead"). Any other attribute is the value of a struct
 // marked with @attribute e.g @json.Field(name: "id")
-static const char *known_attributes[] = { "private", "deprecated", "attribute", "embed", "threadLocal", "noOverflowCheck", "static" };
+// What parse_attributed_declaration gives for an extend block, whose methods are added to the file already
+Ast parsed_extend_marker;
+
+static const char *known_attributes[] = { "private", "deprecated", "attribute", "embed", "threadLocal", "noOverflowCheck", "static", "implements" };
 
 // Parses the attributes in front of a declaration and the declaration, and gives the attributes to the declared identifier
 Ast *parse_attributed_declaration(Parser *parser) {
@@ -1367,6 +1376,8 @@ Ast *parse_attributed_declaration(Parser *parser) {
     bool  is_thread_local = false;
     bool  no_overflow_check = false;
     bool  is_static = false;
+    int   implements_index = 0;
+    Token implements_at = {0};
     char *deprecated_message = NULL;
     Token first_builtin = {0};
     DynamicArray custom = da_init(1, sizeof(AstStructLiteral *));
@@ -1430,6 +1441,35 @@ Ast *parse_attributed_declaration(Parser *parser) {
         if (strcmp(name, "embed") == 0) {
             is_embed = true;
         }
+        if (strcmp(name, "implements") == 0) {
+            // The interfaces that the declaration implements, e.g @implements(Iterable<T>, Printable). Parsed again where
+            // the type parameters of the declaration are known
+            if (implements_index) {
+                report_error_range(parser, at.start, name_token.end, "The attribute '@implements' is given more than once");
+                report_error_ast(parser, LABEL_HINT, NULL, "Name all the interfaces in one, e.g @implements(A, B)");
+                return NULL;
+            }
+            implements_at = at;
+            Token open = peek_next_token(parser);
+            if (open.type != '(') {
+                report_error_token(parser, LABEL_ERROR, open, "@implements takes the interfaces, e.g @implements(Iterable<T>)");
+                return NULL;
+            }
+            eat_token(parser);
+            implements_index = parser->current_token_index;
+            while (true) {
+                if (!parse_type(parser)) return NULL;
+                Token next = peek_next_token(parser);
+                if (next.type == ',') { eat_token(parser); continue; }
+                if (next.type != ')') {
+                    report_error_token(parser, LABEL_ERROR, next, "Expected a ',' or ')' after an interface of @implements");
+                    return NULL;
+                }
+                eat_token(parser);
+                break;
+            }
+            continue;
+        }
         if (strcmp(name, "noOverflowCheck") == 0) {
             if (no_overflow_check) {
                 report_error_range(parser, at.start, name_token.end, "The attribute '@noOverflowCheck' is given more than once");
@@ -1489,6 +1529,24 @@ Ast *parse_attributed_declaration(Parser *parser) {
         report_error_token(parser, LABEL_ERROR, first, "@static is for functions inside a struct, which are methods without it");
         return NULL;
     }
+    // @implements(...) extend Type { ... }: the methods of the block go to the statements of the file
+    if (peek_next_token(parser).type == TOKEN_EXTEND) {
+        if (is_static || is_private || is_deprecated || is_attribute || is_embed || is_thread_local || no_overflow_check || custom.count > 0) {
+            report_error_token(parser, LABEL_ERROR, first, "An extend block takes only @implements(...)");
+            return NULL;
+        }
+        if (parser->current_scope != parser->current_file->scope) {
+            report_error_token(parser, LABEL_ERROR, first, "An extend block is at the top of a file");
+            return NULL;
+        }
+        AstExtend *extend = parse_extend(parser, parser->current_file);
+        if (!extend) return NULL;
+        extend->implements_token_index = implements_index;
+        extend->implements_at          = implements_at;
+        if (implements_index) da_append(&parser->implementing_extends, extend);
+        return &parsed_extend_marker;
+    }
+
     parser->next_is_static = is_static;
     Ast *stmt = parse_statement(parser);
     bool static_unused = parser->next_is_static;
@@ -1499,6 +1557,15 @@ Ast *parse_attributed_declaration(Parser *parser) {
         return NULL;
     }
     if (is_static && stmt->kind == AST_DECLARATION) ((AstDeclaration *)stmt)->is_static = true;   // For an instance of a generic struct
+
+    if (implements_index) {
+        if (stmt->kind != AST_STRUCT || ((AstStruct *)stmt)->is_union) {
+            report_error_token(parser, LABEL_ERROR, implements_at, "@implements is for a struct, an interface or an extend block");
+            return NULL;
+        }
+        ((AstStruct *)stmt)->implements_token_index = implements_index;
+        ((AstStruct *)stmt)->implements_at          = implements_at;
+    }
 
     // The identifiers that get the attributes
     AstIdentifier *idents[16];
@@ -3811,7 +3878,6 @@ static Type *reparse_extend_type(Parser *parser, AstExtend *extend) {
     return type;
 }
 
-static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const char *type_name, DynamicArray *type_params, AstExtend *extend);
 
 bool add_implicit_self(Parser *parser, AstFunctionDefn *method, AstStruct *self_struct) {
     return add_self_parameter(parser, method, self_struct->identifier->name, &self_struct->type_params, NULL);
@@ -4056,7 +4122,10 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
     bool ok = parse_parameter_list(parser, func_defn);
     if (!ok) return NULL;
 
-    if (self_struct) {
+    // A method of an interface gets its self after its result: with a body, it is given to the types that implement the
+    // interface, and its self is a *Self of the type it is made for
+    bool of_interface = self_struct && self_struct->is_interface;
+    if (self_struct && !of_interface) {
         ok = add_implicit_self(parser, func_defn, self_struct);
         if (!ok) return NULL;
     }
@@ -4067,7 +4136,7 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
         if (!ok) return NULL;
     }
 
-    if (func_is_method && func_defn->parameters.count == 0) {
+    if (func_is_method && !of_interface && func_defn->parameters.count == 0) {
         report_error_token(parser, LABEL_ERROR, func_defn->method_token, "Method is missing the receiver type");
         report_error_ast(parser, LABEL_HINT, NULL, "A method declared outside a struct takes its receiver as the first parameter e.g area :: method (r: Rect) -> int");
         return NULL;
@@ -4075,6 +4144,18 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
 
     ok = parse_function_return_types(parser, func_defn);
     if (!ok) return NULL;
+
+    if (of_interface) {
+        if (peek_next_token(parser).type == '{') {
+            func_defn->is_given_method = true;
+            DynamicArray none = {0};
+            none.item_size = sizeof(AstIdentifier *);
+            ok = add_self_parameter(parser, func_defn, "Self", &none, NULL);
+        } else {
+            ok = add_implicit_self(parser, func_defn, self_struct);
+        }
+        if (!ok) return NULL;
+    }
 
     func_defn->calling_convention = CALLING_CONV_SAAD;
     if (parser->inside_extern_block) {
@@ -4084,14 +4165,9 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
     }
 
     // A method of an interface has no body: it is a method that the types of the interface have, e.g 'area :: method () -> f64;'
-    if (self_struct && self_struct->is_interface) {
+    if (of_interface && !func_defn->is_given_method) {
         func_defn->is_interface_method = true;
         next = peek_next_token(parser);
-        if (next.type == '{') {
-            report_error_token(parser, LABEL_ERROR, next, "A method of an interface has no body");
-            report_error_ast(parser, LABEL_HINT, NULL, "The types of the interface have the methods, e.g 'area :: method () -> f64;' in the interface, and 'area :: method () -> f64 { ... }' in a struct");
-            return NULL;
-        }
         expect(parser, next, ';');
         eat_token(parser);
     }
@@ -4200,6 +4276,57 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     parser->split_shift_right_token = saved_split_token;
 
     return instance;
+}
+
+// Parses the types of an @implements(...) again from its first type, in 'scope', e.g with the type parameters of an
+// instance bound. Gives false after a syntax error, which was reported when the file was parsed
+bool reparse_type_list(Parser *parser, int token_index, AstBlock *scope, AstFile *file, DynamicArray *types) {
+    int       saved_token_index = parser->current_token_index;
+    AstBlock *saved_scope       = parser->current_scope;
+    AstFile  *saved_file        = parser->current_file;
+    int       saved_split_token = parser->split_shift_right_token;
+
+    parser->current_token_index     = token_index;
+    parser->current_scope           = scope;
+    parser->current_file            = file;
+    parser->split_shift_right_token = 0;
+
+    jmp_buf  on_syntax_error;
+    jmp_buf *saved_syntax_error = parser->syntax_error;
+    parser->syntax_error = &on_syntax_error;
+    diagnostics.muted += 1;
+    volatile bool ok = false;
+    if (setjmp(on_syntax_error) == 0) {
+        while (true) {
+            Type *type = parse_type(parser);
+            if (!type) break;
+            da_append(types, type);
+            Token next = peek_next_token(parser);
+            if (next.type == ',') { eat_token(parser); continue; }
+            ok = next.type == ')';
+            break;
+        }
+    }
+    diagnostics.muted -= 1;
+    parser->syntax_error = saved_syntax_error;
+
+    parser->current_token_index     = saved_token_index;
+    parser->current_scope           = saved_scope;
+    parser->current_file            = saved_file;
+    parser->split_shift_right_token = saved_split_token;
+    return ok;
+}
+
+// The type of an extend block, parsed again in 'scope'
+Type *reparse_extend_target(Parser *parser, AstExtend *extend, AstBlock *scope) {
+    AstBlock *saved_scope = parser->current_scope;
+    AstFile  *saved_file  = parser->current_file;
+    parser->current_scope = scope;
+    parser->current_file  = extend->file;
+    Type *type = reparse_extend_type(parser, extend);
+    parser->current_scope = saved_scope;
+    parser->current_file  = saved_file;
+    return type;
 }
 
 // Parses the default values of a member of a generic struct again for an instance of it, as checking an expression changes it.

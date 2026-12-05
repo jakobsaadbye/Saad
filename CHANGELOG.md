@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A method of an interface can have a body, and `@implements(A, B)` before a struct or an `extend` block gives the type
+  those methods, with its own winning. What the interfaces require is checked at the declaration
+  (`tests/implements.sd`)
+
 * `extend Type { ... }` adds methods to a type declared elsewhere, with the syntax of methods inside a struct, e.g
   `extend raylib.Vector2 { length :: () -> f32 { ... } }`. A generic type names its type parameters by position and can
   require something of them, `extend Box<T: Show> { ... }`. `extend` is a keyword now (`tests/extend.sd`)
