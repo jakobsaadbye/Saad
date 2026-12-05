@@ -15,7 +15,9 @@
 // -----------------------------------------------------------------------------
 //   * Scalars are passed by value.
 //   * Aggregates of size 1, 2, 4 or 8 are passed by value as an integer of that size.
-//   * Other aggregates are passed as a pointer to a copy made by the caller.
+//   * Other aggregates are passed as a pointer to a copy made by the caller, which the callee copies again into the home
+//     slot of the parameter. For those bigger than 16 bytes, ir_args.c takes away the copies it can prove aren't
+//     needed: a parameter that is only read is read where the caller has it, and one that is changed is copied once.
 //   * Saad functions return every value through hidden out-pointer parameters
 //     (func_defn->lowered_return_params, set up by the typer).
 //   * C functions return scalars (and aggregates of size 1, 2, 4, 8) by value. Bigger
@@ -98,8 +100,6 @@ typedef struct Lowerer {
     // Module state
     PtrMap           const_globals;   // AstIdentifier* -> global index of an aggregate constant
     PtrMap           c_texts;         // const char* that lives as long as the AST, e.g a file path -> global index of it as C text
-    int              assert_filename_global; // Cached per file
-    AstFile         *assert_filename_file;
 
     int              thread_block_slot; // Per function: the slot with the block of the @threadLocal globals of the thread, or -1
     PtrMap           thread_offsets;    // AstIdentifier* -> offset of a @threadLocal global in the block
@@ -696,6 +696,7 @@ static void write_int_bytes(uint8_t *dst, int64_t value, int size) {
 // Writes the constant expression 'expr', interpreted as type 'type', into a global's data
 static void write_default_constants(Lowerer *L, IrGlobal *global, int offset, Type *type);
 bool is_optional_type(Type *type);
+bool is_standard_collection(Type *type, const char *name);
 Type *optional_inner_type(Type *type);
 int   optional_present_offset(Type *type);
 
@@ -826,7 +827,23 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
     }
     case AST_ARRAY_LITERAL: {
         AstArrayLiteral *lit = (AstArrayLiteral *) expr;
-        if (storage->kind != TYPE_ARRAY || ((TypeArray *) storage)->array_kind != ARRAY_FIXED) break;
+        if (storage->kind != TYPE_ARRAY) break;
+        if (((TypeArray *) storage)->array_kind == ARRAY_SLICE) {
+            // A slice, e.g of a member of a struct in a constant: its elements in a global of their own, and the slice
+            // ({ data, count }) points at them. As writable as the global the slice is in
+            Type *elem = ((TypeArray *) storage)->elem_type;
+            int count = lit->expressions.count;
+            if (count == 0) return;     // An empty slice: null and 0, already zero
+            IrGlobal *elements = ir_global_data(L->module, "slice", NULL, count * elem->size, type_alignment(elem), global->readonly);
+            for (int i = 0; i < count; i++) {
+                write_constant(L, elements, i * elem->size, da_get_deref(lit->expressions, i), elem);
+            }
+            IrReloc reloc = { offset, elements->index };
+            ir_array_push(global->relocs, reloc);
+            write_int_bytes(&global->data[offset + 8], count, 8);
+            return;
+        }
+        if (((TypeArray *) storage)->array_kind != ARRAY_FIXED) break;
         Type *elem = ((TypeArray *) storage)->elem_type;
         for (int i = 0; i < lit->expressions.count; i++) {
             write_constant(L, global, offset + i * elem->size, da_get_deref(lit->expressions, i), elem);
@@ -885,7 +902,7 @@ static int declare_local(Lowerer *L, AstIdentifier *ident) {
     // For the debug information. The names of the compiler, e.g $ret, are left out
     if (ident->name && ident->name[0] && ident->name[0] != '$' && strcmp(ident->name, "_") != 0) {
         bool same_file = !L->ast_func || ident->head.file == L->ast_func->head.head.file;
-        IrLocal local = { ir_strdup(L->module, ident->name), ident->type, slot, L->scope, same_file ? ident->head.start.line : L->line, 0 };
+        IrLocal local = { ir_strdup(L->module, ident->name), ident->type, slot, L->scope, same_file ? ident->head.start.line : L->line, 0, false };
         ir_array_push(L->func->locals, local);
     }
     return slot;
@@ -1114,6 +1131,13 @@ static Value convert_aggregate(Lowerer *L, Value value, Type *to, Ast *site) {
     bool from_fixed = from->kind == TYPE_ARRAY && ((TypeArray *) from)->array_kind == ARRAY_FIXED;
 
     if (to_slice && from_fixed) {
+        // A constant array is in read-only memory, and a slice can change its elements, e.g Nums.sort(). So the slice is of
+        // a copy, as of an array literal: the constant is a value, and it doesn't change
+        if (value.addr.kind == IR_ADDR_GLOBAL && L->module->globals.items[value.addr.base]->readonly) {
+            Value copy = temp_place(L, from, "constant.copy");
+            emit_memcpy(L, addr_to_ptr(L, copy.addr), addr_to_ptr(L, value.addr), type_storage_size(from));
+            value = copy;
+        }
         Value slice = temp_place(L, to, "slice");
         emit_store(L, IR_PTR, slice.addr, addr_to_ptr(L, value.addr));
         emit_store(L, IR_I64, addr_add(slice.addr, 8), emit_const(L, IR_I64, fixed_array_count((TypeArray *) from)));
@@ -2618,12 +2642,10 @@ static int type_info_global(Lowerer *L, Type *type) {
 
     const char *layout = "Type";
     switch (type->kind) {
-    case TYPE_VOID: case TYPE_BOOL: case TYPE_INTEGER: case TYPE_FLOAT: layout = "TypePrimitive"; break;
     case TYPE_POINTER: layout = "TypePointer"; break;
     case TYPE_ARRAY:   layout = "TypeArray";   break;
     case TYPE_ENUM:    layout = "TypeEnum";    break;
     case TYPE_STRUCT:  layout = "TypeStruct";  break;
-    case TYPE_ANY:     layout = "TypeAny";     break;
     default: break;
     }
 
@@ -2638,9 +2660,14 @@ static int type_info_global(Lowerer *L, Type *type) {
     write_int_bytes(&global->data[runtime_offset(L, "Type", "kind")], type->kind - TYPE_VOID, 4);
     write_int_bytes(&global->data[runtime_offset(L, "Type", "size")], type->size, 4);
 
+    // What else the type is, a TypeFlags of runtime.sd: isUnion, isOptional, isFlags, isSigned, isChar, isList, isMap
+    int flags = 0;
     switch (type->kind) {
-    case TYPE_VOID: case TYPE_BOOL: case TYPE_INTEGER: case TYPE_FLOAT: {
-        write_int_bytes(&global->data[runtime_offset(L, "TypePrimitive", "kind")], ((TypePrimitive *) type)->kind - 1, 4);
+    case TYPE_INTEGER: {
+        PrimitiveKind kind = ((TypePrimitive *) type)->kind;
+        bool is_signed = kind == PRIMITIVE_INT || kind == PRIMITIVE_I8 || kind == PRIMITIVE_I16 || kind == PRIMITIVE_I32 || kind == PRIMITIVE_I64;
+        if (is_signed) flags |= 8;
+        if (kind == PRIMITIVE_CHAR) flags |= 16;
         break;
     }
     case TYPE_POINTER: {
@@ -2650,7 +2677,7 @@ static int type_info_global(Lowerer *L, Type *type) {
     }
     case TYPE_ARRAY: {
         TypeArray *array = (TypeArray *) type;
-        write_int_bytes(&global->data[runtime_offset(L, "TypeArray", "kind")], array->array_kind, 4);
+        write_int_bytes(&global->data[runtime_offset(L, "TypeArray", "arrayKind")], array->array_kind, 4);
         write_pointer_field(global, runtime_offset(L, "TypeArray", "elemType"), type_info_global(L, array->elem_type));
         int64_t count = array->array_kind == ARRAY_FIXED ? fixed_array_count(array) : 0;
         write_int_bytes(&global->data[runtime_offset(L, "TypeArray", "count")], count, 8);
@@ -2660,7 +2687,7 @@ static int type_info_global(Lowerer *L, Type *type) {
         TypeEnum *enum_type = (TypeEnum *) type;
         write_pointer_field(global, runtime_offset(L, "TypeEnum", "backingType"), type_info_global(L, enum_type->backing_type));
         if (enum_type->node && enum_type->node->is_flags) {
-            write_int_bytes(&global->data[runtime_offset(L, "Type", "flags")], 4, 4); // TypeFlags.isFlags in runtime.sd
+            flags |= 4;
         }
         int count = 0;
         int values = enum_values_global(L, enum_type, &count);
@@ -2673,17 +2700,29 @@ static int type_info_global(Lowerer *L, Type *type) {
         int members = struct_members_global(L, struct_type, &count);
         write_slice_field(global, runtime_offset(L, "TypeStruct", "members"), members, count);
         write_int_bytes(&global->data[runtime_offset(L, "TypeStruct", "alignment")], struct_type->alignment, 4);
-        if (struct_type->node->is_union) {
-            write_int_bytes(&global->data[runtime_offset(L, "Type", "flags")], 1, 4); // TypeFlags.isUnion in runtime.sd
+        // The values of the attributes of the struct, e.g @os.CliOptions(about: "..."). An instance of a generic struct has
+        // those of the generic struct
+        AstIdentifier *declared = struct_type->node->generic_struct ? struct_type->node->generic_struct->identifier : struct_type->node->identifier;
+        int attribute_count = declared ? declared->attributes.count : 0;
+        if (attribute_count > 0 && declared->attributes.items != NULL) {
+            IrGlobal *attributes = ir_global_data(L->module, "attributes", NULL, attribute_count * 16, 8, true);
+            for (int j = 0; j < attribute_count; j++) {
+                AstStructLiteral *value = da_get_deref(declared->attributes, j);
+                write_pointer_field(attributes, j * 16,     attribute_value_global(L, value));
+                write_pointer_field(attributes, j * 16 + 8, type_info_global(L, value->head.type));
+            }
+            write_slice_field(global, runtime_offset(L, "TypeStruct", "attributes"), attributes->index, attribute_count);
         }
-        if (is_optional_type(type)) {
-            write_int_bytes(&global->data[runtime_offset(L, "Type", "flags")], 2, 4); // TypeFlags.isOptional in runtime.sd
-        }
+        if (struct_type->node->is_union) flags |= 1;
+        if (is_optional_type(type))      flags |= 2;
+        if (is_standard_collection(type, "List")) flags |= 32;
+        if (is_standard_collection(type, "Map"))  flags |= 64;
         break;
     }
     default:
         break;
     }
+    write_int_bytes(&global->data[runtime_offset(L, "Type", "flags")], flags, 4);
 
     return global->index;
 }
@@ -2790,6 +2829,7 @@ static int lower_argument(Lowerer *L, AstExpr *arg, Type *param_type, bool is_c_
             // The callee owns the memory it is given, so pass a copy
             Value copy = temp_place(L, type, "argument copy");
             copy_aggregate(L, copy.addr, value, type->size);
+            if (type->size > 16) L->func->copies_big_arguments = true;
             value = copy;
         }
         return addr_to_ptr(L, value.addr);
@@ -3178,43 +3218,6 @@ static void lower_assignment(Lowerer *L, AstAssignment *assign) {
     emit_store(L, ir_type_of(type), lhs.addr, result);
 }
 
-static void lower_assert(Lowerer *L, AstAssert *assertion) {
-    // A failed assert throws a Panic, with the place of the assert in its trace
-    IrBlock *failed = create_block(L, "assert.failed");
-    IrBlock *ok     = create_block(L, "assert.ok");
-    lower_condition(L, assertion->expr, ok, failed);
-    set_block(L, failed);
-    emit_errors_call(L, "panicAssertion", 0, NULL);
-    emit_trace_frame(L, assertion->head.start.line);
-    emit_unwind(L);
-    set_block(L, ok);
-}
-
-// The assert of the C runtime, which ends the program. Not used: an assert throws
-__attribute__((unused)) static void lower_assert_with_c(Lowerer *L, AstAssert *assertion) {
-    // runtime_builtin_assert(condition: bool, filename: string, line: u64)
-    int args[3];
-    args[0] = lower_scalar_as(L, assertion->expr, primitive_type(PRIMITIVE_BOOL));
-
-    AstFile *file = assertion->head.file;
-    if (L->assert_filename_file != file) {
-        // The path is used as is (no escape sequences: Windows paths contain backslashes)
-        char *path = file->absolute_path;
-        int len = (int) strlen(path);
-        IrGlobal *data = ir_global_data(L->module, "filename", path, len + 1, 1, true);
-        int64_t header[2] = { 0, len };
-        IrGlobal *str = ir_global_data(L->module, "filename_string", header, 16, 8, true);
-        IrReloc reloc = { 0, data->index };
-        ir_array_push(str->relocs, reloc);
-        L->assert_filename_global = str->index;
-        L->assert_filename_file = file;
-    }
-    args[1] = emit_global_addr(L, L->assert_filename_global);
-    args[2] = emit_const(L, IR_I64, assertion->head.start.line);
-
-    emit_c_call(L, "runtime_builtin_assert", IR_VOID, 3, args);
-}
-
 static void lower_if(Lowerer *L, AstIf *ast_if) {
     IrBlock *done    = create_block(L, "if.end");
     IrBlock *then_bb = create_block(L, "if.then");
@@ -3426,10 +3429,10 @@ static void emit_errors_call(Lowerer *L, const char *name, int arg_count, int *a
 }
 
 // Adds the function that is being lowered, at the line, to the trace of the error that is being thrown. The functions of
-// errors.sd, e.g panic, are left out
+// errors.sd, e.g panic, are left out, and those of assert.sd, so the place of a failed assert is first in the trace
 static void emit_trace_frame(Lowerer *L, int line) {
     AstFile *file = L->ast_func ? L->ast_func->head.head.file : NULL;
-    if (file == NULL || is_runtime_file(L, file)) return;
+    if (file == NULL || is_runtime_file(L, file) || file == L->parser->assert_file) return;
     const char *function = L->ast_func->identifier && L->ast_func->identifier->name ? L->ast_func->identifier->name : "lambda";
     int args[3] = { emit_shared_c_text(L, function), emit_shared_c_text(L, file->absolute_path), emit_const(L, IR_I64, line) };
     emit_errors_call(L, "traceThrow", 3, args);
@@ -3452,7 +3455,7 @@ static void emit_trace_of_returned_error(Lowerer *L, int err, int line) {
     AstFile *file = L->ast_func ? L->ast_func->head.head.file : NULL;
     if (file == NULL || is_runtime_file(L, file)) return;
     if (file->ns && strcmp(file->ns->name, "errors") == 0) return;
-    // The prelude, e.g allocateNew of new(Error) in collections.sd
+    // The prelude, e.g allocateNew of new(Error) in allocator.sd
     const char *runtime = L->parser->runtime_file_path;
     const char *slash   = runtime ? strrchr(runtime, '/') : NULL;
     const char *back    = runtime ? strrchr(runtime, '\\') : NULL;
@@ -3765,35 +3768,38 @@ static void lower_break_or_continue(Lowerer *L, AstBreakOrContinue *boc) {
 static void lower_return(Lowerer *L, AstReturn *ret) {
     AstFunctionDefn *func_defn = L->ast_func;
 
+    // The values go to the return parameters in order. A call that gives several values gives the next ones, e.g
+    // 'return grid.fromIndex(index), true;' with fromIndex :: (...) -> (int, int)
+    int next = 0;
     for (int i = 0; i < ret->values.count; i++) {
         AstExpr *value = da_get_deref(ret->values, i);
         if (value->type->kind == TYPE_VOID) continue; // `return;`
 
-        // return f() of a function that gives several values: they are the values of this one
         if (value->type->kind == TYPE_TUPLE) {
-            if (value->head.kind != AST_FUNCTION_CALL || ret->values.count != 1) {
-                LOWER_NOT_IMPLEMENTED(L, value, "returning several values of a call together with other values");
+            if (value->head.kind != AST_FUNCTION_CALL) {
+                LOWER_NOT_IMPLEMENTED(L, value, "returning several values that don't come from a call");
             }
             TypeTuple *tuple = (TypeTuple *) value->type;
-            if (tuple->types.count != func_defn->lowered_return_params.count) {
-                lower_fail(L, (Ast *) value, "Compiler Error: The call gives %d values, and the function returns %d", tuple->types.count, func_defn->lowered_return_params.count);
+            if (next + tuple->types.count > func_defn->lowered_return_params.count) {
+                lower_fail(L, (Ast *) value, "Compiler Error: The values give more than the %d values that the function returns", func_defn->lowered_return_params.count);
             }
             int ret_slots[16];
             lower_call(L, (AstFunctionCall *) value, ret_slots, 16);
-            for (int j = 0; j < tuple->types.count; j++) {
-                AstIdentifier *ret_param = da_get_deref(func_defn->lowered_return_params, j);
-                Type *ret_type = da_get_deref(func_defn->return_types, j);
+            for (int j = 0; j < tuple->types.count; j++, next++) {
+                AstIdentifier *ret_param = da_get_deref(func_defn->lowered_return_params, next);
+                Type *ret_type = da_get_deref(func_defn->return_types, next);
                 int out_ptr = emit_load(L, IR_PTR, addr_slot(local_slot(L, ret_param), 0));
                 store_value(L, addr_vreg(out_ptr, 0), ret_type, value_place(addr_slot(ret_slots[j], 0), da_get_deref(tuple->types, j)), (Ast *) value);
             }
-            break;
+            continue;
         }
-        if (i >= func_defn->lowered_return_params.count) {
+        if (next >= func_defn->lowered_return_params.count) {
             lower_fail(L, (Ast *) value, "Compiler Error: More return values than return parameters");
         }
 
-        AstIdentifier *ret_param = da_get_deref(func_defn->lowered_return_params, i);
-        Type *ret_type = da_get_deref(func_defn->return_types, i);
+        AstIdentifier *ret_param = da_get_deref(func_defn->lowered_return_params, next);
+        Type *ret_type = da_get_deref(func_defn->return_types, next);
+        next++;
         int out_ptr = emit_load(L, IR_PTR, addr_slot(local_slot(L, ret_param), 0));
         store_expr(L, addr_vreg(out_ptr, 0), ret_type, value, false);
 
@@ -3816,9 +3822,13 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     switch (stmt->kind) {
     case AST_DECLARATION:       lower_declaration(L, (AstDeclaration *) stmt); return;
     case AST_ASSIGNMENT:        lower_assignment(L, (AstAssignment *) stmt); return;
-    case AST_EXPR_STMT:         lower_expr(L, ((AstExprStmt *) stmt)->expr); return;
+    case AST_EXPR_STMT: {
+        AstExprStmt *expr_stmt = (AstExprStmt *) stmt;
+        if (expr_stmt->lowered) lower_block(L, expr_stmt->lowered);   // assert(...), see check_assert_call()
+        else                    lower_expr(L, expr_stmt->expr);
+        return;
+    }
     case AST_BLOCK:             lower_block(L, (AstBlock *) stmt); return;
-    case AST_ASSERT:            lower_assert(L, (AstAssert *) stmt); return;
     case AST_IF:                lower_if(L, (AstIf *) stmt); return;
     case AST_SWITCH:            lower_block(L, ((AstSwitch *) stmt)->lowered); return;
     case AST_SWITCH_ARM: {
@@ -4043,6 +4053,7 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
 
         int vreg = ir_new_vreg(func, ir_param_type(type));
         ir_array_push(func->params, vreg);
+        if (i < func_defn->lowered_return_params.count) func->result_params = i + 1;
 
         int locals = func->locals.count;
         int slot = declare_local(L, param);
@@ -4061,6 +4072,7 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
             break;
         case ARG_AGGREGATE_BY_REFERENCE:
             emit_memcpy(L, emit_slot_addr(L, slot), vreg, type->size);
+            if (type->size > 16) func->copies_big_params = true;
             break;
         }
     }
@@ -4092,7 +4104,6 @@ IrModule *lower_program(Parser *parser, AstFile *main_file) {
     Lowerer *L = calloc(1, sizeof(Lowerer));
     L->parser = parser;
     L->module = ir_module_new();
-    L->assert_filename_global = -1;
 
     pending_functions = (PendingFunctions){0};
     pending_thunks    = (typeof(pending_thunks)){0};

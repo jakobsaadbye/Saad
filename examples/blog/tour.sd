@@ -5,6 +5,7 @@
 //
 //     saad run examples/blog/tour.sd -- "host=localhost dbname=postgres user=postgres"
 
+import cli;
 import dbms;
 import dbms.postgres;
 import os;
@@ -54,10 +55,10 @@ main :: () {
     print("% joined at % (a time.Time, as the column is a timestamptz)", ada.name, ada.joinedAt.format("15:04 on Monday"));
 
     // The posts need the ids of their authors, so they come after the authors are saved
-    engine   := newPost(&db, ada,   "Notes on the Analytical Engine", "analytical-engine", "It weaves algebraic patterns.");
-    _         := newPost(&db, ada,  "Computing Bernoulli numbers",    "bernoulli",         "Step by step, with the engine.");
-    compilers := newPost(&db, grace, "Why we need compilers",          "compilers",         "People should write in words.");
-    moth      := newPost(&db, grace, "The first actual bug",           "first-bug",         "It was a moth.");
+    engine := newPost(&db, ada, "Notes on the Analytical Engine", "analytical-engine", "It weaves algebraic patterns.");
+    _         := newPost(&db, ada, "Computing Bernoulli numbers", "bernoulli", "Step by step, with the engine.");
+    compilers := newPost(&db, grace, "Why we need compilers", "compilers", "People should write in words.");
+    moth      := newPost(&db, grace, "The first actual bug", "first-bug", "It was a moth.");
     engine.status    = .published;
     engine.publishedAt = time.date(2026, 10, 1, 9);
     engine.views     = 120;
@@ -68,9 +69,9 @@ main :: () {
     db.saveChanges();     // The four posts are one INSERT
 
     // Comments, and tags, whose table has no key of one column: it can only be read and created
-    addComment(&db, engine,    "Charles", "Brilliant work!");
-    addComment(&db, engine,    "Mary",    "When can I see it run?");
-    addComment(&db, compilers, "Alan",    "Agreed.");
+    addComment(&db, engine, "Charles", "Brilliant work!");
+    addComment(&db, engine, "Mary", "When can I see it run?");
+    addComment(&db, compilers, "Alan", "Agreed.");
     spam := addComment(&db, compilers, "Spammer", "Buy cheap watches");
     addTag(&db, engine, "history");
     addTag(&db, engine, "math");
@@ -196,9 +197,9 @@ main :: () {
     //    be a struct of the program, like Stats, or an anonymous struct, like the ones above
     //
     stats := db.authors.orderBy(a => a.name).select(a => Stats{
-        name: a.name,
-        posts: a.posts().where(p => p.status == .published).count(),
-        views: a.posts().where(p => p.status == .published).sum(p => p.views),
+        name:     a.name,
+        posts:    a.posts().where(p => p.status == .published).count(),
+        views:    a.posts().where(p => p.status == .published).sum(p => p.views),
         mostRead: a.posts().orderByDescending(p => p.views).first().title,
     }).all();
     print("\nPublished posts per author:");
@@ -245,11 +246,21 @@ addTag :: (db: *database.Database, post: *Post, tag: string) {
     row.tag    = tag;
 }
 
+@cli.Options(about: "A tour of the database of the blog")
+Options :: struct {
+    @cli.Arg(positional: true, help: "How to connect to Postgres, e.g \"host=localhost dbname=postgres user=postgres\" (SAAD_BLOG_POSTGRES when not given)")
+    connection: ?string;
+}
+
 // The connection of the first argument, or of SAAD_BLOG_POSTGRES
 connect :: () -> dbms.Connection {
-    args := os.args();
+    options, usage := cli.parseArguments<Options>();
+    if usage != null {
+        print("%", usage.message);
+        os.exit(2);
+    }
     connection, found := os.getEnv("SAAD_BLOG_POSTGRES");
-    if args.count > 1 { connection = args[1]; found = true; }
+    if options.connection.hasValue() { connection = options.connection.value(); found = true; }
     if !found {
         print("Usage: saad run examples/blog/tour.sd -- \"host=localhost dbname=postgres user=postgres\"");
         os.exit(2);

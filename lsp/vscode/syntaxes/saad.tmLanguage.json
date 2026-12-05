@@ -37,12 +37,20 @@
       "include": "#calls"
     },
     {
+      "include": "#members"
+    },
+    {
       "include": "#operators"
     }
   ],
   "repository": {
     "comments": {
       "patterns": [
+        {
+          "comment": "// MARK: - Section, // TODO: and // FIXME:, which Xcode shows in bold",
+          "name": "comment.line.mark.saad",
+          "match": "//\\s*(MARK|TODO|FIXME|NOTE|HACK)\\b:?.*$"
+        },
         {
           "name": "comment.line.double-slash.saad",
           "match": "//.*$"
@@ -80,7 +88,7 @@
           "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*::\\s*(?=(method\\b|<[^>]*>\\s*\\(|\\())",
           "captures": {
             "1": {
-              "name": "entity.name.function.saad"
+              "name": "entity.name.function.declaration.saad"
             }
           }
         },
@@ -89,10 +97,19 @@
           "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*::\\s*(struct|union|interface|enumflags|enum|newtype)\\b",
           "captures": {
             "1": {
-              "name": "entity.name.type.saad"
+              "name": "entity.name.type.declaration.saad"
             },
             "2": {
               "name": "keyword.declaration.saad"
+            }
+          }
+        },
+        {
+          "comment": "A constant, e.g Pi :: 3.14 or TokenTypes :: [..]",
+          "match": "^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*::(?!\\s*(struct|union|interface|enumflags|enum|newtype|method)\\b)(?!\\s*(<[^>]*>\\s*)?\\()",
+          "captures": {
+            "1": {
+              "name": "variable.other.constant.declaration.saad"
             }
           }
         },
@@ -135,7 +152,7 @@
         },
         {
           "name": "keyword.other.saad",
-          "match": "\\b(new|assert|typeof|sizeof)\\b"
+          "match": "\\b(new|typeof|sizeof)\\b"
         }
       ]
     },
@@ -219,6 +236,15 @@
           "name": "string.quoted.single.saad"
         }
       ]
+    },
+    "members": {
+      "comment": "A member after a '.', e.g err.message or .llvm, when the language server doesn't know it. Not a call or a type",
+      "match": "(?<=\\.)([a-z_][A-Za-z0-9_]*)\\b(?!\\s*[(<])",
+      "captures": {
+        "1": {
+          "name": "variable.other.property.saad"
+        }
+      }
     }
   }
 }

@@ -247,6 +247,7 @@ typedef struct IrLocal {
     int   scope;
     int   line;
     int   arg;         // The number of a parameter, from 1. 0 for a local variable
+    bool  by_reference;// The slot holds the address of the value, e.g of a big parameter that is read in place (ir_args.c)
 } IrLocal;
 
 typedef struct IrFunction {
@@ -260,11 +261,15 @@ typedef struct IrFunction {
 
     IrArray(IrType)    vreg_types;
     IrArray(int)       params;     // Vreg per incoming parameter, in ABI order
+    int                result_params; // The first ones that are the hidden pointers the results are written to
+    bool               copies_big_params;    // A parameter bigger than 16 bytes is copied into its home slot (ir_args.c)
+    bool               copies_big_arguments; // An argument bigger than 16 bytes is copied for a call (ir_args.c)
     IrArray(IrSlot)    slots;
     IrArray(IrScope)   scopes;     // scopes.items[0] is the function itself
     IrArray(IrLocal)   locals;     // The variables of the program, for the debug information
     IrArray(IrBlock *) blocks;     // Layout order. blocks.items[0] is the entry block
     int                next_block_id;
+    struct IrLiveness *liveness;   // Made by ir_function_liveness() once the IR is done, for the verifier and regalloc.c
 } IrFunction;
 
 typedef struct IrReloc {
@@ -355,6 +360,7 @@ typedef struct IrLiveness {
 } IrLiveness;
 
 IrLiveness ir_compute_liveness(IrFunction *func);
+IrLiveness *ir_function_liveness(IrFunction *func);   // ir_compute_liveness() once per function: the IR doesn't change after it is verified
 
 //
 // Debugging

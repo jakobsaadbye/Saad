@@ -32,10 +32,10 @@ main :: () {
     }
 
     for file in files {
-        expected, notRead := os.readFile(sprint("%/%", Golden, file.name));
+        expected, notRead := os.readFile(sprint("%/%", Golden, file.name) as os.Path);
         if notRead != null || file.code != expected {
-            os.makeDir("tests/db/build/entity");
-            os.writeFile(sprint("tests/db/build/%", file.name), file.code);
+            os.makeDirectory("tests/db/build/entity");
+            os.writeFile(sprint("tests/db/build/%", file.name) as os.Path, file.code);
             print("The generated % isn't the one in % any more. It is in tests/db/build/%", file.name, Golden, file.name);
             exit(1);
         }
@@ -45,17 +45,17 @@ main :: () {
     // files written by hand
     folder := "tests/db/build/generated";
     generator.folder = folder;
-    for file in files { _ := os.removeFile(sprint("%/%", folder, file.name)); } // From an earlier run, if there was one
+    for file in files { _ := os.removeFile(sprint("%/%", folder, file.name) as os.Path); } // From an earlier run, if there was one
     _, e1 := generator.write(files);
     assert(e1 == null);
-    assert(os.fileExists(sprint("%/entity/category.sd", folder)));
-    assert(os.writeFile(sprint("%/entity/mine.sd", folder), "namespace entities;\n") == null);
+    assert(os.fileExists(sprint("%/entity/category.sd", folder) as os.Path));
+    assert(os.writeFile(sprint("%/entity/mine.sd", folder) as os.Path, "namespace entities;\n") == null);
 
     fewer := files.filter(f => f.name != "entity/category.sd");
     removed, e2 := generator.write(fewer);
     assert(e2 == null && removed.count == 1 && removed[0] == "entity/category.sd");
-    assert(!os.fileExists(sprint("%/entity/category.sd", folder)) && os.fileExists(sprint("%/entity/mine.sd", folder)));
-    os.removeFile(sprint("%/entity/mine.sd", folder));
+    assert(!os.fileExists(sprint("%/entity/category.sd", folder) as os.Path) && os.fileExists(sprint("%/entity/mine.sd", folder) as os.Path));
+    os.removeFile(sprint("%/entity/mine.sd", folder) as os.Path);
 
     // A schema that doesn't exist has only a database.sd, with no tables but the context
     nothing := postgres.EntityGenerator{schema: "no_such_schema"};

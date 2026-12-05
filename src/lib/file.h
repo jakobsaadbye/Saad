@@ -128,7 +128,53 @@ char *get_absolute_path(const char *relative_path) {
 #ifdef _WIN32
     return _fullpath(NULL, relative_path, 0);
 #else
-    return realpath(relative_path, NULL);
+    // realpath reads every folder of the path from the disk (a readlink each), and the compiler asks for the same paths
+    // many times, e.g of the files of the standard library. The answers for paths that start at / are remembered, as they
+    // don't depend on the current folder. A relative path is asked each time
+    if (relative_path == NULL || relative_path[0] != '/') return realpath(relative_path, NULL);
+
+    // Files are parsed on several threads, so one thread at a time uses the cache
+    static char **keys, **values;
+    static int capacity, count;
+    static int lock;
+    while (__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE)) {}
+    unsigned int h = 2166136261u;   // FNV-1a
+    for (const unsigned char *c = (const unsigned char *)relative_path; *c; c++) h = (h ^ *c) * 16777619u;
+    if (capacity > 0) {
+        for (unsigned int at = h & (capacity - 1); keys[at]; at = (at + 1) & (capacity - 1)) {
+            if (strcmp(keys[at], relative_path) == 0) {
+                char *found = values[at] ? strdup(values[at]) : NULL;
+                __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+                return found;
+            }
+        }
+    }
+    char *result = realpath(relative_path, NULL);
+    if ((count + 1) * 2 > capacity) {
+        int grown = capacity ? capacity * 2 : 256;
+        char **new_keys = calloc(grown, sizeof(char *)), **new_values = calloc(grown, sizeof(char *));
+        for (int i = 0; i < capacity; i++) {
+            if (!keys[i]) continue;
+            unsigned int k = 2166136261u;
+            for (const unsigned char *c = (const unsigned char *)keys[i]; *c; c++) k = (k ^ *c) * 16777619u;
+            unsigned int at = k & (grown - 1);
+            while (new_keys[at]) at = (at + 1) & (grown - 1);
+            new_keys[at] = keys[i];
+            new_values[at] = values[i];
+        }
+        free(keys);
+        free(values);
+        keys = new_keys;
+        values = new_values;
+        capacity = grown;
+    }
+    unsigned int at = h & (capacity - 1);
+    while (keys[at]) at = (at + 1) & (capacity - 1);
+    keys[at] = strdup(relative_path);
+    values[at] = result ? strdup(result) : NULL;
+    count++;
+    __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+    return result;
 #endif
 }
 

@@ -10,7 +10,7 @@ cd "$(dirname "$0")"
 # Optimized, with debug information. SAAD_DEBUG=1 ./build.sh builds without optimizations, for debugging the compiler
 OPTIMIZE="-O2"
 if [ "${SAAD_DEBUG:-0}" = "1" ]; then OPTIMIZE="-O0"; fi
-CFLAGS="-Wall -Wextra -pedantic -ggdb $OPTIMIZE"
+CFLAGS="-Wall -Wextra -pedantic -ggdb -pthread $OPTIMIZE"
 FILES="ast lexer parser scope"
 
 mkdir -p build bin

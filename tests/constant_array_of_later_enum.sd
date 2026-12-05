@@ -1,0 +1,13 @@
+// A constant array of the values of an enum that is declared further down, or in a file of the namespace that is checked
+// later. The enum is checked first, so the array has the size of its elements (it had none, and read other data)
+
+Kinds :: [Kind.car, Kind.bus, Kind.island, Kind.car];
+Grid  :: [[Kind.bus, Kind.car], [Kind.island, Kind.bus]];
+
+Kind :: enum { car, bus, island }
+
+main :: () {
+    assert(Kinds.count == 4);
+    assert(Kinds[0] == .car && Kinds[1] == .bus && Kinds[2] == .island && Kinds[3] == .car);
+    assert(Grid[0][0] == .bus && Grid[1][0] == .island && Grid[1][1] == .bus);
+}

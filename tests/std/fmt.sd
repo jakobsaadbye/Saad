@@ -18,19 +18,19 @@ EntityKind :: enum {
 }
 
 Entity :: struct {
-    kind: EntityKind;
+    kind:     EntityKind;
     position: Vector3;
     velocity: Vector3;
-    mesh: []Vector3;
-    buffer: *u8;
+    mesh:     []Vector3;
+    buffer:   *u8;
 }
 
 printTest :: () {
     e := Entity{
-        kind: .monster,
+        kind:     .monster,
         position: {1, 2, 3},
         velocity: {2.0, 1.0, 0},
-        mesh: [{1, 2, 3}, {4, 5, 6}],
+        mesh:     [{1, 2, 3}, {4, 5, 6}],
     };
 
     print("My name % % % % % % is James bond", 1, 3.14, true, "Hellope", 400 as HttpStatus, e);
@@ -44,7 +44,7 @@ printTest :: () {
     {
         fixed := [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144];
         a: []int = fixed;
-    
+
         print("%", a);
     }
     print("\n------------ Print dynamic array --------------");
@@ -66,14 +66,14 @@ printTest :: () {
     print("\n------------ Print integer values --------------");
     {
         {
-            a: i8  = -1;
+            a: i8 = -1;
             b: i16 = -2;
             c: i32 = -3;
             d: i64 = -4;
             print("Signed = (% % % %)", a, b, c, d);
         }
         {
-            a: u8  = 1;
+            a: u8 = 1;
             b: u16 = 2;
             c: u32 = 3;
             d: u64 = 4;
@@ -84,10 +84,10 @@ printTest :: () {
 
 stringBuilderTest :: () {
     e := Entity{
-        kind: .monster,
+        kind:     .monster,
         position: {1, 2, 3},
         velocity: {2.0, 1.0, 0},
-        mesh: [{1, 2, 3}, {4, 5, 6}],
+        mesh:     [{1, 2, 3}, {4, 5, 6}],
     };
 
     sb := newStringBuilder(1024);

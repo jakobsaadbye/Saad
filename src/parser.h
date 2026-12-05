@@ -29,7 +29,7 @@ typedef struct Parser {
     // The prelude in std/prelude is imported by every file without an import. Its files are in layers, and a file only
     // imports the layers below it (see docs/standard_library.md):
     //   0  runtime.sd, allocator.sd, thread_blocks.sd, std/c   only std/c and the runtime
-    //   1  slices.sd, collections.sd                           and allocator.sd
+    //   1  slices.sd, collections/ (the namespace collections)   and allocator.sd
     //   2  string.sd, expression_trees.sd, errors.sd           and the collections
     //   Every other file imports all of them
     char *runtime_file_path;
@@ -37,14 +37,23 @@ typedef struct Parser {
     AstFile *allocator_file;
     char *thread_blocks_file_path; // std/prelude/thread_blocks.sd: the blocks of the @threadLocal globals
     AstFile *thread_blocks_file;
-    char *collections_file_path;
-    AstFile *collections_file; // std/prelude/collections.sd, holding List and Map. Every other file imports it
+    char *collections_path;      // Absolute path of std/prelude/collections: the namespace collections, holding List, Map and
+                                 // Optional. Every file above it has 'use collections;' without writing it
+    Namespace *collections_ns;   // Found after the files are parsed
+    char *any_file_path;       // std/prelude/any.sd, the methods of any, and enumFromNumber
+    AstFile *any_file;
     char *slices_file_path;    // std/prelude/slices.sd, the methods on slices. Every file but itself imports it
     char *expression_trees_file_path; // std/prelude/expression_trees.sd, Expr<F> and the functions that build one
     AstFile *expression_trees_file;   // Every file that imports the collections imports it, but itself
+    char *assert_file_path;  // std/prelude/assert.sd, assert and assertFailed. Imported like errors.sd
+    AstFile *assert_file;
     char *errors_file_path;  // std/prelude/errors.sd, error and the functions that throw. Imported like expression_trees.sd
     AstFile *errors_file;
     char *c_bindings_path;     // Absolute path of std/c. The prelude is built on these files, so they don't import it
+    char *stdlib_path;         // Absolute path of std, to count its lines apart from the program's
+    long long lines_parsed;    // Of all the files parsed, for the report of 'saad build': lines per second
+    long long stdlib_lines_parsed;
+    int       files_parsed;
 
     DynamicArray namespaces; // of *Namespace. All the namespaces found in the project and the standard library
     DynamicArray thread_locals; // of *AstIdentifier. The global variables with @threadLocal, laid out in the block of each thread
@@ -56,7 +65,19 @@ typedef struct Parser {
     int          skipped_statements; // How many statements with syntax errors were skipped
     DynamicArray poisoned_names; // of char *. Names declared by statements with syntax errors. See is_poisoned_name()
 
+    // Every name declared in a scope of the parsed files, e.g locals, parameters and types. A set with open addressing.
+    // The compiler asks it if the first name of a qualified name, e.g the p of p.x, may be a namespace of the project
+    char **declared_names;
+    int    declared_names_capacity; // A power of two
+    int    declared_names_count;
+
     char *(*read_source)(const char *path); // Reads a file to parse. NULL means read_entire_file(), 'saad index --overlay' gives the text of an editor
+
+    // A file is parsed with a parser and a lexer of its own, maybe on another thread, and then taken over by the main
+    // parser (see parse_all_files in compiler.c). These are for that
+    int          file_number;        // The number the next parsed file gets, AstFile.number
+    DynamicArray token_index_fields; // of int*. Where the parse kept an index of a token of its lexer, e.g first_token_index,
+                                     // so it can be moved when the tokens are added to the main lexer
 } Parser;
 
 // The target of #if, e.g 'OS == .windows'. Set by the compiler: linux with --elf, otherwise windows

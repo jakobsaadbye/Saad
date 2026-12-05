@@ -5,16 +5,16 @@ DogKind :: enum {
 }
 
 Dog :: struct {
-    kind   : DogKind;
-    legs   : int;
-    weight : float; // kg
-    height : float; // m
+    kind:   DogKind;
+    legs:   int;
+    weight: float;  // kg
+    height: float;  // m
 }
 
 main :: () {
-    samoid : Dog = {
-        kind: .samoid,
-        legs: 4,
+    samoid: Dog = {
+        kind:   .samoid,
+        legs:   4,
         weight: 20.0,
         height: 0.5
     };

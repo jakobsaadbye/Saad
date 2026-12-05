@@ -1,0 +1,162 @@
+// A struct bigger than 16 bytes is passed by reference when the function only reads it, and copied once when it
+// changes it. Either way, a function sees the value as it was at the call (see src/ir_args.c)
+Big :: struct { x: [40]int; }
+
+sum :: method (b: Big) -> int {
+    total := 0;
+    for v in b.x { total += v; }
+    return total;
+}
+
+// Reads it through another function that only reads it
+sumTwice :: (b: Big) -> int { return b.sum() + sumFrom(b, 0); }
+
+// Recursion that only reads
+sumFrom :: (b: Big, i: int) -> int {
+    if i == 40 { return 0; }
+    return b.x[i] + sumFrom(b, i + 1);
+}
+
+// Changes its copy, not the value of the caller
+changed :: (b: Big) -> int {
+    b.x[0] = 1000;
+    return b.x[0];
+}
+
+// Changes its copy through a pointer to it
+changedThroughPointer :: (b: Big) -> int {
+    p := &b;
+    p.x[1] = 2000;
+    return b.x[1];
+}
+
+// Changes its copy through a slice of it
+setFirst :: (xs: []int, value: int) { xs[0] = value; }
+changedThroughSlice :: (b: Big) -> int {
+    setFirst(b.x, 3000);
+    return b.x[0];
+}
+
+// Only reads a slice of it
+first :: (xs: []int) -> int { return xs[0]; }
+firstOf :: (b: Big) -> int { return first(b.x); }
+
+// The value is changed through a pointer while the function runs: it still sees the value of the call
+changedMeanwhile :: (b: Big, p: *Big) -> int {
+    p.x[2] = 4000;
+    return b.x[2];
+}
+
+global: Big;
+changedGlobalMeanwhile :: (b: Big) -> int {
+    global.x[3] = 5000;
+    return b.x[3];
+}
+
+// A later argument changes the value
+setAndGive :: (b: *Big, i: int, value: int) -> int {
+    b.x[i] = value;
+    return value;
+}
+firstAndValue :: (b: Big, value: int) -> int { return b.x[4]; }
+
+// Returns a changed value
+withFirst :: (b: Big, value: int) -> Big {
+    b.x[0] = value;
+    return b;
+}
+
+// The address of the value is kept, and something it calls changes the value through it
+held: *Big;
+changeHeld :: () { held.x[5] = 9000; }
+changedByCallee :: (b: Big) -> int {
+    changeHeld();
+    return b.x[5];
+}
+
+// The result is written over the value it is made of
+Trio :: struct {
+    a, b, c: int;
+    rest:    [10]int;
+}
+rotate :: (t: Trio) -> Trio { return Trio{a: t.b, b: t.c, c: t.a}; }
+
+// Locals whose address is taken, but not kept: they are still passed in place where nothing changes them during the
+// call, and copied where something can
+bump :: method (b: *Big, i: int) { b.x[i] += 1; }
+
+Holder :: struct { p: *Big; }
+writesThroughHolder :: (b: Big, h: *Holder) -> int {
+    h.p.x[6] = 7000;
+    return b.x[6];
+}
+
+// Its address in a struct that is given to the call
+addressInStruct :: () {
+    b: Big;
+    for i in 0..40 { b.x[i] = i; }
+    h := Holder{p: &b};
+    assert(writesThroughHolder(b, &h) == 6);
+    assert(b.x[6] == 7000);
+}
+
+addressTaken :: () {
+    b: Big;
+    for i in 0..40 { b.x[i] = i; }
+    b.bump(0);                 // Written through its address, which bump doesn't keep
+    assert(b.sum() == 781);    // In place
+
+    p := &b;                   // Its address in another local
+    p.x[1] = 100;
+    assert(b.sum() == 880);
+    assert(firstAndValue(b, setAndGive(p, 4, 6000)) == 4);   // A later argument changes it through p
+    assert(b.x[4] == 6000);
+    assert(changedMeanwhile(b, p) == 2);                     // Another argument changes it while the call runs
+    assert(b.x[2] == 4000);
+}
+
+main :: () {
+    addressTaken();
+    addressInStruct();
+    b: Big;
+    for i in 0..40 { b.x[i] = i; }
+
+    assert(b.sum() == 780);
+    assert(sumTwice(b) == 1560);
+    assert(sumFrom(b, 0) == 780);
+    assert(firstOf(b) == 0);
+
+    assert(changed(b) == 1000);
+    assert(b.x[0] == 0);
+    assert(changedThroughPointer(b) == 2000);
+    assert(b.x[1] == 1);
+    assert(changedThroughSlice(b) == 3000);
+    assert(b.x[0] == 0);
+
+    assert(changedMeanwhile(b, &b) == 2);
+    assert(b.x[2] == 4000);
+
+    global = b;
+    assert(changedGlobalMeanwhile(global) == 3);
+    assert(global.x[3] == 5000);
+
+    assert(firstAndValue(b, setAndGive(&b, 4, 6000)) == 4);
+    assert(b.x[4] == 6000);
+
+    b = withFirst(b, 7);
+    assert(b.x[0] == 7);
+    assert(b.sum() == 780 - 2 + 4000 - 4 + 6000 + 7);
+
+    kept: Big;
+    for i in 0..40 { kept.x[i] = i; }
+    held = &kept;
+    assert(changedByCallee(kept) == 5);
+    assert(kept.x[5] == 9000);
+
+    t := Trio{a: 1, b: 2, c: 3};
+    t = rotate(t);
+    assert(t.a == 2 && t.b == 3 && t.c == 1);
+
+    // A temporary
+    assert(Big{}.sum() == 0);
+}

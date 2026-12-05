@@ -1,0 +1,15 @@
+// expect-error: 'Box' is generic, so its constants are of its instances
+// expect-error: 'empty' uses the type parameter T of Box, so it is a function of each instance
+
+Box :: struct <T> {
+    item: T;
+
+    empty :: () -> Box<T> {
+        b: Box<T>;
+        return b;
+    }
+}
+
+main :: () {
+    b := Box.empty();
+}

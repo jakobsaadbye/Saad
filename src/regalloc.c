@@ -72,15 +72,6 @@ static void interval_extend(LiveInterval *interval, int pos) {
     if (pos > interval->end)   interval->end   = pos;
 }
 
-static LiveInterval *sort_intervals_by;
-
-static int compare_intervals_by_start(const void *a, const void *b) {
-    const LiveInterval *x = &sort_intervals_by[*(const int *) a];
-    const LiveInterval *y = &sort_intervals_by[*(const int *) b];
-    if (x->start != y->start) return x->start - y->start;
-    return x->vreg - y->vreg;
-}
-
 RegAllocResult regalloc_function(IrFunction *func, TargetDesc *target) {
     RegAllocResult result = {0};
     int vreg_count = func->vreg_types.count;
@@ -126,7 +117,7 @@ RegAllocResult regalloc_function(IrFunction *func, TargetDesc *target) {
     //
     // 2. Intervals
     //
-    IrLiveness live = ir_compute_liveness(func);
+    IrLiveness live = *ir_function_liveness(func);   // Made when the IR was verified
 
     for (int i = 0; i < func->params.count; i++) {
         interval_extend(&result.intervals[func->params.items[i]], 0);
@@ -136,9 +127,16 @@ RegAllocResult regalloc_function(IrFunction *func, TargetDesc *target) {
     for (int b = 0; b < block_count; b++) {
         IrBlock *block = func->blocks.items[b];
 
-        for (int v = 0; v < vreg_count; v++) {
-            if (ir_bitset_get(live.live_in[b], v))  interval_extend(&result.intervals[v], block_start[b]);
-            if (ir_bitset_get(live.live_out[b], v)) interval_extend(&result.intervals[v], block_end[b]);
+        // Only the vregs in the sets: a word at a time, as most of a function's vregs are live in few of its blocks
+        for (int w = 0; w < live.live_in[b].word_count; w++) {
+            for (uint64_t bits = live.live_in[b].words[w]; bits; bits &= bits - 1) {
+                interval_extend(&result.intervals[w * 64 + __builtin_ctzll(bits)], block_start[b]);
+            }
+        }
+        for (int w = 0; w < live.live_out[b].word_count; w++) {
+            for (uint64_t bits = live.live_out[b].words[w]; bits; bits &= bits - 1) {
+                interval_extend(&result.intervals[w * 64 + __builtin_ctzll(bits)], block_end[b]);
+            }
         }
 
         for (int i = 0; i < block->insts.count; i++) {
@@ -157,15 +155,16 @@ RegAllocResult regalloc_function(IrFunction *func, TargetDesc *target) {
     //
     // 3. Intervals spanning a call (a value that is live both before and after it)
     //
+    // The positions of the calls are in order, so the first call after the start is found by halving
     for (int v = 0; v < vreg_count; v++) {
         LiveInterval *interval = &result.intervals[v];
-        for (int c = 0; c < call_positions.count; c++) {
-            int call_pos = call_positions.items[c];
-            if (interval->start < call_pos && call_pos < interval->end) {
-                interval->crosses_call = true;
-                break;
-            }
+        int low = 0, high = call_positions.count;
+        while (low < high) {
+            int middle = (low + high) / 2;
+            if (call_positions.items[middle] <= interval->start) low = middle + 1;
+            else                                                 high = middle;
         }
+        if (low < call_positions.count && call_positions.items[low] < interval->end) interval->crosses_call = true;
     }
 
     //
@@ -176,8 +175,17 @@ RegAllocResult regalloc_function(IrFunction *func, TargetDesc *target) {
     for (int v = 0; v < vreg_count; v++) {
         if (result.intervals[v].start <= result.intervals[v].end) order[order_count++] = v;
     }
-    sort_intervals_by = result.intervals;
-    qsort(order, order_count, sizeof(int), compare_intervals_by_start);
+    // In the order of their starts, then of their vregs. The starts are positions from 0 to pos, so they are counted
+    // instead of compared (qsort took a third of the time of regalloc_function): the vregs are in order already, and
+    // the counting keeps that order for the same start
+    int *starts_before = calloc(pos + 2, sizeof(int));   // How many intervals start before each position
+    for (int i = 0; i < order_count; i++) starts_before[result.intervals[order[i]].start + 1]++;
+    for (int p = 1; p <= pos + 1; p++) starts_before[p] += starts_before[p - 1];
+    int *sorted = malloc(sizeof(int) * (order_count > 0 ? order_count : 1));
+    for (int i = 0; i < order_count; i++) sorted[starts_before[result.intervals[order[i]].start]++] = order[i];
+    for (int i = 0; i < order_count; i++) order[i] = sorted[i];
+    free(sorted);
+    free(starts_before);
 
     bool reg_free[TARGET_MAX_REGS];
     for (int r = 0; r < TARGET_MAX_REGS; r++) reg_free[r] = true;

@@ -23,9 +23,9 @@ getPost :: (w: *http.ResponseWriter, r: *http.Request) {
 
 ```
 Panic: Use of freed memory: entry.key points into an arena that was cleared or freed
-    at findSlot (std/prelude/collections.sd:545)
-    at indexOfKey (std/prelude/collections.sd:528)
-    at tryGet (std/prelude/collections.sd:430)
+    at findSlot (std/prelude/collections/map.sd:192)
+    at indexOfKey (std/prelude/collections/map.sd:175)
+    at tryGet (std/prelude/collections/map.sd:41)
     at getPost (posts.sd:4)
 ```
 

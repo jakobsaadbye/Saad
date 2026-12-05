@@ -3,18 +3,23 @@
 ```
 std/
   prelude/      Always there, without an import
-    runtime.sd      Types for reflection (Type, TypeStruct, ...), attributeOf and the runtime functions
+    runtime.sd      Types for reflection (Type, TypeStruct, ...) and their methods, attributeOf and the runtime functions
+    any.sd          The methods of any: reading and changing a value through its type, e.g v.member("x").setInt(1)
     allocator.sd    The Allocator interface, the heap, the allocator of the thread, and the memory of --check-memory
     thread_blocks.sd  The blocks of the @threadLocal globals of each thread
-    collections.sd  List<T> ([..]T), Map<K, V>, Optional<T> and the collection interfaces (Iterable<T>, ...)
+    collections/    the namespace collections: List<T> ([..]T, list.sd), Map<K, V> (map.sd), Optional<T> (optional.sd),
+                    the hashes of keys (hash.sd) and the collection interfaces (Iterable<T>, ..., interfaces.sd)
     slices.sd       Methods on slices, arrays and lists: sort, reverse, indexOf, contains, ...
     expression_trees.sd  Expr<F> and ExprNode: a lambda as the tree of what it does (see docs/expression_trees.md)
     string.sd       The methods of string (slice, split, indexOf, free, ...) and of char (isDigit, isLetter, isSpace,
                     toUpper, toLower, digitValue, ...)
     errors.sd       error, err.is, newError and panic, and the functions the compiler calls to throw, e.g for a
                     null pointer
+    assert.sd       assert(condition, message), and assertFailed, which the compiler calls for an assert that fails
+                    with the text of its condition and the values of the two sides of a comparison
   allocators/   namespace allocators: Arena (arena.sd) and Pool (pool.sd) (see docs/allocators.md)
   c/            namespace c: bindings for the C runtime (stdio, stdlib, string)
+  cli/          namespace cli: the arguments of the command line, read into a struct (cli.parseArguments<T>)
   collections/  namespace collections: PriorityQueue<T> (priority_queue.sd), smallest first
   crypto/       namespace crypto: SHA-256 and HMAC-SHA256 (sha256.sd)
   errors/       namespace errors: errors.make, errors.typed and errors.wrap, which make errors (see docs/errors.md)
@@ -57,9 +62,10 @@ imports, and what a file may use follows from its layer:
 
 | Layer | Files | Imports | So it may use |
 | --- | --- | --- | --- |
-| 0 | `runtime.sd`, `allocator.sd`, `thread_blocks.sd`, `std/c` | only `std/c` and `runtime.sd` | C, and itself. No `List`, no `panic`: a misuse is an `assert` |
-| 1 | `slices.sd`, `collections.sd` | layer 0 | allocators, but no `panic` or strings |
-| 2 | `string.sd`, `expression_trees.sd`, `errors.sd` | layers 0 and 1 | lists, maps and each other |
+| 0 | `runtime.sd`, `allocator.sd`, `thread_blocks.sd`, `std/c` | only `std/c` and `runtime.sd` | C, and itself. No `List`, no `panic`, no `assert` |
+| 1 | `slices.sd`, `collections/` | layer 0 | allocators, and `assert` and the panics of `errors.sd` by name (`check_literal()`), but no strings |
+| 2 | `string.sd`, `expression_trees.sd`, `errors.sd`, `any.sd` | layers 0 and 1 | lists, maps and each other |
+| 3 | `assert.sd` | layers 0 to 2 | everything of the prelude, e.g `panic` and the methods of `any` |
 | | every other file, e.g `std/allocators`, `std/mem.sd`, a program | all of the prelude | everything |
 
 * Something that `List`, `Map` or `new` need goes in a low layer, e.g the `Allocator` interface in `allocator.sd`.
@@ -138,30 +144,163 @@ Without values, the message is as it is written, so `errors.make(text)` takes a 
 
 ## os
 
+The functions that give information start with `get`, e.g `os.getCurrentDirectory()`, and names aren't shortened,
+e.g `makeDirectory`. Paths are `os.Path`, see below.
+
 ```odin
 text, err := os.readFile("config.txt");     // the whole file. err is an os.NotFound when it isn't there
 text := os.readFile("config.txt");          // the same, and the error is thrown (see docs/errors.md)
 os.writeFile("out.txt", "Hello");           // creates or replaces. An os.IOError when it can't, thrown here
 os.appendFile("log.txt", "line\n");
-os.fileExists("out.txt");                   // a bool: it asks, and can't fail
+os.fileExists("out.txt");                   // a bool: a file, and it can't fail
+os.exists("images");                        // a bool: a file or a folder
 os.renameFile("out.txt", "new.txt");
+os.copyFile("a.txt", "b.txt");              // replaces b.txt if it is there
 _ := os.removeFile("new.txt");              // taken: a file that isn't there isn't thrown
-os.makeDir("out");                          // also fine when it was there before
-names, err := os.listDir("images");         // the names in a folder, sorted, without . and ..
+info := os.getFileInfo("main.sd");          // see FileInfo below
+
 os.isDirectory("images");                   // a bool
+os.makeDirectory("out");                    // also fine when it was there before
+os.makeDirectoryAll("build/debug/obj");     // and the folders it is in, like mkdir -p
+os.removeDirectory("build/tmp");            // only an empty folder. An os.IOError when it has files
+names, err := os.listDirectory("images");   // the names in a folder, sorted, without . and ..
+
+os.getCurrentDirectory();                   // the folder relative paths start from, an os.Path
+os.setCurrentDirectory("build");
+os.getExecutablePath();                     // e.g C:\Saad\bin\saad.exe, of the program that runs
+os.getHomeDirectory();                      // USERPROFILE, or HOME on Linux
+os.getTempDirectory();                      // without a separator at the end
+os.getProcessorCount();                     // logical processors, e.g for how many threads to start
+
 home, found := os.getEnv("HOME");
 os.setEnv("LANG", "C");                     // for this process and what it runs; "" removes it
 code := os.run("echo hi");                  // runs a shell command, returns its exit code
 text, code := os.output("git status");      // runs a shell command, returns what it wrote and its exit code
-args := os.args();                          // the command line, args[0] is the program
+args := os.args();                  // the command line, args[0] is the program
 os.exit(1);
 ```
+
+### Paths
+
+`os.Path` is a `newtype` of `string`, so it has methods of its own. A string written in the program is one, e.g
+`os.readFile("config.txt")` or `path == "build/out.exe"`, and another string is made one with a cast, e.g
+`args[1] as os.Path`. `path.toString()` gives the string back. Both `/` and `\` are separators, and the methods work on
+the text only:
+
+```odin
+p := os.joinPath("build", "debug", "out.exe"); // build/debug/out.exe, without double separators
+p.join("symbols", "out.pdb");                  // build/debug/out.exe/symbols/out.pdb
+p.getBaseName();                               // out.exe
+p.getDirectoryName();                          // build/debug, or . when there is no folder
+p.getExtension();                              // .exe, or "" when there is none, also of .gitignore
+p.withExtension(".pdb");                       // build/debug/out.pdb. "" removes it
+p.isAbsolute();                                // false. True for /usr, C:\Saad and \\server\share
+os.getExecutablePath().getDirectoryName().join("data");   // a folder next to the program
+```
+
+### FileInfo
+
+`os.getFileInfo(path)` gives the same struct on Windows and Linux. What a system doesn't record is empty, e.g the
+attributes `.system` and `.archive` on Linux. A symlink isn't followed: the information is of the link itself.
+
+```odin
+info.size                 // in bytes, 0 for a folder
+info.attributes           // os.FileAttributes, an enumflags, e.g info.attributes.has(.readOnly | .hidden)
+info.created              // time.Time. On Linux, where the file system doesn't record it, when its information last changed
+info.accessed             // time.Time
+info.modified             // time.Time, e.g to build something again only when its source changed
+info.linkCount            // the names (hard links) of the file, usually 1
+info.fileId               // unique on its volume. Two paths are the same file when fileId and volumeId are equal
+info.volumeId
+info.isDirectory()        // and isSymlink(), isHidden() and isReadOnly()
+```
+
+The attributes are all of Windows': `readOnly`, `hidden`, `system`, `directory`, `archive`, `device`, `temporary`,
+`sparse`, `symlink` (also another reparse point, e.g a junction), `compressed`, `offline`, `notContentIndexed`,
+`encrypted`, `integrityStream`, `virtual`, `noScrubData`, `pinned`, `unpinned`, `recallOnOpen` and `recallOnDataAccess`.
+Linux has `directory`, `symlink`, `readOnly` (no one may write it), `hidden` (a name that starts with a `.`) and `device`.
 
 `os.output` runs the command with cmd.exe and puts it in quotes first, so a command that starts with a quoted path
 works, e.g `os.output("\"C:/Program Files/tool.exe\" \"my file.txt\"")`.
 
 `os.windows` has the bindings for the Windows API, e.g `CreateThread`, critical sections, condition variables,
 `Sleep`, `GetStdHandle`, `ReadFile` and `WriteFile`.
+
+## cli
+
+The command line, read into a struct. `cli.parseArguments<T>()` reads the arguments of the program into a struct, whose members are the options:
+
+```odin
+Difficulty :: enum { easy, normal, expert }
+
+@cli.Options(about: "Runs games of bots, and says how they did")
+Options :: struct {
+    @cli.Arg(help: "The bots of each game", short: "b", min: 1, max: 8)
+    botCount := 4;                       // --botCount 6, --botCount=6 or -b 6
+    games := 3;
+    seed: u64 = 1;
+    peaceful: bool;                      // --peaceful, a flag (--peaceful=false too)
+    difficulty := Difficulty.expert;     // --difficulty easy, by the name of the value
+    look: f32 = 0.5;
+    genome: ?string;                     // null when it isn't given
+    tags: [..]string;                    // --tags a --tags b
+    @cli.Arg(positional: true, help: "Replays to watch")
+    files: [..]string;                   // the values given without a name
+    byDifficulty: [3]Stats;              // not an option: a fixed array isn't read from the command line
+}
+
+options, err := cli.parseArguments<Options>();
+if err != null {
+    fmt.print("%", err.message);   // e.g --botCount is from 1 to 8, not 9. --help lists the options
+    os.exit(2);
+}
+```
+
+* The name of an option is the name of the member: `botCount` is `--botCount`. `@cli.Options(naming: .kebab)` names
+  all the options of the struct in kebab case, `--bot-count`, and `.snake` in snake case, `--bot_count`. An option
+  can be named otherwise with `@cli.Arg(naming: .kebab)`, or with `@cli.Arg(name: "bots")`. A `_` at the end of a
+  member, e.g `for_`, is left out. A member that isn't given keeps its default.
+* A member is an option when its type can be read from text: `bool`, the integers (checked against the size, e.g an
+  `i8` is -128 to 127), `f32` and `f64`, `string`, an enum (its value names, without case, `_` or `-`), an optional of
+  one of them, and a list `[..]T` or slice `[]T` of them, which gets a value for each time the option is given. Other
+  members are left alone.
+* `@cli.Arg` on a member: `name` instead of the name of the member, `naming` instead of the naming of the struct, `short` (a letter, for `-b`), `help`, `required`,
+  `positional` (given without a name, in the order of the members; a list takes all that are left), `min` and `max`
+  of a number, and `skip`.
+* `@cli.Options` on the struct: `about` (what the program does, at the top of the help), `name` (of the program in
+  the help, instead of the name of the file it was started as) and `naming` (`.camel`, the default, `.kebab` or
+  `.snake`).
+* `--help` or `-h` prints the help and ends the program. `--` ends the options: what comes after are values.
+  `-5` is a value, not an option.
+* A mistake gives an error of the kind `cli.UsageError`, whose message says what is wrong, e.g `Unknown option '--bots'
+  (did you mean --botCount?)`, and that `--help` lists the options.
+* `cli.wasGiven(&options, &options.seed)` says if an option was given on the command line, rather than having its
+  default, also when it was given the same value as the default. It is about the last arguments read into a struct of
+  that type. A member `seed: ?u64` says it too, as it is null when it isn't given, but then it has no default.
+* A member that is set in code instead, e.g from the options, takes `@cli.Arg(skip: true)`.
+* `cli.parseArgumentsFrom<T>(arguments)` reads given arguments, without the program, e.g for a test. `--help` gives an
+  error of the kind `cli.HelpRequested` there, whose message is the help. `cli.helpOf<T>()` gives the help.
+
+The help of the struct above:
+
+```
+Runs games of bots, and says how they did
+
+Usage: race [options] [files...]
+
+Options:
+  -b, --botCount <n>                The bots of each game (1 to 8, default 4)
+      --games <n>                   (default 3)
+      --seed <n>                    (default 1)
+      --peaceful
+      --difficulty <easy|normal|expert>
+                                    (default expert)
+      --look <number>               (default 0.5)
+      --genome <text>
+      --tags <text>                 (can be given more than once)
+  <files>                           Replays to watch
+  -h, --help                        Shows this help
+```
 
 ## io
 
@@ -725,7 +864,7 @@ mem.delete(p);                     // with the allocator it came from, e.g mem.d
 ```
 
 `new(T, allocator)` is `allocateNew<T>(allocator)` and `new value` is `allocateCopy(value)`, functions of the prelude
-(`std/prelude/collections.sd`) that take the memory with `resizeMemory`.
+(`std/prelude/collections/`) that take the memory with `resizeMemory`.
 
 ## reflect
 
@@ -792,6 +931,6 @@ c.string{p}.toString();             // a pointer of C, made into one
 ## Ideas for later
 
 * `strings` with `contains`, `trim`, `replace` and `join`. (Numbers are read with `text.toInt()` and `text.toFloat()`.)
-* `os.listDir`, and a `path` namespace (`join`, `extension`, `directory`).
+* `os.walkDir`, to visit the files of the folders in a folder too.
 * `math` vectors of its own, apart from raylib's.
 * `hash` (e.g fnv1a, crc32), `base64` (e.g fnv1a, crc32) and `threads` (a portable layer over `os.windows`).

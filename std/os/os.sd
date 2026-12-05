@@ -1,13 +1,18 @@
 namespace os;
 
-// Files, environment variables and processes. Built on the C runtime.
-// The Windows API is in os.windows
+// Files, folders, paths, environment variables and processes. Built on the C runtime and the Windows API, which is in
+// os.windows. The functions that give information about something start with get, e.g os.getCurrentDirectory()
 
 use c;
 import os.windows;
 import mem;
 import fmt;
 import errors;
+import time;
+
+//
+// Processes
+//
 
 // Ends the program right away with the exit code
 exit :: (code: int) {
@@ -85,12 +90,99 @@ setEnv :: (name: string, value: string) -> bool {
     return code == 0;
 }
 
+//
+// The program and the system
+//
+
+// The folder the program is working in, which relative paths start from, e.g C:\Saad. Allocated with mem.allocate
+getCurrentDirectory :: () -> Path {
+    size := windows.GetCurrentDirectoryA(0, null);
+    if size == 0 { return ""; }
+    buffer := mem.allocate(size as int) as *u8;
+    length := windows.GetCurrentDirectoryA(size, buffer);
+    return textOf(buffer, length) as Path;
+}
+
+// Makes the folder the one the program works in, so relative paths start from it. os.NotFound when it isn't a folder
+setCurrentDirectory :: (path: Path) -> error {
+    if !isDirectory(path) {
+        return errors.make("Can't go to %: it isn't a folder", path, kind: NotFound);
+    }
+    cPath := path.toString().toCString();
+    changed := windows.SetCurrentDirectoryA(cPath);
+    cPath.free();
+    if changed { return null; }
+    return errors.make("Can't go to %", path, kind: IOError);
+}
+
+// The full path of the program that is running, e.g C:\Saad\bin\saad.exe. Its getDirectoryName() is the folder of the
+// program, e.g for files that come with it. Allocated with mem.allocate
+getExecutablePath :: () -> Path {
+    size: u32 = 260;
+    while true {
+        buffer := mem.allocate(size as int) as *u8;
+        length := windows.GetModuleFileNameA(null, buffer, size);
+        if length == 0 {
+            mem.free(buffer, size as int);
+            return "";
+        }
+        if length < size {
+            return textOf(buffer, length) as Path;
+        }
+        mem.free(buffer, size as int);   // It didn't fit
+        size *= 2;
+    }
+    return "";
+}
+
+// The folder of the user, e.g C:\Users\jakob, from USERPROFILE, or HOME on Linux. Empty when neither is set
+getHomeDirectory :: () -> Path {
+    home, found := getEnv("USERPROFILE");
+    if found && home != "" { return home as Path; }
+    home, found = getEnv("HOME");
+    if found { return home as Path; }
+    return "";
+}
+
+// The folder for temporary files, without a separator at the end, e.g C:\Users\jakob\AppData\Local\Temp or /tmp.
+// Allocated with mem.allocate
+getTempDirectory :: () -> Path {
+    size := windows.GetTempPathA(0, null);
+    if size == 0 { return ""; }
+    buffer := mem.allocate(size as int) as *u8;
+    length := windows.GetTempPathA(size, buffer);
+    while length > 1 && (buffer[length - 1] == '\\' || buffer[length - 1] == '/') {
+        length -= 1;
+    }
+    return textOf(buffer, length) as Path;
+}
+
+// The number of logical processors, e.g for how many threads to start. At least 1
+getProcessorCount :: () -> int {
+    count := windows.GetActiveProcessorCount(windows.AllProcessorGroups) as int;
+    if count < 1 { return 1; }
+    return count;
+}
+
+// A string of the first length bytes of a buffer from mem.allocate
+@private
+textOf :: (buffer: *u8, length: u32) -> string {
+    text: string;
+    text.data = buffer;
+    text.len  = length as int;
+    return text;
+}
+
+//
+// Files
+//
+
 // The kinds of the errors of os, e.g err.is(os.NotFound)
 NotFound :: ErrorKind{"os.NotFound"}; // The file isn't there
 IOError  :: ErrorKind{"os.IOError"};  // The file is there, but couldn't be read or written, e.g without the right to
 
 // The whole file, or an error, of the kind os.NotFound when it isn't there. The text is allocated with mem.allocate
-readFile :: (path: string) -> string, error {
+readFile :: (path: Path) -> string, error {
     file := openFile(path, "rb");
     if file == null {
         return "", fileError("Can't read", path);
@@ -103,16 +195,15 @@ readFile :: (path: string) -> string, error {
 
 // The error of a file that couldn't be used: os.NotFound when it isn't there, otherwise os.IOError
 @private
-fileError :: (what: string, path: string) -> error {
+fileError :: (what: string, path: Path) -> error {
     message: fmt.StringBuilder;
     message.add("% %", what, path);
     if !fileExists(path) && what == "Can't read" {
-        message.addString(": it isn't there");
+        message.add(". Searched from: %", getCurrentDirectory());
         return errors.make(message.toString(), kind: NotFound);
     }
     return errors.make(message.toString(), kind: IOError);
 }
-
 
 // Everything that is left to read of a FILE
 @private
@@ -139,37 +230,245 @@ readAll :: (file: *void) -> string {
 }
 
 // Creates the file or replaces what is in it. An os.IOError when it couldn't be written
-writeFile :: (path: string, text: string) -> error {
+writeFile :: (path: Path, text: string) -> error {
     if writeToFile(path, text, "wb") { return null; }
     return fileError("Can't write", path);
 }
 
 // Adds the text to the end of the file, and creates it if it doesn't exist
-appendFile :: (path: string, text: string) -> error {
+appendFile :: (path: Path, text: string) -> error {
     if writeToFile(path, text, "ab") { return null; }
     return fileError("Can't write", path);
 }
 
+// Whether there is a file that can be opened at the path. False for a folder, see os.exists
+fileExists :: (path: Path) -> bool {
+    file := openFile(path, "rb");
+    if file == null {
+        return false;
+    }
+    fclose(file);
+    return true;
+}
+
+// Whether there is a file or a folder at the path
+exists :: (path: Path) -> bool {
+    cPath := path.toString().toCString();
+    attributes := windows.GetFileAttributesA(cPath);
+    cPath.free();
+    return attributes != windows.InvalidAttributes;
+}
+
+// Removes the file. An error when it couldn't be, e.g os.NotFound
+removeFile :: (path: Path) -> error {
+    if !fileExists(path) { return errors.make("Can't remove %: it isn't there", path, kind: NotFound); }
+    cPath := path.toString().toCString();
+    result := remove(cPath);
+    cPath.free();
+    if result == 0 { return null; }
+    return fileError("Can't remove", path);
+}
+
+// Renames or moves the file. An error when it couldn't be, e.g os.NotFound
+renameFile :: (oldPath: Path, newPath: Path) -> error {
+    if !fileExists(oldPath) { return errors.make("Can't rename %: it isn't there", oldPath, kind: NotFound); }
+    cOld := oldPath.toString().toCString();
+    cNew := newPath.toString().toCString();
+    result := rename(cOld, cNew);
+    cOld.free();
+    cNew.free();
+    if result == 0 { return null; }
+    return fileError("Can't rename", oldPath);
+}
+
+// Copies the file, and replaces the one at the new path if there is one. os.NotFound when the file isn't there
+copyFile :: (path: Path, newPath: Path) -> error {
+    if !fileExists(path) { return errors.make("Can't copy %: it isn't there", path, kind: NotFound); }
+    cPath := path.toString().toCString();
+    cNew  := newPath.toString().toCString();
+    copied := windows.CopyFileA(cPath, cNew, 0);
+    cPath.free();
+    cNew.free();
+    if copied { return null; }
+    return errors.make("Can't copy % to %", path, newPath, kind: IOError);
+}
+
+//
+// File information
+//
+
+// What os.getFileInfo knows of a file or a folder. It is the same on every system, and what a system doesn't record is
+// left empty, e.g the attributes .system and .archive on Linux
+FileInfo :: struct {
+    size:       i64;             // In bytes. 0 for a folder
+    attributes: FileAttributes;
+    created:    time.Time;       // When it was made. On Linux, where the file system doesn't record it, when its information last changed
+    accessed:   time.Time;       // When it was last read. Some systems only update it now and then
+    modified:   time.Time;       // When it was last written
+    linkCount:  int;             // How many names (hard links) the file has, usually 1
+    fileId:     u64;             // The number of the file on its volume, which no other file there has
+    volumeId:   u64;             // The number of the volume (drive) it is on. Two paths are the same file when both ids are equal
+
+    isDirectory :: method () -> bool { return self.attributes.has(.directory); }
+    isSymlink   :: method () -> bool { return self.attributes.has(.symlink); }
+    isHidden    :: method () -> bool { return self.attributes.has(.hidden); }
+    isReadOnly  :: method () -> bool { return self.attributes.has(.readOnly); }
+}
+
+// The attributes of a file or a folder. All of Windows' attributes, in the same order. Linux has .directory, .symlink,
+// .readOnly (no one may write it), .hidden (a name that starts with a .) and .device
+FileAttributes :: enumflags {
+    readOnly,
+    hidden,
+    system,              // A file the system uses
+    directory,
+    archive,             // Changed since it was last backed up
+    device,
+    temporary,           // Kept in memory if there is room, as it is deleted soon
+    sparse,              // Large parts of zeros aren't stored
+    symlink,             // A symbolic link, or another reparse point of Windows, e.g a junction. Its information is of the link
+    compressed,
+    offline,             // Moved to offline storage
+    notContentIndexed,   // Not indexed for search
+    encrypted,
+    integrityStream,     // Its data is checked with checksums (ReFS)
+    virtual,
+    noScrubData,         // Not checked by the integrity scanner
+    pinned,              // A file of OneDrive or similar that is always kept on the device
+    unpinned,            // One that is only kept in the cloud
+    recallOnOpen,        // Not on the device, and fetched when it is opened
+    recallOnDataAccess,  // Not all on the device, and fetched when it is read
+}
+
+// The size, the attributes, the times, the number of links and the ids of a file or a folder, e.g to build something
+// again only when its source changed. A symlink isn't followed: the information is of the link itself. os.NotFound when
+// it isn't there
+getFileInfo :: (path: Path) -> FileInfo, error {
+    info: FileInfo;
+    cPath := path.toString().toCString();
+    // Without access to the data, which getting the information doesn't need. Backup semantics open folders too
+    handle := windows.CreateFileA(cPath, 0, windows.FileShareAll, null, windows.OpenExisting,
+        windows.FileFlagBackupSemantics | windows.FileFlagOpenReparsePoint, null);
+    cPath.free();
+    if handle as u64 == windows.InvalidHandle {
+        if !exists(path) {
+            return info, errors.make("Can't get the information of %: it isn't there", path, kind: NotFound);
+        }
+        return info, errors.make("Can't get the information of %", path, kind: IOError);
+    }
+    data: windows.FileInformation;
+    got := windows.GetFileInformationByHandle(handle, &data);
+    windows.CloseHandle(handle);
+    if !got {
+        return info, errors.make("Can't get the information of %", path, kind: IOError);
+    }
+
+    info.attributes = attributesOf(data.attributes);
+    if !info.isDirectory() {
+        info.size = ((data.sizeHigh as i64) << 32) | data.sizeLow as i64;
+    }
+    info.created   = timeOf(data.creationTime[0], data.creationTime[1]);
+    info.accessed  = timeOf(data.lastAccessTime[0], data.lastAccessTime[1]);
+    info.modified  = timeOf(data.lastWriteTime[0], data.lastWriteTime[1]);
+    info.linkCount = data.numberOfLinks as int;
+    info.fileId    = ((data.fileIndexHigh as u64) << 32) | data.fileIndexLow as u64;
+    info.volumeId  = data.volumeSerialNumber as u64;
+    return info, null;
+}
+
+// The FileAttributes of Windows' FILE_ATTRIBUTE_ bits
+@private
+attributesOf :: (bits: u32) -> FileAttributes {
+    result: FileAttributes;
+    if bits & 0x1 != 0      { result |= .readOnly; }
+    if bits & 0x2 != 0      { result |= .hidden; }
+    if bits & 0x4 != 0      { result |= .system; }
+    if bits & 0x10 != 0     { result |= .directory; }
+    if bits & 0x20 != 0     { result |= .archive; }
+    if bits & 0x40 != 0     { result |= .device; }
+    if bits & 0x100 != 0    { result |= .temporary; }
+    if bits & 0x200 != 0    { result |= .sparse; }
+    if bits & 0x400 != 0    { result |= .symlink; }
+    if bits & 0x800 != 0    { result |= .compressed; }
+    if bits & 0x1000 != 0   { result |= .offline; }
+    if bits & 0x2000 != 0   { result |= .notContentIndexed; }
+    if bits & 0x4000 != 0   { result |= .encrypted; }
+    if bits & 0x8000 != 0   { result |= .integrityStream; }
+    if bits & 0x10000 != 0  { result |= .virtual; }
+    if bits & 0x20000 != 0  { result |= .noScrubData; }
+    if bits & 0x40000 != 0  { result |= .recallOnOpen; }
+    if bits & 0x80000 != 0  { result |= .pinned; }
+    if bits & 0x100000 != 0 { result |= .unpinned; }
+    if bits & 0x400000 != 0 { result |= .recallOnDataAccess; }
+    return result;
+}
+
+// The time of a FILETIME: 100 nanoseconds since January 1, 1601, in two halves
+@private
+timeOf :: (low: u32, high: u32) -> time.Time {
+    ticks := (((high as i64) << 32) | low as i64) - 116444736000000000;
+    seconds := ticks / 10000000;
+    rest := ticks % 10000000;
+    if rest < 0 {   // Before 1970
+        seconds -= 1;
+        rest += 10000000;
+    }
+    return time.fromUnix(seconds, rest * 100);
+}
+
+//
+// Folders
+//
+
+// Whether the path is a folder
+isDirectory :: (path: Path) -> bool {
+    cPath := path.toString().toCString();
+    attributes := windows.GetFileAttributesA(cPath);
+    cPath.free();
+    return attributes != windows.InvalidAttributes && (attributes & windows.FileAttributeDirectory) != 0;
+}
+
 // Makes the folder, if it isn't there. Its parent folder must be there. null when it is there afterwards
-makeDir :: (path: string) -> error {
-    cPath := path.toCString();
+makeDirectory :: (path: Path) -> error {
+    cPath := path.toString().toCString();
     made := windows.CreateDirectoryA(cPath, null);
     cPath.free();
     if made || windows.GetLastError() == windows.ErrorAlreadyExists { return null; }
     return fileError("Can't make the folder", path);
 }
 
-// Whether the path is a folder
-isDirectory :: (path: string) -> bool {
-    cPath := path.toCString();
-    attributes := windows.GetFileAttributesA(cPath);
+// Makes the folder and the folders it is in that aren't there yet, like mkdir -p, e.g os.makeDirectoryAll("build/debug/obj").
+// null when it is there afterwards
+makeDirectoryAll :: (path: Path) -> error {
+    text := path.toString();
+    for c, i in text {
+        if (c == '/' || c == '\\') && i > 0 && text[i - 1] != ':' && text[i - 1] != '/' && text[i - 1] != '\\' {
+            parent := text.slice(0, i) as Path;
+            if !isDirectory(parent) {
+                err := makeDirectory(parent);
+                if err != null { return err; }
+            }
+        }
+    }
+    return makeDirectory(path);
+}
+
+// Removes the folder, which must be empty. os.NotFound when it isn't there, an os.IOError when it has files in it
+removeDirectory :: (path: Path) -> error {
+    if !isDirectory(path) { return errors.make("Can't remove the folder %: it isn't there", path, kind: NotFound); }
+    cPath := path.toString().toCString();
+    removed := windows.RemoveDirectoryA(cPath);
     cPath.free();
-    return attributes != windows.InvalidAttributes && (attributes & windows.FileAttributeDirectory) != 0;
+    if removed { return null; }
+    if windows.GetLastError() == windows.ErrorDirNotEmpty {
+        return errors.make("Can't remove the folder %: it isn't empty", path, kind: IOError);
+    }
+    return errors.make("Can't remove the folder %", path, kind: IOError);
 }
 
 // The names of the files and folders in a folder, sorted, without . and .. An error when it isn't a folder, e.g
-// os.NotFound. The names are allocated with mem.allocate
-listDir :: (path: string) -> [..]string, error {
+// os.NotFound. The names are allocated with mem.allocate. path.join(name) is the path of one
+listDirectory :: (path: Path) -> [..]string, error {
     names: [..]string;
     if !isDirectory(path) {
         return names, errors.make("Can't list %: it isn't a folder", path, kind: NotFound);
@@ -190,47 +489,147 @@ listDir :: (path: string) -> [..]string, error {
     return names, null;
 }
 
-fileExists :: (path: string) -> bool {
-    file := openFile(path, "rb");
-    if file == null {
-        return false;
+//
+// Paths
+//
+
+// The path of a file or a folder, e.g build/debug/out.exe. Both / and \ are separators. A string written in the program is
+// one, e.g os.readFile("config.txt"), and another string is made one with a cast, e.g args[1] as os.Path. Its methods work
+// on the text only, and don't look at the files
+Path :: newtype string;
+
+// The parts joined with /, without a double separator where two meet, e.g os.joinPath("build", "debug", "out.exe") is
+// build/debug/out.exe. Empty parts are left out
+joinPath :: (first: Path, parts: ...string) -> Path {
+    return joinParts(first.toString(), ...parts);
+}
+
+// The path as a string, e.g for the methods of strings
+toString :: method (path: Path) -> string {
+    return path as string;
+}
+
+// The path with the parts after it, like os.joinPath, e.g os.getCurrentDirectory().join("build", "out.exe")
+join :: method (path: Path, parts: ...string) -> Path {
+    return joinParts(path.toString(), ...parts);
+}
+
+// The last part of the path, e.g out.exe of build/debug/out.exe, and debug of build/debug/
+getBaseName :: method (path: Path) -> string {
+    text := path.toString();
+    end := trimmedEnd(text);
+    start := end;
+    while start > 0 && !isSeparator(text[start - 1]) {
+        start -= 1;
     }
-    fclose(file);
-    return true;
+    if start == end && end > 0 {
+        return text.slice(0, end);   // Only separators, e.g /
+    }
+    return text.slice(start, end);
 }
 
-// Removes the file. An error when it couldn't be, e.g os.NotFound
-removeFile :: (path: string) -> error {
-    if !fileExists(path) { return errors.make("Can't remove %: it isn't there", path, kind: NotFound); }
-    cPath := path.toCString();
-    result := remove(cPath);
-    cPath.free();
-    if result == 0 { return null; }
-    return fileError("Can't remove", path);
+// The path without its last part, e.g build/debug of build/debug/out.exe. . when there is no folder in it, e.g of out.exe,
+// and / of /out.exe
+getDirectoryName :: method (path: Path) -> Path {
+    text := path.toString();
+    end := trimmedEnd(text);
+    i := end;
+    while i > 0 && !isSeparator(text[i - 1]) {
+        i -= 1;
+    }
+    if i == 0 { return "."; }
+    // The separators before the last part, but not the one of the root, e.g / or C:/
+    folderEnd := i - 1;
+    while folderEnd > 0 && isSeparator(text[folderEnd - 1]) {
+        folderEnd -= 1;
+    }
+    if folderEnd == 0 || text[folderEnd - 1] == ':' {
+        return text.slice(0, folderEnd + 1) as Path;
+    }
+    return text.slice(0, folderEnd) as Path;
 }
 
-// Renames or moves the file. An error when it couldn't be, e.g os.NotFound
-renameFile :: (oldPath: string, newPath: string) -> error {
-    if !fileExists(oldPath) { return errors.make("Can't rename %: it isn't there", oldPath, kind: NotFound); }
-    cOld := oldPath.toCString();
-    cNew := newPath.toCString();
-    result := rename(cOld, cNew);
-    cOld.free();
-    cNew.free();
-    if result == 0 { return null; }
-    return fileError("Can't rename", oldPath);
+// The extension of the last part of the path with its dot, e.g .sd of src/main.sd and .gz of logs.tar.gz. Empty when it
+// has none, also for a name that starts with its only dot, e.g .gitignore
+getExtension :: method (path: Path) -> string {
+    name := path.getBaseName();
+    i := name.len - 1;
+    while i > 0 {
+        if name[i] == '.' {
+            return name.slice(i);
+        }
+        i -= 1;
+    }
+    return "";
+}
+
+// The path with another extension, e.g main.exe of ("main.sd" as os.Path).withExtension(".exe"). It is added when there
+// is none, and an empty one removes it
+withExtension :: method (path: Path, extension: string) -> Path {
+    text := path.toString();
+    old := path.getExtension();
+    if old.len > 0 && trimmedEnd(text) == text.len {
+        text = text.slice(0, text.len - old.len);
+    }
+    if extension.len > 0 && extension[0] != '.' {
+        return fmt.sprint("%.%", text, extension) as Path;
+    }
+    return fmt.sprint("%%", text, extension) as Path;
+}
+
+// Whether the path starts at the root rather than at the current directory, e.g /usr, C:\Saad or \\server\share
+isAbsolute :: method (path: Path) -> bool {
+    text := path.toString();
+    if text.len > 0 && isSeparator(text[0]) { return true; }
+    return text.len >= 3 && text[1] == ':' && isSeparator(text[2]);
 }
 
 @private
-openFile :: (path: string, mode: c.string) -> *void {
-    cPath := path.toCString();
+joinParts :: (first: string, parts: ...string) -> Path {
+    sb := fmt.newStringBuilder(64);
+    sb.addString(first);
+    for part in parts {
+        if part.len == 0 { continue; }
+        text := part;
+        if sb.cursor > 0 {
+            endsWithSeparator   := isSeparator(sb.buffer[sb.cursor - 1]);
+            startsWithSeparator := isSeparator(text[0]);
+            if endsWithSeparator && startsWithSeparator {
+                text = text.slice(1);
+            } else if !endsWithSeparator && !startsWithSeparator {
+                sb.addChar('/');
+            }
+        }
+        sb.addString(text);
+    }
+    return sb.toString() as Path;
+}
+
+@private
+isSeparator :: (c: u8) -> bool {
+    return c == '/' || c == '\\';
+}
+
+// Where the path ends without its separators at the end, but not before the first character
+@private
+trimmedEnd :: (text: string) -> i64 {
+    end := text.len;
+    while end > 1 && isSeparator(text[end - 1]) {
+        end -= 1;
+    }
+    return end;
+}
+
+@private
+openFile :: (path: Path, mode: c.string) -> *void {
+    cPath := path.toString().toCString();
     file := fopen(cPath, mode);
     cPath.free();
     return file;
 }
 
 @private
-writeToFile :: (path: string, text: string, mode: c.string) -> bool {
+writeToFile :: (path: Path, text: string, mode: c.string) -> bool {
     file := openFile(path, mode);
     if file == null {
         return false;

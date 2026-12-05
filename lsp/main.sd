@@ -6,9 +6,11 @@
 //   * the outline of a file (document symbols) and the symbols of the workspace
 //   * completion, signature help and semantic tokens
 //   * rename, and a quick fix for the missing cases of a switch
+//   * formatting with 'saad fmt', e.g when the editor saves a file
 //
 // Build it with 'saad build lsp/main.sd'. Usage: saad-lsp [--compiler path/to/saad]
 
+import cli;
 import rpc;
 import source;
 import project;
@@ -17,6 +19,7 @@ import fmt;
 import os;
 import io;
 import time;
+import thread;
 
 Document :: struct {
     uri:     string;
@@ -33,7 +36,7 @@ projects:  [..]project.Project;
 texts:     Map<string, source.Text>;  // Files that are not open, read from disk. By key
 owners:    Map<string, string>;       // The program (the key of its main file) a file is part of, once it is known. By key
 
-generation    := 0;       // Goes up when a document changes, so the projects know they are out of date
+generation    := 0;       // Goes up when a document changes. The projects it can change are out of date (see changed)
 compiler      := "saad";
 workspaceRoot := "";      // A path, or empty
 overlayFolder := "";
@@ -42,54 +45,74 @@ shuttingDown  := false;
 changedKey    := "";      // A document that changed, and whose program is checked when no more messages are waiting
 changedPath   := "";
 
+@cli.Options(name: "saad-lsp", about: "The Saad language server, which editors talk to over stdin and stdout")
+Options :: struct {
+    @cli.Arg(help: "The saad compiler it runs")
+    compiler: ?string;
+}
+
 main :: () {
-    args := os.args();
-    for arg, i in args {
-        if arg == "--compiler" && i + 1 < args.count {
-            compiler = args[i + 1];
-        }
+    options, usage := cli.parseArguments<Options>();
+    if usage != null {
+        fmt.print("%", usage.message);
+        os.exit(2);
     }
+    compiler = options.compiler ?? compiler;
     setupOverlayFolder();
     rpc.log(fmt.sprint("Started. The compiler is %", compiler));
 
     while true {
+        // While nothing waits to be read: check the program of a change (while typing, a change comes after the other,
+        // so it is checked once they stop), and wait for a check that runs on a thread, while looking for messages
+        if !io.hasInput() && (changedKey != "" || job != null || waiting.count > 0) {
+            if changedKey != "" {
+                key := changedKey;
+                changedKey = "";
+                refresh(key, changedPath);
+            }
+            if job != null && jobDone() {
+                finishJob();
+            }
+            if job == null {
+                startWaiting();
+            }
+            if job != null {
+                thread.sleep(2);
+            }
+            continue;
+        }
+
         message, ok := rpc.read();
         if !ok {
             break;
         }
         handle(message);
-
-        // While typing, a change comes after the other. The program is checked once they stop
-        if changedKey != "" && !io.hasInput() {
-            key := changedKey;
-            changedKey = "";
-            refresh(key, changedPath);
-        }
     }
     stop();  // The input ended
 }
 
 handle :: (m: rpc.Message) {
     switch m.name {
-        case "initialize"                { initialize(m); }
-        case "initialized"               { }
-        case "shutdown"                  { shuttingDown = true; rpc.respond(m.id, "null"); }
-        case "exit"                      { stop(); }
-        case "textDocument/didOpen"      { didOpen(m.params); }
-        case "textDocument/didChange"    { didChange(m.params); }
-        case "textDocument/didSave"      { didSave(m.params); }
-        case "textDocument/didClose"     { didClose(m.params); }
-        case "textDocument/definition"   { definition(m); }
-        case "textDocument/references"   { references(m); }
-        case "textDocument/hover"        { hover(m); }
+        case "initialize"              { initialize(m); }
+        case "initialized"             { }
+        case "shutdown"                { shuttingDown = true; rpc.respond(m.id, "null"); }
+        case "exit"                    { stop(); }
+        case "textDocument/didOpen"    { didOpen(m.params); }
+        case "textDocument/didChange"  { didChange(m.params); }
+        case "textDocument/didSave"    { didSave(m.params); }
+        case "textDocument/didClose"   { didClose(m.params); }
+        case "textDocument/definition" { definition(m); }
+        case "textDocument/references" { references(m); }
+        case "textDocument/hover"      { hover(m); }
         case "textDocument/documentSymbol" { documentSymbols(m); }
-        case "workspace/symbol"          { workspaceSymbols(m); }
-        case "textDocument/completion"   { completion(m); }
+        case "workspace/symbol"        { workspaceSymbols(m); }
+        case "textDocument/completion" { completion(m); }
         case "textDocument/signatureHelp" { signatureHelp(m); }
         case "textDocument/semanticTokens/full" { semanticTokens(m); }
         case "textDocument/prepareRename" { prepareRename(m); }
-        case "textDocument/rename"       { rename(m); }
-        case "textDocument/codeAction"   { codeActions(m); }
+        case "textDocument/rename"     { rename(m); }
+        case "textDocument/codeAction" { codeActions(m); }
+        case "textDocument/formatting" { formatting(m); }
         else {
             if rpc.isRequest(m) {
                 rpc.fail(m.id, rpc.MethodNotFound, fmt.sprint("% is not supported", m.name));
@@ -117,15 +140,15 @@ initialize :: (m: rpc.Message) {
     }
     rpc.log(fmt.sprint("The workspace is '%'. The compiler is %", workspaceRoot, compiler));
 
-    capabilities := "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":false}},\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"],\"retriggerCharacters\":[\",\"]},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":%,\"tokenModifiers\":%},\"full\":true},\"renameProvider\":{\"prepareProvider\":true},\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}}";
+    capabilities := "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":false}},\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"],\"retriggerCharacters\":[\",\"]},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":%,\"tokenModifiers\":%},\"full\":true},\"renameProvider\":{\"prepareProvider\":true},\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]},\"documentFormattingProvider\":true}";
     capabilities = fmt.sprint(capabilities, json.encode(TokenTypes), json.encode(TokenModifiers));
-    rpc.respond(m.id, fmt.sprint("{\"capabilities\":%,\"serverInfo\":{\"name\":\"saad-lsp\",\"version\":\"0.3.0\"}}", capabilities));
+    rpc.respond(m.id, fmt.sprint("{\"capabilities\":%,\"serverInfo\":{\"name\":\"saad-lsp\",\"version\":\"0.4.1\"}}", capabilities));
 }
 
 // The editor asks the server to end after asking it to shut down. Otherwise the server ends with an error
 stop :: () {
     for doc in documents {
-        _ := os.removeFile(doc.overlay); // It may not be there
+        _ := os.removeFile(doc.overlay as os.Path); // It may not be there
     }
     if shuttingDown {
         os.exit(0);
@@ -168,11 +191,11 @@ didOpen :: (params: json.Value) {
         doc = documents.indexRef(documents.count - 1);
     }
     doc.text    = source.newText(item.get("text").asString().copy());
-    onDisk, notRead := os.readFile(path);
+    onDisk, notRead := os.readFile(path as os.Path);
     doc.unsaved = notRead != null || onDisk != doc.text.text;
     onDisk.free();
     doc.written = false;
-    generation += 1;
+    changed(doc.key);
 
     refresh(doc.key, doc.path);
 }
@@ -190,7 +213,7 @@ didChange :: (params: json.Value) {
     doc.text    = source.newText(changes.at(changes.length() - 1).get("text").asString().copy());
     doc.unsaved = true;
     doc.written = false;
-    generation += 1;
+    changed(doc.key);
 
     // Checked in main when no more messages are waiting. Another document that changed before is checked now
     if changedKey != "" && changedKey != doc.key {
@@ -208,7 +231,7 @@ didSave :: (params: json.Value) {
     if doc != null {
         doc.unsaved = false;
     }
-    generation += 1;
+    changed(key);
     if changedKey == key {
         changedKey = "";
     }
@@ -220,10 +243,33 @@ didClose :: (params: json.Value) {
     key := source.keyOf(source.pathOf(uri));
     for doc, i in documents {
         if doc.key == key {
-            _ := os.removeFile(doc.overlay); // It may not be there
+            _ := os.removeFile(doc.overlay as os.Path); // It may not be there
             documents.removeAt(i);
-            generation += 1;
+            changed(key);
             return;
+        }
+    }
+}
+
+// A document changed, was saved or closed: the projects whose index it can change are out of date, and only those, so
+// that e.g the standard library isn't indexed again when a file of the program changes. Those are the projects that
+// have the file, the ones in whose folder it is (a file can join a namespace of the program), the standard library for
+// a file of it, and the ones with errors, as an error can leave a file out of the index
+changed :: (key: string) {
+    generation += 1;
+    std := isInStandardLibrary(key);
+    for p, i in projects {
+        canChange := p.fileNumber(key) >= 0 || p.index.diagnostics.count > 0 || !p.isUpToDate();
+        if !canChange {
+            if p.options == AllStd {
+                canChange = std;
+            } else {
+                folder := source.keyOf(source.folderOf(p.root));
+                canChange = folder != "" && key.startsWith(fmt.sprint("%/", folder));
+            }
+        }
+        if canChange {
+            projects.indexRef(i).changedAt = generation;
         }
     }
 }
@@ -238,12 +284,107 @@ findDocument :: (key: string) -> *Document {
 }
 
 // Checks the program of the file again, and the other programs that have it, and sends their diagnostics
+// A file that is known to be part of a program is checked on a thread, so the editor's requests are answered
+// meanwhile, e.g formatting the file when it is saved. A file seen for the first time is placed in its program first,
+// which checks it now
 refresh :: (key: string, path: string) {
+    known := false;
+    for p, i in projects {
+        if !p.retired && p.fileNumber(key) >= 0 {
+            known = true;
+            if !waiting.contains(i as int) {
+                waiting.add(i as int);
+            }
+        }
+    }
+    if known {
+        return;
+    }
     projectFor(key, path);
     for p, i in projects {
         if !p.retired && p.fileNumber(key) >= 0 {
             update(i);
         }
+    }
+}
+
+//
+// Checking on a thread
+//
+
+// A run of 'saad index' on a thread
+Job :: struct {
+    command: string;
+    output:  string;
+    code:    int;
+    done:    bool;
+    lock:    thread.Mutex;
+}
+
+job:       *Job = null;
+jobThread: thread.Thread;
+jobProject    := -1;
+jobGeneration := 0;
+jobWatch: time.Stopwatch;
+waiting:  [..]int;       // Projects to check on the thread
+
+runJob :: (j: *Job) {
+    text, code := os.output(j.command);
+    j.lock.lock();
+    j.output = text;
+    j.code   = code;
+    j.done   = true;
+    j.lock.unlock();
+}
+
+jobDone :: () -> bool {
+    job.lock.lock();
+    done := job.done;
+    job.lock.unlock();
+    return done;
+}
+
+// Starts checking the next project that waits and isn't up to date
+startWaiting :: () {
+    while waiting.count > 0 {
+        i := waiting[0];
+        waiting.removeAt(0);
+        p := projects.indexRef(i);
+        if p.isUpToDate() || p.retired {
+            continue;
+        }
+        j := new(Job, heapAllocator());
+        j.command     = p.indexCommand(compiler, overlayOptions());
+        jobProject    = i;
+        jobGeneration = generation;
+        jobWatch      = time.startStopwatch();
+        t, err := thread.spawn(runJob, j);
+        if err != null {
+            // Then it is checked now
+            rpc.log(fmt.sprint("A thread couldn't be started: %", err.message));
+            freeMemory(j, sizeof(Job), heapAllocator());
+            update(i);
+            continue;
+        }
+        job = j;
+        jobThread = t;
+        return;
+    }
+}
+
+// Waits for the check on the thread, and reads what it wrote
+finishJob :: () {
+    jobThread.join();
+    j := job;
+    job = null;
+    p := projects.indexRef(jobProject);
+    ok := p.readIndex(j.output, j.code, j.command);
+    p.generation = jobGeneration;  // A change while it ran makes it out of date again
+    texts.clear();
+    freeMemory(j, sizeof(Job), heapAllocator());
+    if ok {
+        rpc.log(fmt.sprint("Indexed % in % ms on a thread: % files, % symbols, % references, % diagnostics", p.root, jobWatch.milliseconds() as int, p.index.files.count, p.index.symbols.count, p.index.references.count, p.index.diagnostics.count));
+        publishDiagnostics(p);
     }
 }
 
@@ -299,7 +440,7 @@ projectFor :: (key: string, path: string) -> int {
             break;
         }
         candidate := fmt.sprint("%/main.sd", folder);
-        if source.keyOf(candidate) != key && os.fileExists(candidate) {
+        if source.keyOf(candidate) != key && os.fileExists(candidate as os.Path) {
             i := projectOf(candidate);
             update(i);
             if projects[i].fileNumber(key) >= 0 {
@@ -376,8 +517,12 @@ projectOf :: (root: string) -> int {
 
 // Indexes the project again if a document changed since it was indexed, and sends its diagnostics
 update :: (i: int) {
+    // A check on a thread is finished first, as a request waits for an index that is up to date anyway
+    if job != null {
+        finishJob();
+    }
     p := projects.indexRef(i);
-    if p.generation == generation {
+    if p.isUpToDate() {
         return;
     }
 
@@ -400,7 +545,7 @@ overlayOptions :: () -> string {
             continue;
         }
         if !doc.written {
-            documents.indexRef(d).written = os.writeFile(doc.overlay, doc.text.text) == null;
+            documents.indexRef(d).written = os.writeFile(doc.overlay as os.Path, doc.text.text) == null;
         }
         sb.add(" --overlay \"%=%\"", doc.path, doc.overlay);
     }
@@ -480,7 +625,7 @@ textOf :: (key: string, path: string) -> *source.Text {
         return &doc.text;
     }
     if !texts.has(key) {
-        text, _ := os.readFile(path);   // A file that isn't there is empty
+        text, _ := os.readFile(path as os.Path);   // A file that isn't there is empty
         texts.set(key, source.newText(text));
     }
     return texts.indexRef(key);
@@ -608,7 +753,10 @@ hover :: (m: rpc.Message) {
     }
     p := projects.indexRef(place.program);
 
-    text := fmt.sprint("```saad\n%\n```", signatureOf(p, sym));
+    // The attributes above the signature, as they are written, e.g @Route("/posts")
+    signature := signatureOf(p, sym);
+    if sym.attributes != "" { signature = fmt.sprint("%\n%", sym.attributes, signature); }
+    text := fmt.sprint("```saad\n%\n```", signature);
     if sym.doc != "" {
         text = fmt.sprint("%\n\n%", text, sym.doc);
     }
@@ -732,7 +880,7 @@ workspaceSymbols :: (m: rpc.Message) {
     // Without an open file, the program of the workspace
     if projects.count == 0 && workspaceRoot != "" {
         main := fmt.sprint("%/main.sd", workspaceRoot);
-        if os.fileExists(main) {
+        if os.fileExists(main as os.Path) {
             update(projectOf(main));
         }
     }
@@ -948,7 +1096,7 @@ signatureHelp :: (m: rpc.Message) {
 //
 
 TokenTypes     :: ["namespace", "type", "struct", "enum", "enumMember", "function", "method", "property", "variable", "parameter", "typeParameter", "operator"];
-TokenModifiers :: ["declaration", "readonly", "overloaded"];
+TokenModifiers :: ["declaration", "readonly", "overloaded", "defaultLibrary"];
 
 // The index of the token type of a kind of symbol in TokenTypes
 tokenType :: (kind: string) -> int {
@@ -1116,9 +1264,9 @@ isName :: (text: string) -> bool {
 }
 
 Keywords :: ["if", "else", "for", "while", "in", "switch", "case", "return", "defer", "try", "catch", "throw", "break", "continue", "struct", "union", "interface", "enum", "enumflags", "newtype", "default", "operator",
-             "method", "import", "use", "namespace", "extern", "as", "new", "assert", "typeof", "sizeof", "true", "false",
-             "null", "self", "int", "uint", "float", "bool", "string", "any", "void", "u8", "u16", "u32", "u64", "i8", "i16",
-             "i32", "i64", "f32", "f64"];
+    "method", "import", "use", "namespace", "extern", "as", "new", "assert", "typeof", "sizeof", "true", "false",
+    "null", "self", "int", "uint", "float", "bool", "string", "any", "void", "u8", "u16", "u32", "u64", "i8", "i16",
+    "i32", "i64", "f32", "f64"];
 
 //
 // Code actions: the missing cases of a switch
@@ -1289,17 +1437,24 @@ semanticTokens :: (m: rpc.Message) {
     p    := projects.indexRef(i);
     file := p.fileNumber(key);
 
+    // The files of the standard library. Its names get the modifier defaultLibrary, so a theme can color them apart
+    // from the program's own names, like Xcode does
+    library: [..]bool;
+    for k in p.keys {
+        library.add(isInStandardLibrary(k));
+    }
+
     tokens: [..]Token;
     for sym in p.index.symbols {
         if sym.file == file {
-            tokens.add(tokenOf(sym.nameRange, &sym, 1));
+            tokens.add(tokenOf(sym.nameRange, &sym, 1, isFromLibrary(library.elements(), sym.file)));
         }
     }
     for ref in p.index.references {
         if ref.file == file {
             sym := p.symbol(ref.symbol);
             if sym != null {
-                tokens.add(tokenOf(ref.range, sym, 0));
+                tokens.add(tokenOf(ref.range, sym, 0, isFromLibrary(library.elements(), sym.file)));
             }
         }
     }
@@ -1332,12 +1487,20 @@ semanticTokens :: (m: rpc.Message) {
         sb.add("%,%,%,%,%", t.line - lastLine, deltaStart, end - start, t.kind, t.modifiers);
         lastLine  = t.line;
         lastStart = start;
-        written  += 1;
+        written += 1;
     }
     rpc.respond(m.id, fmt.sprint("{\"data\":[%]}", sb.toString()));
 }
 
-tokenOf :: (r: project.Range, sym: *project.Symbol, declaration: int) -> Token {
+// If a symbol is declared in a file of the standard library
+isFromLibrary :: (library: []bool, file: int) -> bool {
+    if file < 0 || file >= library.count {
+        return false;
+    }
+    return library[file];
+}
+
+tokenOf :: (r: project.Range, sym: *project.Symbol, declaration: int, fromLibrary: bool) -> Token {
     t: Token;
     t.line  = r.start.line;
     t.start = r.start.character;
@@ -1353,6 +1516,9 @@ tokenOf :: (r: project.Range, sym: *project.Symbol, declaration: int) -> Token {
     if sym.kind == "operator" {
         t.modifiers += 4;  // overloaded: an operator of the program, e.g the + of a + b of two Vec2, which VS Code colors like a function
     }
+    if fromLibrary {
+        t.modifiers += 8;  // defaultLibrary
+    }
     return t;
 }
 
@@ -1367,4 +1533,76 @@ sortTokens :: (tokens: []Token) {
         }
         tokens[j + 1] = t;
     }
+}
+
+//
+// Formatting
+//
+
+// Formats a document with 'saad fmt', e.g when the editor saves it. The text the editor has is formatted, also when it
+// isn't saved. The edit replaces only the lines that change, so the cursor and the folds stay where they are
+formatting :: (m: rpc.Message) {
+    path := source.pathOf(m.params.get("textDocument").get("uri").asString());
+    doc := findDocument(source.keyOf(path));
+    if doc == null {
+        rpc.respond(m.id, "[]");
+        return;
+    }
+
+    overlayCount += 1;
+    file := fmt.sprint("%/saad-lsp-format-%-%.sd", overlayFolder, time.now().unix(), overlayCount);
+    if os.writeFile(file as os.Path, doc.text.text) != null {
+        rpc.respond(m.id, "[]");
+        return;
+    }
+    formatted, code := os.output(fmt.sprint("\"%\" fmt --stdout \"%\"", compiler, file));
+    _ := os.removeFile(file as os.Path);
+    if code != 0 {
+        // e.g a string that doesn't end. The diagnostics show it
+        rpc.log(fmt.sprint("% isn't formatted, as saad fmt failed", path));
+        rpc.respond(m.id, "[]");
+        return;
+    }
+    rpc.respond(m.id, formattingEdits(doc.text.text, formatted));
+}
+
+// The edit from one text to the other, as JSON: the lines between the lines that are the same at the start and at the end
+formattingEdits :: (before: string, after: string) -> string {
+    if before == after {
+        return "[]";
+    }
+    a := linesOf(before);
+    b := linesOf(after);
+    first := 0;
+    while first < a.count && first < b.count && a[first] == b[first] {
+        first += 1;
+    }
+    same := 0;
+    while same < a.count - first && same < b.count - first && a[a.count - 1 - same] == b[b.count - 1 - same] {
+        same += 1;
+    }
+
+    sb: fmt.StringBuilder;
+    for i in first..b.count - same {
+        sb.addString(b[i]);
+    }
+    text := sb.toString();
+    return fmt.sprint("[{\"range\":{\"start\":{\"line\":%,\"character\":0},\"end\":{\"line\":%,\"character\":0}},\"newText\":%}]",
+        first, a.count - same, json.encode(text));
+}
+
+// The lines of a text, each with its \n, but the last one has none when the text doesn't end with one
+linesOf :: (text: string) -> [..]string {
+    lines: [..]string;
+    start := 0;
+    for ch, i in text {
+        if ch == '\n' {
+            lines.add(text.slice(start as int, (i + 1) as int));
+            start = i + 1;
+        }
+    }
+    if start < text.len {
+        lines.add(text.slice(start as int));
+    }
+    return lines;
 }

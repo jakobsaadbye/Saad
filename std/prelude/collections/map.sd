@@ -1,0 +1,239 @@
+namespace collections;
+
+// A hash table and its entries. Its keys have a method hash (hash.sd), and are compared with ==
+
+Entry :: struct <K, V> {
+    key:   K;
+    value: V;
+    hash:  u64;
+}
+
+// A hash table. The entries are kept in the order they were added, so iterating a map always gives the same order.
+// ages := ["alice": 31, "bob": 27]; is a Map<string, int>
+Map :: struct <K, V> {
+    entries:   [..]Entry<K, V>; // In the order they were added
+    slots:     [..]i64;         // Open addressing table. 0 is an empty slot, otherwise the index of an entry + 1. The count is a power of two
+    count:     i64;
+    allocator: Allocator;       // Null until it has memory: then the allocator of the thread, which it keeps
+
+    // Adds the key with the value, or changes the value if the key is already there
+    set :: method * (key: K, value: V) {
+        hash := key.hash();
+        slot := self.findSlot(key, hash);
+        if slot != -1 {
+            self.entries[self.slots[slot] - 1].value = value;
+            return;
+        }
+        self.addEntry(key, value, hash);
+    }
+
+    // The value of the key, or 'fallback' if the key is not there
+    get :: method (key: K, fallback: V) -> V {
+        index := self.indexOfKey(key);
+        if index == -1 {
+            return fallback;
+        }
+        return self.entries[index].value;
+    }
+
+    // The value of the key, or empty if the key is not there, e.g ages.tryGet("bob") ?? 0
+    tryGet :: method (key: K) -> ?V {
+        index := self.indexOfKey(key);
+        if index == -1 {
+            return null;
+        }
+        return self.entries[index].value;
+    }
+
+    has :: method (key: K) -> bool {
+        return self.indexOfKey(key) != -1;
+    }
+
+    // Removes the key. Returns false if it was not there. The other entries keep their order
+    remove :: method * (key: K) -> bool {
+        index := self.indexOfKey(key);
+        if index == -1 {
+            return false;
+        }
+        self.entries.removeAt(index);
+        self.count -= 1;
+        self.rebuildSlots(self.slots.count);
+        return true;
+    }
+
+    isEmpty :: method () -> bool {
+        return self.count == 0;
+    }
+
+    keys :: method () -> [..]K {
+        result: [..]K;
+        result.reserve(self.count);
+        for entry in self.entries {
+            result.add(entry.key);
+        }
+        return result;
+    }
+
+    values :: method () -> [..]V {
+        result: [..]V;
+        result.reserve(self.count);
+        for entry in self.entries {
+            result.add(entry.value);
+        }
+        return result;
+    }
+
+    //
+    // Order. The map iterates its entries in the order they were added, and these change it. The slots point to the
+    // entries by their index, so each one puts the entries in the slots again. That is why a Map has its own sortBy,
+    // reverse and swap: those methods of slices would move the entries of m.elements() and leave the slots behind
+    //
+
+    // Sorts the entries by their values with <, smallest first, or largest first when reverse is true, e.g
+    // counts.sortByValue(reverse: true) for the most common words first. Only for values that have <
+    sortByValue :: method * (reverse: bool = false) {
+        self.sortBy((a, b) => a.value < b.value, reverse);
+    }
+
+    // Sorts the entries by their keys with <, like sortByValue
+    sortByKey :: method * (reverse: bool = false) {
+        self.sortBy((a, b) => a.key < b.key, reverse);
+    }
+
+    // Sorts the entries with less, which is true when a goes before b, e.g by a member of the values:
+    // users.sortBy((a, b) => a.value.age < b.value.age)
+    sortBy :: method * (less: (Entry<K, V>, Entry<K, V>) -> bool, reverse: bool = false) {
+        self.entries.sortBy(less, reverse);
+        self.rebuildSlots(self.slots.count);
+    }
+
+    // Reverses the order of the entries
+    reverse :: method * () {
+        self.entries.reverse();
+        self.rebuildSlots(self.slots.count);
+    }
+
+    // Swaps the entries at the indexes i and j in the order of the map
+    swap :: method * (i: i64, j: i64) {
+        self.entries.swap(i, j);
+        self.rebuildSlots(self.slots.count);
+    }
+
+    // Makes room for 'count' entries, so that adding them doesn't need to allocate
+    reserve :: method * (count: i64) {
+        capacity: i64 = 8;
+        while capacity * 7 < count * 10 {
+            capacity *= 2;
+        }
+        if capacity > self.slots.count {
+            self.rebuildSlots(capacity);
+        }
+        if self.allocator == null { self.allocator = currentAllocator(); }
+        self.entries.allocator = self.allocator;
+        self.entries.reserve(count);
+    }
+
+    // Removes all the entries, but keeps the memory
+    clear :: method * () {
+        self.entries.clear();
+        self.count = 0;
+        for *slot in self.slots {
+            *slot = 0;
+        }
+    }
+
+    // Gives back the memory of the map. The map is empty afterwards
+    free :: method * () {
+        self.entries.free();
+        self.slots.free();
+        self.count = 0;
+    }
+
+    // The collection protocol
+    index :: method (key: K) -> V {
+        index := self.indexOfKey(key);
+        assert(index != -1); // The key is not in the map. Use get() or tryGet() for keys that might not be there
+        return self.entries[index].value;
+    }
+
+    // m[key] = value adds the key if it is not there
+    indexRef :: method * (key: K) -> *V {
+        index := self.indexOfKey(key);
+        if index == -1 {
+            empty: V;
+            index = self.addEntry(key, empty, key.hash());
+        }
+        return &self.entries[index].value;
+    }
+
+    elements :: method () -> []Entry<K, V> {
+        return self.entries.elements();
+    }
+
+    // The index of the entry with the key, or -1
+    indexOfKey :: method (key: K) -> i64 {
+        slot := self.findSlot(key, key.hash());
+        if slot == -1 {
+            return -1;
+        }
+        return self.slots[slot] - 1;
+    }
+
+    // The slot of the key, or -1 if the key is not there
+    findSlot :: method (key: K, hash: u64) -> i64 {
+        if self.slots.count == 0 {
+            return -1;
+        }
+
+        mask := (self.slots.count - 1) as u64;
+        slot := (hash & mask) as i64;
+        while self.slots[slot] != 0 {
+            entry := &self.entries[self.slots[slot] - 1];
+            if entry.hash == hash && entry.key == key {
+                return slot;
+            }
+            slot = ((slot as u64 + 1) & mask) as i64;
+        }
+        return -1;
+    }
+
+    addEntry :: method * (key: K, value: V, hash: u64) -> i64 {
+        if (self.count + 1) * 10 > self.slots.count * 7 {
+            capacity := self.slots.count * 2;
+            if capacity < 8 {
+                capacity = 8;
+            }
+            self.rebuildSlots(capacity);
+        }
+
+        if self.allocator == null { self.allocator = currentAllocator(); }
+        self.entries.allocator = self.allocator;
+        self.entries.add(Entry<K, V>{key, value, hash});
+        self.count += 1;
+        self.placeEntry(self.entries.count - 1);
+        return self.entries.count - 1;
+    }
+
+    placeEntry :: method * (index: i64) {
+        mask := (self.slots.count - 1) as u64;
+        slot := (self.entries[index].hash & mask) as i64;
+        while self.slots[slot] != 0 {
+            slot = ((slot as u64 + 1) & mask) as i64;
+        }
+        self.slots[slot] = index + 1;
+    }
+
+    // Puts every entry in a slot again, in a table of 'capacity' slots
+    rebuildSlots :: method * (capacity: i64) {
+        if self.allocator == null { self.allocator = currentAllocator(); }
+        self.slots.allocator = self.allocator;
+        self.slots.clear();
+        self.slots.reserve(capacity);
+        for i in 0..capacity {
+            self.slots.add(0);
+        }
+        for i in 0..self.entries.count {
+            self.placeEntry(i);
+        }
+    }
+}

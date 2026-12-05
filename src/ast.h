@@ -50,7 +50,6 @@ typedef enum AstKind {
     AST_DIRECTIVE,
     AST_IMPORT,
     AST_EXTERN,
-    AST_ASSERT,
     AST_RETURN,
     AST_DEFER,
     AST_TRY,
@@ -135,6 +134,7 @@ typedef enum AstFlags {
     AST_FLAG_THROWS_ON_ERROR                       = 1 << 12, // A call that gives an error which isn't taken, e.g 'text := os.readFile(p);'. The error is thrown
     AST_FLAG_OPERAND_CHECKED                       = 1 << 13, // An operand of an operator of its own, which was checked before the call that replaces the operator. It isn't checked again
     AST_FLAG_WARNED                                = 1 << 14, // A warning was given about it, so that an expression that is checked again doesn't warn twice
+    AST_FLAG_DECL_IN_PROGRESS                      = 1 << 15, // A declaration that check_declaration_of() checks. Met again while checking it, its value uses itself
 } AstFlags;
 
 typedef struct Ast {
@@ -170,8 +170,17 @@ typedef struct AstFile {
     Namespace   *ns;               // The namespace declared with 'namespace a.b;' at the top of the file, or NULL
     DynamicArray referenced_roots; // of char*. First names of qualified names e.g the 'math' in math.sin(x), so that their namespaces get loaded
     int          check_state;      // 0 not checked, 1 being checked, 2 checked. Files can use each other
+    bool         scope_prepared;     // The names it sees are in its scope: its namespace, imports and uses (prepare_file_scope)
+    bool         scope_ok;
+    bool         methods_registered; // Its methods are on their types (register_methods_early)
+    int         *line_starts;      // Where each line of text starts, made when first needed (see line_starts_of)
+    int          line_count;
+    int          std_state;        // Whether it is a file of the standard library, for the index: 0 not known yet, 1 it is, 2 it isn't
     Pos          ns_name_start; // The name in 'namespace a.b;', for an editor
     Pos          ns_name_end;
+    int          number;           // The order it was found in, from 0 for the main file. Makes names unique, see local_identity_of()
+    int          local_type_count; // The structs and enums declared in its functions so far, for their identities
+    int          value_count;      // The $value names made so far, see parse_multi_assignment
 } AstFile;
 
 // A namespace e.g 'game.physics'. Any number of files, in any folders, can declare that they are in it with 'namespace game.physics;'
@@ -180,6 +189,7 @@ typedef struct Namespace {
     DynamicArray paths;       // of char*. The files declaring the namespace
     DynamicArray files;       // of *AstFile. The parsed files of the namespace
     bool         is_standard; // Declared by the standard library. Other files cannot join it
+    bool         queued;      // Its files are queued to be parsed already (parse_all_files)
 } Namespace;
 
 typedef enum ImportKind {
@@ -195,9 +205,11 @@ typedef struct AstImport {
     char    *string;
     char    *resolved_path;
     AstFile *imported_file;
-    bool     is_prelude; // The import of std/prelude/collections.sd that every file gets. A file's own declarations win over the ones it imports
+    bool     is_prelude; // An import of the prelude that every file gets, e.g 'use collections;'. A file's own declarations win over the ones it imports
     bool     failed;     // The file or namespace wasn't found. It is reported, and left out (drop_failed_import in compiler.c)
     bool     declarations_imported; // Its declarations are in the scope of the file, before the imported file is checked. See check_file()
+    bool     names_added; // The names it gives the file are in its scope, e.g the m of 'import math as m;'. See add_import_names()
+    bool     names_ok;
     bool     declarations_ok;
 
     ImportKind kind;
@@ -344,6 +356,14 @@ typedef struct AstBlock {
     AstFunctionDefn *enclosing_function; // The function this scope was made in or null if in global scope
     AstStruct       *belongs_to_struct;        // If the scope is a struct scope, this is set to that struct
     int           scope_number; // Only for debug purposes
+
+    // A hash table of the names of identifiers, to find one without going through all of them: a file scope gets every
+    // name of the namespaces it uses. Made when it is first needed, and kept up to date as names are added at the end
+    // (see find_identifier_in_scope). Slots hold an index into identifiers, plus one, or 0 when empty
+    int          *lookup;
+    int           lookup_capacity;  // A power of two
+    int           lookup_count;     // The identifiers that are in it: the first lookup_count
+    void         *lookup_items;     // identifiers.items when they were put in it. Another one is another array
 } AstBlock;
 
 typedef struct AstStruct {
@@ -502,13 +522,9 @@ typedef struct AstFunctionCall {
 typedef struct AstExprStmt {
     AstExpr  head;
     AstExpr *expr;
+    AstBlock *lowered;   // Set for assert(...) of the prelude: what is checked and lowered instead (check_assert_call)
 } AstExprStmt;
 
-
-typedef struct AstAssert {
-    Ast      head;
-    AstExpr *expr;
-} AstAssert;
 
 typedef struct AstTypeof {
     AstExpr  head;
@@ -985,6 +1001,7 @@ typedef struct CompilerConfig {
     bool               use_llvm;           // Make the program with LLVM instead of the x64 backend: 'saad build --llvm'
     int                opt_level;          // The -O of LLVM with --llvm, 2 when it isn't given
     char              *caller_directory;   // Where saad was started. 'saad run' runs the program there
+    char              *output_path;        // The program to write: --out, absolute. NULL for ./build/out.exe (or out.o)
     int                program_argc;       // The arguments after '--' of 'saad run main.sd -- a b', for the program
     const char       **program_argv;
 } CompilerConfig;

@@ -1,0 +1,14 @@
+// The methods written inside a generic struct of a namespace are seen wherever the type is: this file only imports the
+// namespace that gives a generic_box.Box, not generic_box itself, and calls its methods
+import generic_maker;
+
+twice :: (x: int) -> int { return x * 2; }
+
+main :: () {
+    box := generic_maker.makeBox(21);
+    assert(box.get() == 21);
+    box.set(4);
+    assert(box.get() == 4);
+    doubled := box.map(twice);
+    assert(doubled.get() == 8);
+}

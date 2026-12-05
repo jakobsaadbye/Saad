@@ -2,6 +2,182 @@
 
 What changed in each version of Saad: the language, the compiler, the standard library and the tools. The newest is first.
 
+## Unreleased
+
+* A big struct is also passed by reference when the caller takes the address of the local elsewhere, e.g
+  `b.bump(); b.sum();` with `bump :: method (b: *Big)`, or `p := &b`. What matters now is that the address is never
+  kept (stored outside the function's locals, returned, or given to a function that keeps it); the compiler then checks
+  that nothing changes the local between the argument copy and the call, or through another argument of the call
+  (`src/ir_args.c`, `tests/big_arguments.sd`)
+* A struct (or array) bigger than 16 bytes that a function only reads is passed by reference: the function reads it
+  where the caller has it, without a copy. One that the function changes is copied once, on entry, instead of twice (by
+  the caller and by the function). The compiler proves it on the IR of the whole program (`src/ir_args.c`): the function
+  never writes through the parameter or keeps its address, and the caller's value is a local whose address isn't given
+  away, so nothing changes it during the call. Calls through function pointers and interfaces, and C functions, still
+  get a copy (docs/backend.md, `tests/big_arguments.sd`)
+* A method written inside a generic struct of a namespace is seen wherever the type is, like one of a struct that isn't
+  generic. It was taken for an extension method of the namespace, so e.g `db.posts.where(...)` of `dbms.Table<T>` needed
+  `import dbms;`, and `examples/blog` didn't build (`tests/generic_methods_seen.sd`)
+* `assert` is a function of the prelude, in `std/prelude/assert.sd`, instead of a keyword, and takes a message:
+  `assert(user.age >= 18, "only adults")`. A failed assert says what it compared: the text of the condition, and for a
+  comparison the values of its two sides, which are worked out once:
+
+  ```
+  Panic: Assertion failed: xs.count == 3
+      left:  2
+      right: 3
+  ```
+
+  The compiler gives a statement `assert(...)` of the prelude the text and the values (`check_assert_call()`), and the
+  failure is reported by `assertFailed` of assert.sd, which is left out of traces, so the place of the assert is still
+  first (docs/errors.md, `tests/assert.sd`)
+* A return can give the values of a call that gives several together with other values, e.g
+  `return grid.fromIndex(index), true;` in a function that returns `(int, int, bool)`, or `return pair(), pair();`
+  (`tests/return_values_of_calls.sd`)
+* `List.filled(count, value)` makes a list of `count` copies of a value, and `xs.fill(value)` makes every value of a list
+  the value. Lists in the value get memory of their own for each element, so a grid is one line:
+  `grid := List.filled(n, List.filled(n, false));` (docs/collections.md)
+* A hover in the editor shows the attributes of a declaration above its signature, as they are written, e.g
+  `@Route("/posts")` of a function, `@attribute` of a struct or `@json.Field(name: "id")` of a member. `saad index`
+  gives them with each symbol (docs/lsp.md)
+* The methods on slices work on a collection through a pointer too, e.g `self.sort()` in a method of the collection, or
+  `p.sort()` of a `*List<int>`: it was "'sort' is not a member", and `self.elements().sort()` was needed
+* Completion on `self.` in a method of a generic struct, e.g of `List<T>`, gives its members and methods (it gave
+  nothing), and the methods on slices that it offers on a collection say that they work on its `elements()`
+* The collections of the prelude are the namespace `collections`, a file for each: `std/prelude/collections/list.sd`,
+  `map.sd`, `optional.sd`, `hash.sd` and `interfaces.sd`, instead of one `collections.sd`. Every file has them as if it
+  had `use collections;`: its own declarations and its uses win over them, and `collections.List<int>` names one with
+  its namespace. `allocateNew` and `allocateCopy` (of `new`) are in `allocator.sd`, and the helpers of enums in `any.sd`
+* A namespace that a file uses wins over the prelude, whichever comes first, e.g an `Entry` of its own
+* `toList()` and `toSlice()` on fixed arrays, slices and lists: a copy that can grow, and a view
+* A slice of a constant array is of a copy: `Nums.sort()` of a constant `Nums :: [5, 4, 6];` crashed, as the
+  constant is in read-only memory. It sorts a copy now, and the constant doesn't change
+* docs/arrays_slices_lists.md: what tells a fixed array, a slice and a list apart, and how to go from one to another
+* A function of a generic struct that doesn't use the struct's type parameters can be called on the generic struct
+  itself, e.g `List.makeStatic<int>()` with `makeStatic :: <U>(...) -> List<U>` inside `List :: struct <T>`. One that
+  uses `T` still needs type arguments, e.g `List<int>.make()`, and the error says which parameter it uses
+  (docs/generics.md, `tests/generic_struct_functions.sd`)
+* Where a method can be called has a rule of its own, which doesn't depend on the order of the files (docs/namespaces.md):
+  a method declared with its type is seen wherever the type is, and one that another namespace declares (an extension,
+  e.g `xz :: method (v: raylib.Vector3)` in a namespace game) is seen in that namespace and where it is imported or used.
+  Every method is put on its type before anything is checked: a method on a type of a `use` or an import could be
+  missing in another file of the namespace, depending on the names of the files
+* A file only sees its own namespace, its imports and the prelude. It also saw the declarations of the files that were
+  parsed before it, e.g a function of a namespace it didn't import
+* The x64 backend takes about half the time: the labels of the code of a function have no names (they aren't in the
+  program), runs of instructions are one item of the assembler until a jump or a label, and the live intervals are
+  ordered by counting their starts instead of with qsort. aov: x64 codegen 0.110 s -> 0.062 s, the same program
+* The files are parsed on several threads, as many as the computer has processors (`saad build --threads N` for
+  another number). They are parsed in waves: the main file, then all the files it uses at once, then the files those
+  use, and so on. Each file is parsed with a parser of its own, and the main thread takes the files over in the order
+  they were found, so the program and its errors are the same with any number of threads. aov parses in 26 ms instead
+  of 48 ms on 4 cores
+* The report of `saad build` gives the time on the wall on Linux too, so the parse on several threads shows
+* Two enums of the same name in two namespaces are two enums, e.g a `Kind` in `game` and one in `ui`. It was "Compiler
+  Error: Found an existing enum definition for Kind"
+* The x64 backend makes the machine code directly: x64_emit.c gives the assembler each instruction as an opcode and its
+  operands, instead of writing assembly text that the assembler then read again. The programs are the same, byte for
+  byte, and a build takes less time, e.g 0.18 s instead of 0.32 s for `examples/blog/server.sd`. `build/out.asm` is only
+  written with `saad build --dump` now, as a listing that `x64_assemble()` can read again (docs/backend.md)
+* `os` names: the functions that give information start with `get`, and names aren't shortened.
+  `os.makeDir` is `os.makeDirectory` and `os.listDir` is `os.listDirectory`
+* `os.Path`, a newtype of `string` for paths, which the functions of `os` take and give. A string written in the program is
+  one, e.g `os.readFile("config.txt")`, and another string is cast, e.g `args[1] as os.Path`. Its methods: `join`,
+  `getBaseName`, `getDirectoryName`, `getExtension`, `withExtension`, `isAbsolute` and `toString`, and `os.joinPath`
+* New in `os`: `getCurrentDirectory`, `setCurrentDirectory`, `getExecutablePath`, `getHomeDirectory`, `getTempDirectory`,
+  `getProcessorCount`, `exists`, `copyFile`, `makeDirectoryAll`, `removeDirectory` and `getFileInfo`. A `FileInfo` is the
+  same on Windows and Linux: the size, all of Windows' attributes (`os.FileAttributes`), the times it was made, read and
+  written, the number of links, and the ids of the file and its volume
+* A constant array of the values of an enum that is declared further down, or in a file of the namespace that is checked
+  later, had no size, so its elements read other data, e.g `Kinds :: [Kind.car, Kind.bus];` above `Kind :: enum {...}`
+* A constant whose value uses itself is an error instead of a crash of the compiler, e.g `A :: B; B :: A;`, or a constant
+  `Named :: [Named{...}];` above a struct of the same name
+* The files of a folder are read in the order of their names, so a program is compiled the same on Windows and Linux
+* `saad build` exits with 1 when the program has errors, like `saad check` (it was -1, which Windows gives as 0xFFFFFFFF)
+* `net`: a `listen` or `dial` that fails on Windows has the kind of its error again, e.g `net.InUse` or `net.Refused`
+* The tests run on many threads, each as a process of its own: `.\runtests.ps1 --threads 16`, with a summary and the
+  time at the end. `saad build --out <file>` writes the program there instead of `build/out.exe`
+* Newtypes: a string literal next to a newtype of a string is one, e.g `path == "out.exe"`, and a method of a newtype can be
+  called above where it is declared (docs/newtypes.md)
+
+## Update v0.26.0 - 22. Nov 2026
+
+* Reflection is easier to use, with fewer casts (docs/reflection.md):
+  * The descriptors `TypePointer`, `TypeArray`, `TypeEnum` and `TypeStruct` embed their `Type` (`@embed base: Type`), so
+    `structType.name` works and they are a `*Type` where one is wanted. `type.asStruct()`, `asEnum()`, `asArray()` and
+    `asPointer()` give them, or null for another kind. `TypePrimitive`, `TypePrimitiveKind` and `TypeAny` are gone: bool,
+    the numbers, string, void and any are a `Type`, and an integer is told apart by its size, `isSigned()` and `isChar()`.
+    `TypeArray.kind` is `arrayKind`
+  * Methods of `Type` for what libraries asked by hand: `isList()`, `isMap()`, `isSlice()`, `isSequence()`, `isInteger()`,
+    `isSigned()`, `isChar()`, `elementType()`, `pointee()`, `optionalType()`, `keyType()`, `valueType()`,
+    `integerRange()`, `member(name)`, `variant(name)` and `valueNamed(name)`. The compiler sets the new flags `isSigned`,
+    `isChar`, `isList` and `isMap`. `typeInfo<T>()` is the descriptor of a type
+  * Methods can be declared on `any`, and the prelude has methods that read and change a value through its type
+    (`std/prelude/any.sd`): `anyOf(&x)`, `to<T>()`, `ref<T>()`, `set(value)`, `toInt()`, `setInt(n)`, `setIntText(text)`,
+    `toFloat()`, `setFloat(f)`, `enumName()`, `setEnum(name)`, `addFlag(name)`, `count()`, `element(i)`, `add()`,
+    `resize(n)`, `entry(i)`, `put(key)`, `member(name)`, `memberAt(m)`, `deref()`, `allocate()`, `optional()`,
+    `setOptional()`, `clearOptional()`, `variant()`, `setVariant(name)` and `zero()` (`tests/reflection_values.sd`)
+  * They replace `TypeEnum.readValue`, `TypeStruct.optionalValue`, `setOptional`, `variantOf`, `setVariant`,
+    `isPrimitive` and `reflect.makeAny`. fmt, json, web, html, dbms, sqlite, cli and reflect use them, instead of their
+    own copies of reading integers, writing enums, the elements of lists and the layout of a Map
+  * `type.is<T>()` and `value.is<T>()` check a type by its descriptor instead of its name, so a struct of a program named
+    like `time.Time` isn't taken for one. The standard library and `attributeOf` check types like that, instead of
+    comparing `type.name` with a string or `typeof`
+  * The nodes of an expression tree have the type of their part, `ExprNode.type`, e.g `int` of `x.age`. dbms makes SQL of
+    the methods of texts and times only when they are called on a text or a `time.Time`, so a method `after` of another
+    type is an error of the query instead of a `>` (docs/expression_trees.md)
+
+## Update v0.25.1 - 22. Nov 2026
+
+* The parser of the command line is the namespace `cli`, with shorter names: `cli.parseArguments<Options>()`,
+  `@cli.Options`, `@cli.Arg`, `cli.Naming`, `cli.wasGiven(&options, &options.seed)`, `cli.parseArgumentsFrom<T>(...)`,
+  `cli.helpOf<T>()`, and the error kinds `cli.UsageError` and `cli.HelpRequested`. They were `os.parseCliArguments`,
+  `@os.CliOptions`, `@os.CliArg` and so on (`std/cli/cli.sd`)
+* The editor completes in the value of an attribute: the fields that aren't written yet in `@cli.Arg(|` or
+  `@json.Field(|`, and the values of an enum after `naming: .`. A `.` for a field of an optional enum, e.g
+  `naming: ?Naming`, completes its values too (`tools/linux/check_lsp.py`)
+
+## Update v0.25.0 - 22. Nov 2026
+
+* `os.parseCliArguments<T>()`: the arguments of the command line, read into a struct whose members are the options.
+  `botCount := 4;` is `--botCount 6` (or `=6`), a `bool` is a flag, an enum is given by the name of its value, an
+  optional is null when it isn't given, a list gets a value each time, and other members are left alone.
+  `@os.CliOptions(naming: .kebab)` names the options `--bot-count` (or `.snake`, `--bot_count`), and
+  `@os.CliArg` on a member gives its `help`, a `short` letter, another `name` or `naming`, `required`, `positional`, `min` and
+  `max`, or `skip`; `@os.CliOptions` on the struct gives what the program is `about`. `--help` prints the help, made
+  from the struct. A mistake is an `os.CliError` that says what is wrong, e.g `--botCount is from 1 to 8, not 9` or
+  `Unknown option '--bots' (did you mean --botCount?)`. `os.cliArgGiven(&options, &options.seed)` says if an option was
+  given rather than having its default. `os.parseCliArgumentsFrom<T>(arguments)` reads given arguments, e.g in a test (`std/os/cli.sd`, `tests/std/cli.sd`, docs/standard_library.md)
+* Attribute values on structs, e.g `@os.CliOptions(about: "...") Options :: struct {...}`, in `TypeStruct.attributes`,
+  and `type.attribute(&value)` gets one (docs/reflection.md, `tests/attributes.sd`)
+
+## Update v0.24.2 - 21. Nov 2026
+
+* The language server checks a program on a thread after a change or a save, so it answers the editor meanwhile. Saving
+  a file in VS Code waited for the check that had started when typing stopped, before it could format the file: with a
+  check of 1.5 seconds, formatting on save took 1.6 seconds, and now 16 ms. Requests that need the index, e.g hover,
+  wait for the check as before
+
+## Update v0.24.1 - 21. Nov 2026
+
+* `saad fmt` always lines up the members of a struct or union and the fields of a struct literal on lines of their own:
+  the types (or values) start one space after the longest name, also when they weren't lined up before. Lines that
+  start with an attribute are left out, and comment lines don't end the group (`tests/format/members.input`)
+
+## Update v0.24.0 - 21. Nov 2026
+
+* `saad fmt`: formats Saad code, so that all code looks alike. `saad fmt .` formats the `.sd` files of a folder and the
+  folders in it, `saad fmt --check .` only lists the files that aren't formatted (and fails if there are any), and
+  `saad fmt --stdout file.sd` writes the formatted file, e.g for an editor. Lines stay where they are; it sets the
+  indentation (4 spaces), the spaces between tokens, blank lines, and keeps what was lined up lined up. It works on the
+  tokens, not on the AST, so it is fast (the whole repository in 0.2 seconds) and formats code with errors of names and
+  types. As only the space between tokens changes, it can't change what a program does: the formatted text is lexed
+  again, and a file whose tokens would change is left as it is. See docs/formatting.md (`src/format.c`)
+* The language server formats (`textDocument/formatting`): it runs `saad fmt --stdout` on the text the editor has, also
+  when it isn't saved, and gives one edit of the lines that change, so the cursor stays. The VS Code extension (0.5.0)
+  formats a Saad file every time it is saved, as it turns on `editor.formatOnSave` for Saad
+* The code of the repository is formatted with `saad fmt`, and `tools/linux/runtests.sh` fails when it isn't
+
 ## Update v0.23.10 - 16. Nov 2026
 
 * A call with too many arguments, e.g `math.min(1, a, b)`, is an error, "Too many arguments to 'min': wanted 2, got 3".

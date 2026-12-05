@@ -11,9 +11,52 @@
 // A type's own method of the same name wins, e.g List has its own indexOf.
 //
 
-// Sorts the elements from smallest to largest with <
-sort :: method <T>(elements: []T) {
+// A new List with a copy of the elements, which can grow, e.g [3, 1, 2].toList(), or a part of a list as a list of its
+// own, list.slice(1, 3).toList(). It gets its memory from the allocator, null is the allocator of the thread
+toList :: method <T>(elements: []T, allocator: Allocator = null) -> [..]T {
+    result: [..]T;
+    result.allocator = allocator;
+    result.reserve(elements.count);
+    for element in elements {
+        result.add(element);
+    }
+    return result;
+}
+
+// The elements as a slice: a view of them, not a copy, e.g of a fixed array or a List. A change through the slice is a
+// change of the array or the list. A list's slice is good until the list grows, which can move its elements
+toSlice :: method <T>(elements: []T) -> []T {
+    return elements;
+}
+
+// Sorts the elements in place from smallest to largest with <, or from largest to smallest when reverse is true,
+// e.g scores.sort(reverse: true)
+sort :: method <T>(elements: []T, reverse: bool = false) {
     quickSort(elements, 0, elements.count - 1);
+    if reverse {
+        elements.reverse();
+    }
+}
+
+// A sorted copy of the elements, from smallest to largest with <, or from largest to smallest when reverse is true.
+// The elements themselves don't change, e.g [3, 1, 2].sorted() is [1, 2, 3] and [3, 1, 2].sorted(reverse: true) is
+// [3, 2, 1]. The list gets its memory from the allocator, null is the heap
+sorted :: method <T>(elements: []T, reverse: bool = false, allocator: Allocator = null) -> [..]T {
+    result := elements.toList(allocator);
+    result.sort(reverse);
+    return result;
+}
+
+// Sorts the elements in place with less, which is true when a goes before b, e.g for structs by a member:
+//
+//     users.sortBy((a, b) => a.age < b.age);
+//     users.sortBy((a, b) => a.name < b.name, reverse: true);
+//
+sortBy :: method <T>(elements: []T, less: (T, T) -> bool, reverse: bool = false) {
+    quickSortBy(elements, less, 0, elements.count - 1);
+    if reverse {
+        elements.reverse();
+    }
 }
 
 isSorted :: method <T>(elements: []T) -> bool {
@@ -130,6 +173,17 @@ findIndex :: method <T>(elements: []T, match: (T) -> bool) -> int {
     return -1;
 }
 
+unique :: method <T>(elements: []T, allocator: Allocator = null) -> [..]T {
+    result: [..]T;
+    result.allocator = allocator;
+    for element in elements {
+        if !result.contains(element) {
+            result.add(element);
+        }
+    }
+    return result;
+}
+
 // True if match is true for at least one element
 some :: method <T>(elements: []T, match: (T) -> bool) -> bool {
     return elements.findIndex(match) != -1;
@@ -156,15 +210,57 @@ countWhere :: method <T>(elements: []T, match: (T) -> bool) -> int {
     return n;
 }
 
+// quickSort with a function instead of <. It is a copy, so sort() doesn't pay for a call per comparison
+@private
+quickSortBy :: <T>(elements: []T, less: (T, T) -> bool, lo: i64, hi: i64) {
+    while hi - lo > 16 {
+        mid := lo + (hi - lo) / 2;
+        if less(elements[mid], elements[lo]) { elements.swap(mid, lo); }
+        if less(elements[hi], elements[lo])  { elements.swap(hi, lo); }
+        if less(elements[hi], elements[mid]) { elements.swap(hi, mid); }
+        pivot := elements[mid];
+
+        i := lo;
+        j := hi;
+        while i <= j {
+            while less(elements[i], pivot) { i += 1; }
+            while less(pivot, elements[j]) { j -= 1; }
+            if i <= j {
+                elements.swap(i, j);
+                i += 1;
+                j -= 1;
+            }
+        }
+
+        if j - lo < hi - i {
+            quickSortBy(elements, less, lo, j);
+            lo = i;
+        } else {
+            quickSortBy(elements, less, i, hi);
+            hi = j;
+        }
+    }
+
+    for i in lo + 1..hi + 1 {
+        value := elements[i];
+        j := i;
+        while j > lo && less(value, elements[j - 1]) {
+            elements[j] = elements[j - 1];
+            j -= 1;
+        }
+        elements[j] = value;
+    }
+}
+
 // Sorts elements[lo] to elements[hi]. Quicksort for big ranges, insertion sort for small ones
 @private
 quickSort :: <T>(elements: []T, lo: i64, hi: i64) {
     while hi - lo > 16 {
         // The median of three as the pivot, so sorted input isn't the worst case
         mid := lo + (hi - lo) / 2;
-        if elements[mid] < elements[lo]  { elements.swap(mid, lo);  }
-        if elements[hi]  < elements[lo]  { elements.swap(hi, lo);   }
-        if elements[hi]  < elements[mid] { elements.swap(hi, mid);  }
+        if elements[mid] < elements[lo] { elements.swap(mid, lo); }
+        if elements[hi] < elements[lo]  { elements.swap(hi, lo); }
+        if elements[hi] < elements[mid] { elements.swap(hi, mid); }
         pivot := elements[mid];
 
         i := lo;

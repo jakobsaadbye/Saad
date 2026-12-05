@@ -2,7 +2,7 @@
 //
 // Debug information of the x64 backend (saad build --debug): DWARF 4, which LLDB and GDB read on Windows and Linux,
 // and the unwind tables of Windows (.pdata, .xdata). It is written into extra sections of the assembled AsmObject,
-// after x64_assemble(), as then the addresses of the labels that x64_emit.c put in the code are known.
+// after the assembler is done (asm_end), as then the addresses of the labels that x64_emit.c put in the code are known.
 //
 //   * .debug_line    the line of each place in the code, from the marks of x64_emit.c (a label where the line or the
 //                    lexical scope changes)
@@ -382,6 +382,7 @@ static void dwarf_variable(DwarfWriter *w, X64DebugFunction *f, IrLocal *local, 
     OutBytes expression = {0};
     out_u8(&expression, 0x91);
     dwarf_sleb(&expression, local->slot >= 0 && local->slot < func->slots.count ? f->slot_offsets[local->slot] : 0);
+    if (local->by_reference) out_u8(&expression, 0x06);   // DW_OP_deref: the slot holds the address of the value
     dwarf_uleb(&w->info, expression.size);
     out_put(&w->info, expression.data, expression.size);
     free(expression.data);

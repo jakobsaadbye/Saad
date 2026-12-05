@@ -1,0 +1,2 @@
+# cmd finds the labels of goto reliably only in a batch file with CRLF line endings
+*.bat text eol=crlf

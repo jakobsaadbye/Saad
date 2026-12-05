@@ -4,6 +4,13 @@
 
 #define DEBUG_THERE_WERE_ERRORS 0
 
+// A method of a newtype that register_method_early() saw before the newtype was resolved. check_type_alias() registers it
+typedef struct PendingNewtypeMethod {
+    AstIdentifier  *newtype;
+    AstFile        *file;
+    AstDeclaration *decl;
+} PendingNewtypeMethod;
+
 typedef struct Typer {
     Parser *parser;
     ConstEvaluator *const_evaluator;
@@ -36,6 +43,7 @@ typedef struct Typer {
     int  struct_check_depth;          // How many struct definitions are currently being checked inside each other
     bool indexing_unused_generics;    // Checking the generics that nothing instantiates, for the index. See index_unused_generics()
 
+    TypeStruct *any_method_holder; // Holds the methods declared on any e.g 'toInt :: method (value: any) -> i64, bool'
     TypeStruct *primitive_method_holders[PRIMITIVE_COUNT]; // Holds the methods declared on each primitive type e.g 'hash :: method (x: int) -> u64'. See method_holder_of()
 
     bool checking_place; // Set before checking an expression that is used as a place e.g the left side of an assignment, so that xs[i] uses indexRef()
@@ -50,6 +58,7 @@ typedef struct Typer {
     DynamicArray anonymous_types; // of *Type. One anonymous struct or enum for each set of members e.g struct { age: int; }, so that the same members are the same type
 
     DynamicArray function_locals;       // of *AstIdentifier. The variables declared in the functions being checked, see warn_unused_locals()
+    DynamicArray pending_newtype_methods; // of PendingNewtypeMethod. Methods of newtypes that aren't resolved yet, see register_method_early()
     bool         plain_assignment_target; // Set while checking the place of 'x = value', which gives x a value without using it
 } Typer;
 
@@ -67,6 +76,7 @@ Type *check_struct_literal(Typer *typer, AstStructLiteral *struct_literal, Type 
 Type *check_enum_literal(Typer *typer, AstEnumLiteral *enum_literal, Type *ctx_type);
 Type *check_member_access(Typer *typer, AstMemberAccess * ma);
 bool  is_optional_type(Type *type);
+bool  is_standard_collection(Type *type, const char *name);
 Type *optional_inner_type(Type *type);
 int   optional_present_offset(Type *type);
 Type *check_optional_chain(Typer *typer, AstExpr *whole, AstMemberAccess *ma);
@@ -123,6 +133,8 @@ bool check_switch(Typer *typer, AstSwitch *sw);
 bool check_struct_defn(Typer *typer, AstStruct *ast_struct);
 bool import_declarations(Parser *parser, AstImport *import, AstFile *to_file);
 Type *make_newtype(Typer *typer, Type *base, AstIdentifier *ident);
+bool check_type_alias(Typer *typer, AstDeclaration *decl);
+bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl);
 static char *qualified_declaration_name(AstIdentifier *ident);
 void add_used_namespace(Typer *typer, AstFile *file, Namespace *ns);
 TypeStruct *instantiate_generic_struct(Typer *typer, TypeGenericInstance *instance);
@@ -159,8 +171,12 @@ AstIdentifier *resolve_qualified_name(Typer *typer, AstExpr *expr, bool *failed)
 AstIdentifier *lookup_type_identifier(Typer *typer, char *name, Ast *site);
 AstIdentifier *find_namespace_declaration(Namespace *ns, char *name);
 bool check_namespace_files(Typer *typer, Namespace *ns);
+bool add_import_names(Typer *typer, AstFile *file, AstImport *import);
+static bool add_import_names_once(Typer *typer, AstFile *file, AstImport *import);
+bool prepare_file_scope(Typer *typer, AstFile *file);
 bool is_declared_by(AstIdentifier *ident, AstFile *file);
 bool report_if_not_visible(Typer *typer, AstIdentifier *ident, Ast *site);
+bool report_if_extension_not_seen(Typer *typer, AstFunctionDefn *method, Ast *site);
 void report_if_deprecated(Typer *typer, AstIdentifier *ident, Ast *site);
 AstLiteral *make_resolved_identifier_literal(Typer *typer, AstIdentifier *ident, Ast *at);
 AstFunctionDefn *readonly_self_method(Typer *typer, AstExpr *expr);
@@ -379,27 +395,11 @@ bool check_file(Typer *typer, AstFile *ast_file) {
     typer->parser->current_file  = ast_file;
     typer->parser->current_scope = ast_file->scope;
 
-    if (ast_file->ns) {
-        bool ok = import_namespace_siblings(typer, ast_file);
-        if (!ok) return false;
-    }
-
-    bool all_ok = register_methods_early(typer, ast_file); // A method with an error is skipped
-
-    // The names of the imported files and used namespaces are in its scope before any of them is checked, as one of them
-    // can import this file back. E.g std/prelude/collections.sd as the main file: a file that it imports through others
-    // uses List<T>, whose 'allocator: Allocator' is looked up from collections.sd before its import of allocator.sd is checked
-    for (int i = 0; i < ast_file->imports.count; i++) {
-        AstImport *import = ((AstImport **)ast_file->imports.items)[i];
-        if (import->failed || import->declarations_imported) continue;
-        if (import->kind == IMPORT_USE && import->ns) {
-            add_used_namespace(typer, ast_file, import->ns); // e.g 'use c;' of allocator.sd
-            continue;
-        }
-        if (import->kind != IMPORT_FILE || !import->imported_file) continue;
-        import->declarations_imported = true;
-        import->declarations_ok       = import_declarations(typer->parser, import, ast_file);
-        if (!import->declarations_ok) all_ok = false;
+    // Done for every file before any is checked (prepare_program), unless the compiler checks only some, e.g for an editor
+    bool all_ok = prepare_file_scope(typer, ast_file);
+    if (!ast_file->methods_registered) {
+        ast_file->methods_registered = true;
+        if (!register_methods_early(typer, ast_file)) all_ok = false; // A method with an error is skipped
     }
 
     // The imports first, as the other files of the namespace, which are checked next, can use declarations of this one
@@ -427,6 +427,67 @@ bool check_file(Typer *typer, AstFile *ast_file) {
 
     ast_file->check_state = 2;
     return all_ok && !ast_file->has_syntax_errors;
+}
+
+// Puts the names that a file sees in its scope: the declarations of the other files of its namespace, those of the files
+// it imports, and the names that its imports and uses give. A file sees nothing else, but the prelude. Once per file
+bool prepare_file_scope(Typer *typer, AstFile *file) {
+    if (file->scope_prepared) return file->scope_ok;
+    file->scope_prepared = true;
+
+    AstFile  *current_file  = typer->current_file;
+    AstBlock *current_scope = typer->current_scope;
+    typer->current_file          = file;
+    typer->current_scope         = file->scope;
+    typer->parser->current_file  = file;
+    typer->parser->current_scope = file->scope;
+
+    bool ok = true;
+    if (file->ns && !import_namespace_siblings(typer, file)) ok = false;
+
+    // The imported files and namespaces aren't checked for this, as one of them can import this file back. E.g
+    // std/prelude/collections/list.sd as the main file: a file that it imports through others uses List<T>, whose
+    // 'allocator: Allocator' is looked up from list.sd before its import of allocator.sd is checked
+    for (int i = 0; i < file->imports.count; i++) {
+        AstImport *import = ((AstImport **)file->imports.items)[i];
+        if (import->failed) continue;
+        if (import->kind == IMPORT_FILE) {
+            if (!import->imported_file || import->declarations_imported) continue;
+            import->declarations_imported = true;
+            import->declarations_ok       = import_declarations(typer->parser, import, file);
+            if (!import->declarations_ok) ok = false;
+        } else if (import->ns) {
+            if (!add_import_names(typer, file, import)) ok = false;   // e.g 'use c;' of allocator.sd
+        }
+    }
+
+    typer->current_file          = current_file;
+    typer->current_scope         = current_scope;
+    typer->parser->current_file  = current_file;
+    typer->parser->current_scope = current_scope;
+    file->scope_ok = ok;
+    return ok;
+}
+
+// Before anything is checked, each file gets the names that it sees, and then every method of the program is put on its
+// type. So which methods a value has doesn't depend on the order the files are checked in. False when there were errors,
+// which are reported, and the checking goes on
+bool prepare_program(Typer *typer, DynamicArray files) {
+    bool ok = true;
+    for (int i = 0; i < files.count; i++) {
+        if (!prepare_file_scope(typer, ((AstFile **)files.items)[i])) ok = false;
+    }
+    for (int i = 0; i < files.count; i++) {
+        AstFile *file = ((AstFile **)files.items)[i];
+        if (file->methods_registered) continue;
+        file->methods_registered = true;
+        typer->current_file          = file;
+        typer->current_scope         = file->scope;
+        typer->parser->current_file  = file;
+        typer->parser->current_scope = file->scope;
+        if (!register_methods_early(typer, file)) ok = false;
+    }
+    return ok;
 }
 
 void dump_scope_levels(AstBlock *scope) {
@@ -529,13 +590,16 @@ bool is_prelude_identifier(Typer *typer, AstIdentifier *ident) {
     Parser *parser = typer->parser;
     AstFile *file  = ident->head.file;
     if (file == NULL) return false;
-    if (file == parser->collections_file) return true;
+    if (parser->collections_ns && file->ns == parser->collections_ns) return true;
+    if (file == parser->any_file) return true;
     if (file == parser->expression_trees_file) return true;
     if (file == parser->errors_file) return true;
+    if (file == parser->assert_file) return true;
     if (file == parser->allocator_file || file == parser->thread_blocks_file) return true;
     if (parser->runtime_file_path && strcmp(file->absolute_path, parser->runtime_file_path) == 0) return true;
     if (parser->builtin_string_file_path && strcmp(file->absolute_path, parser->builtin_string_file_path) == 0) return true;
     if (parser->slices_file_path && strcmp(file->absolute_path, parser->slices_file_path) == 0) return true;
+    if (parser->any_file_path && strcmp(file->absolute_path, parser->any_file_path) == 0) return true;
     return false;
 }
 
@@ -560,10 +624,12 @@ void add_used_identifier(Typer *typer, AstFile *file, AstIdentifier *ident) {
     if (existing->head.file == file) return;
     if (existing->flags & (IDENTIFIER_IS_IMPORTED_NAME | IDENTIFIER_IS_NAMESPACE)) return;
 
+    // A use wins over the prelude, whichever of them comes first
     if (is_prelude_identifier(typer, existing)) {
         replace_in_scope(file->scope, existing, ident);
         return;
     }
+    if (is_prelude_identifier(typer, ident)) return;
 
     if (existing->flags & IDENTIFIER_IS_AMBIGUOUS) {
         for (int i = 0; i < existing->ambiguous.count; i++) {
@@ -617,9 +683,7 @@ void add_used_namespace(Typer *typer, AstFile *file, Namespace *ns) {
 }
 
 bool check_namespace_import(Typer *typer, AstImport *import) {
-    Parser    *parser = typer->parser;
-    AstFile   *file   = typer->current_file;
-    Namespace *ns     = import->ns;
+    Namespace *ns = import->ns;
 
     Typer current_state = *typer;
     bool ok = check_namespace_files(typer, ns);
@@ -634,6 +698,23 @@ bool check_namespace_import(Typer *typer, AstImport *import) {
     } else {
         index_namespace_use((Ast *)import, import->path_start, import->path_end, ns, last_part);
     }
+
+    return add_import_names(typer, typer->current_file, import);
+}
+
+// The names an import of a namespace gives its file: the m of 'import math as m;', the sin of 'import math.sin;', or
+// every public declaration of math for 'use math;'. Once per import: before anything is checked (prepare_file_scope),
+// so the methods of the file can be put on types it imports, and again when the import is checked, which does nothing
+bool add_import_names(Typer *typer, AstFile *file, AstImport *import) {
+    if (import->names_added) return import->names_ok;
+    import->names_added = true;
+    import->names_ok    = add_import_names_once(typer, file, import);
+    return import->names_ok;
+}
+
+static bool add_import_names_once(Typer *typer, AstFile *file, AstImport *import) {
+    Parser    *parser = typer->parser;
+    Namespace *ns     = import->ns;
 
     if (import->kind == IMPORT_USE) {
         add_used_namespace(typer, file, ns);
@@ -660,7 +741,11 @@ bool check_namespace_import(Typer *typer, AstImport *import) {
         if (!is_poisoned_name(parser, import->name)) report_error_ast(parser, LABEL_ERROR, (Ast *)import, "'%s' is not declared in the namespace '%s'", import->name, ns->name);
         return false;
     }
-    if (!report_if_not_visible(typer, target, (Ast *)import)) return false;
+    AstFile *current = typer->current_file;
+    typer->current_file = file;
+    bool visible = report_if_not_visible(typer, target, (Ast *)import);
+    typer->current_file = current;
+    if (!visible) return false;
 
     AstIdentifier *ident = ast_allocate(parser, sizeof(AstIdentifier));
     memcpy(ident, target, sizeof(AstIdentifier));
@@ -835,18 +920,14 @@ TypeStruct *instantiate_generic_struct(Typer *typer, TypeGenericInstance *instan
     Parser *parser = typer->parser;
 
     // The standard collections e.g [..]T is List<T> are looked up in the standard library, even if a file has its own List
-    AstBlock *scope = typer->current_scope;
-    if (instance->is_standard) {
-        if (parser->collections_file == NULL) {
-            report_error_ast(parser, LABEL_ERROR, (Ast *)(instance), "Compiler Error: The standard collections are not loaded");
-            return NULL;
-        }
-        scope = parser->collections_file->scope;
+    if (instance->is_standard && parser->collections_ns == NULL) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)(instance), "Compiler Error: The standard collections are not loaded");
+        return NULL;
     }
 
     AstIdentifier *ident = NULL;
     if (instance->is_standard) {
-        ident = lookup_from_scope(parser, scope, instance->head.name);
+        ident = find_namespace_declaration(parser->collections_ns, instance->head.name);
     } else {
         ident = lookup_type_identifier(typer, instance->head.name, (Ast *)instance);
         if (ident == NULL && strchr(instance->head.name, '.')) return NULL; // Reported by lookup_type_identifier
@@ -1408,6 +1489,12 @@ TypeStruct *method_holder_of(Typer *typer, Type *type) {
         }
         return enum_type->method_holder;
     }
+    case TYPE_ANY: {
+        if (typer->any_method_holder == NULL) {
+            typer->any_method_holder = generate_empty_struct_type(typer->parser, "any");
+        }
+        return typer->any_method_holder;
+    }
     default:
         return NULL;
     }
@@ -1506,6 +1593,13 @@ bool register_generic_method(Typer *typer, AstFunctionDefn *generic) {
         }
     }
 
+    // A method with type parameters of its own on any e.g 'to :: method <T>(v: any) -> T, bool'
+    if (receiver_type && receiver_type->kind == TYPE_ANY) {
+        TypeStruct *holder = method_holder_of(typer, receiver_type);
+        generic->method_struct = holder;
+        return register_method(typer, generic, holder);
+    }
+
     if (receiver_type == NULL || receiver_type->kind != TYPE_GENERIC_INSTANCE) {
         report_error_ast(parser, LABEL_ERROR, receiver_type ? (Ast *)receiver_type : (Ast *)receiver, "The receiver of a generic method must be a slice []T, a struct or a generic struct, with the type parameters of the method as its type arguments");
         report_error_ast(parser, LABEL_HINT, NULL, "e.g set :: method <K, V>(m: *Map<K, V>, key: K, value: V)");
@@ -1563,6 +1657,28 @@ bool register_generic_method(Typer *typer, AstFunctionDefn *generic) {
     return register_method(typer, generic, generic_struct);
 }
 
+// The declaration of the type that a receiver names: e.g Vector3, in the scope of the file (also from 'use raylib;'), or
+// raylib.Vector3 of an imported namespace, or of any namespace by its full name. NULL when it isn't known
+static AstIdentifier *receiver_type_identifier(Typer *typer, AstFile *file, char *name) {
+    char *dot = strrchr(name, '.');
+    if (dot == NULL) return lookup_from_scope(typer->parser, file->scope, name);
+
+    size_t prefix_length = dot - name;   // Not strndup, which MinGW doesn't have
+    char  *prefix = malloc(prefix_length + 1);
+    memcpy(prefix, name, prefix_length);
+    prefix[prefix_length] = '\0';
+    Namespace *ns = NULL;
+    AstIdentifier *ns_ident = strchr(prefix, '.') ? NULL : lookup_from_scope(typer->parser, file->scope, prefix);
+    if (ns_ident && (ns_ident->flags & IDENTIFIER_IS_NAMESPACE)) ns = ns_ident->ns;   // e.g import math as m; ... m.Vec2
+    if (ns == NULL) ns = find_namespace(typer->parser, prefix);                      // e.g game.render.Vec2
+    free(prefix);
+    if (ns == NULL) return NULL;
+
+    AstIdentifier *ident = find_namespace_declaration(ns, dot + 1);
+    if (ident && (ident->flags & IDENTIFIER_IS_PRIVATE) && ns != file->ns) return NULL;   // Reported when it is checked
+    return ident;
+}
+
 // Adds the methods declared at the top-level of a file to their receiver structs before anything is checked, so that methods can
 // be called before they are declared. Methods on other receivers than a struct name, like *List<int>, are added when they are checked
 bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl) {
@@ -1587,7 +1703,7 @@ bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl) {
         if (receiver_type == NULL) continue;
 
         // Methods on primitive types e.g 'hash :: method (x: int) -> u64'
-        if (receiver_type->kind == TYPE_BOOL || receiver_type->kind == TYPE_INTEGER || receiver_type->kind == TYPE_FLOAT) {
+        if (receiver_type->kind == TYPE_BOOL || receiver_type->kind == TYPE_INTEGER || receiver_type->kind == TYPE_FLOAT || receiver_type->kind == TYPE_ANY) {
             TypeStruct *holder = method_holder_of(typer, receiver_type);
             if (holder == NULL) continue;
 
@@ -1598,7 +1714,15 @@ bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl) {
 
         if (receiver_type->kind != TYPE_NAME) continue;
 
-        AstIdentifier *type_ident = lookup_from_scope(typer->parser, file->scope, receiver_type->name);
+        AstIdentifier *type_ident = receiver_type_identifier(typer, file, receiver_type->name);
+        // A newtype that isn't resolved yet gets the method when it is (check_type_alias), so its methods can be called above
+        // where they are declared, like those of a struct. It can't be resolved now, e.g string isn't before the prelude is
+        if (type_ident && type_ident->decl && (type_ident->decl->flags & DECLARATION_NEWTYPE) && !(type_ident->flags & IDENTIFIER_IS_RESOLVED)) {
+            if (typer->pending_newtype_methods.capacity == 0) typer->pending_newtype_methods = da_init(8, sizeof(PendingNewtypeMethod));
+            PendingNewtypeMethod pending = {type_ident, file, decl};
+            da_append(&typer->pending_newtype_methods, pending);
+            continue;
+        }
         if (type_ident == NULL || type_ident->type == NULL) continue;
 
         TypeStruct *holder = NULL;
@@ -1607,6 +1731,9 @@ bool register_method_early(Typer *typer, AstFile *file, AstDeclaration *decl) {
             holder = (TypeStruct *)type_ident->type;
         }
         else if ((type_ident->flags & IDENTIFIER_IS_NAME_OF_ENUM) && type_ident->type->kind == TYPE_ENUM) {
+            holder = method_holder_of(typer, type_ident->type);
+        }
+        else if (type_ident->decl && (type_ident->decl->flags & DECLARATION_NEWTYPE) && type_ident->type->newtype) {
             holder = method_holder_of(typer, type_ident->type);
         }
         if (holder == NULL) continue;
@@ -2944,6 +3071,77 @@ bool report_if_not_visible(Typer *typer, AstIdentifier *ident, Ast *site) {
     return false;
 }
 
+// The file that declares the type of a method's receiver, or NULL for the types of the language, e.g int and string
+static AstFile *receiver_type_file(AstFunctionDefn *method) {
+    if (method->parameters.count == 0) return NULL;
+    Type *type = ((AstIdentifier **)method->parameters.items)[0]->type;
+    if (type && type->kind == TYPE_POINTER) type = ((TypePointer *)type)->pointer_to;
+    if (type == NULL) return NULL;
+    if (type->newtype) return type->newtype->head.file;
+    if (type->kind == TYPE_STRUCT) {
+        AstStruct *node = ((TypeStruct *)type)->node;
+        if (node && node->generic_struct) node = node->generic_struct;
+        return node ? node->head.file : NULL;
+    }
+    if (type->kind == TYPE_ENUM) {
+        AstIdentifier *ident = ((TypeEnum *)type)->identifier;
+        return ident ? ident->head.file : NULL;
+    }
+    return NULL;
+}
+
+// Two files in the same namespace, or the same file when it is in none
+static bool same_home(AstFile *a, AstFile *b) {
+    return a == b || (a && b && a->ns && a->ns == b->ns);
+}
+
+// If the file sees the declarations of the other: they are in the same namespace, or it imports or uses that namespace
+// (or the file, when it is in none)
+static bool file_sees(AstFile *file, AstFile *other) {
+    if (same_home(file, other)) return true;
+    for (int i = 0; i < file->imports.count; i++) {
+        AstImport *import = ((AstImport **)file->imports.items)[i];
+        if (import->failed) continue;
+        if (other->ns && import->ns == other->ns) return true;
+        if (!other->ns && import->imported_file == other) return true;
+    }
+    return false;
+}
+
+// A method declared with its type, in the same namespace, can be called wherever the type is. One that another
+// namespace declares, e.g 'xz :: method (v: raylib.Vector3)' in a namespace game, is an extension of the type: it is
+// called where that namespace is seen, in its own files and the files that import or use it. The prelude's methods
+// are seen everywhere
+bool report_if_extension_not_seen(Typer *typer, AstFunctionDefn *method, Ast *site) {
+    AstFunctionDefn *declared = method->generic_function ? method->generic_function : method;
+    AstFile *method_file = declared->head.head.file;
+    AstFile *from        = typer->current_file;
+    if (method_file == NULL || from == NULL || declared->identifier == NULL) return true;
+    if (is_prelude_identifier(typer, declared->identifier)) return true;
+
+    // A method written inside its struct is declared with its type, also one of a generic struct, whose receiver is
+    // then the type of the generic struct, e.g *Table<T>, which has no file of its own (receiver_type_file)
+    AstStruct *own = declared->self_struct;
+    if (own && own->generic_struct) own = own->generic_struct;
+    if (own && same_home(own->head.file, method_file)) return true;
+
+    AstFile *type_file = receiver_type_file(declared);
+    if (type_file && same_home(type_file, method_file)) return true;   // Declared with its type
+    if (file_sees(from, method_file)) return true;
+
+    const char *type_name = type_to_str(((AstIdentifier **)declared->parameters.items)[0]->type);
+    if (method_file->ns) {
+        report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is a method that the namespace '%s' gives %s, so it is only seen where '%s' is",
+                         declared->identifier->name, method_file->ns->name, type_name, method_file->ns->name);
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "Import the namespace, e.g 'import %s;'. A method declared with its type, in the same namespace, is seen wherever the type is", method_file->ns->name);
+    } else {
+        report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is a method that %s gives %s, so it is only seen in that file and the files that import it",
+                         declared->identifier->name, method_file->absolute_path, type_name);
+    }
+    report_error_ast(typer->parser, LABEL_NOTE, (Ast *)declared->identifier, "Here is the method");
+    return false;
+}
+
 // Warns about the use of a @deprecated declaration
 void report_if_deprecated(Typer *typer, AstIdentifier *ident, Ast *site) {
     AstIdentifier *decl = ident->imported_from ? ident->imported_from : ident;
@@ -3158,7 +3356,18 @@ bool check_declaration_of(Typer *typer, AstIdentifier *ident) {
         typer->enclosing_function = NULL;
     }
 
+    // Its value uses it, e.g 'Named :: [Named{"ada"}];' above a struct Named (a constant and a type of the same name),
+    // or 'A :: B; B :: A;'. Checking it again would never end
+    if (ident->decl->head.flags & AST_FLAG_DECL_IN_PROGRESS) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ident, "'%s' is used in its own value", ident->name);
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "If another declaration has the name '%s' too, e.g a type, give one of them another name", ident->name);
+        typer_restore_state(typer, saved_state);
+        return false;
+    }
+
+    ident->decl->head.flags |= AST_FLAG_DECL_IN_PROGRESS;
     bool ok = check_declaration(typer, ident->decl);
+    ident->decl->head.flags &= ~AST_FLAG_DECL_IN_PROGRESS;
     if (!ok) poison_declaration(typer->parser, ident->decl);
 
     DynamicArray stack = typer->enclosing_function_stack; // Might have been reallocated while checking
@@ -3260,6 +3469,21 @@ bool check_type_alias(Typer *typer, AstDeclaration *decl) {
     ident->flags |= IDENTIFIER_IS_RESOLVED | IDENTIFIER_IS_TYPE_ALIAS;
     decl->head.flags  |= AST_FLAG_IS_TYPE_CHECKED;
     ident->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
+
+    // The methods of the newtype that were seen before it was resolved
+    if (decl->flags & DECLARATION_NEWTYPE) {
+        for (int i = 0; i < typer->pending_newtype_methods.count; i++) {
+            PendingNewtypeMethod *pending = &((PendingNewtypeMethod *)typer->pending_newtype_methods.items)[i];
+            if (pending->newtype != ident) continue;
+            PendingNewtypeMethod method = *pending;
+            da_remove(&typer->pending_newtype_methods, i);
+            i -= 1;
+            AstFile *file = typer->current_file;
+            typer->current_file = method.file;
+            register_method_early(typer, method.file, method.decl);
+            typer->current_file = file;
+        }
+    }
     return true;
 }
 
@@ -3650,22 +3874,25 @@ check_identifiers_vs_values:
 }
 
 //
-// Optionals: ?T is Optional<T> from std/prelude/collections.sd
+// Optionals: ?T is Optional<T> from std/prelude/collections/optional.sd
 //
 
 bool is_optional_type(Type *type) {
+    return is_standard_collection(type, "Optional");
+}
+
+// An instance of the generic struct of the standard collections with the name, e.g List for a List<int>
+bool is_standard_collection(Type *type, const char *name) {
     if (type == NULL || type->kind != TYPE_STRUCT) return false;
     AstStruct *node = ((TypeStruct *)type)->node;
-    if (node == NULL || node->generic_struct == NULL || node->type_args.count != 1) return false;
+    if (node == NULL || node->generic_struct == NULL) return false;
     AstStruct *generic = node->generic_struct;
-    if (strcmp(generic->identifier->name, "Optional") != 0) return false;
+    if (strcmp(generic->identifier->name, name) != 0) return false;
 
-    // Only the one of the standard collections, not a struct of a program that has the same name
+    // Only the one of the standard collections, the namespace collections of the prelude, not a struct of a program
+    // that has the same name (a program can't add files to a namespace of the standard library)
     AstFile *file = generic->head.file;
-    if (file == NULL || file->absolute_path == NULL) return false;
-    size_t len = strlen(file->absolute_path);
-    const char *suffix = "collections.sd";
-    return len >= strlen(suffix) && strcmp(file->absolute_path + len - strlen(suffix), suffix) == 0;
+    return file && file->ns && file->ns->is_standard && strcmp(file->ns->name, "collections") == 0;
 }
 
 Type *optional_inner_type(Type *type) {
@@ -4066,6 +4293,56 @@ bool check_struct_constants(Typer *typer, AstStruct *ast_struct) {
 // Checks a constant of an instance of a generic struct where it is first used e.g List<int>.make(16), so that a constant
 // that doesn't work for some type arguments e.g 'Limit :: 10 as T' only fails where it is used with them. It is checked
 // where the generic struct is declared, outside of the function that uses it
+static bool is_letter_of_name(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// The type parameter of a generic struct, e.g T, that the text of the declaration mentions as a word, or NULL. By the
+// text, as the declaration of a generic struct isn't checked
+static char *declaration_uses_type_param(AstDeclaration *decl, DynamicArray type_params) {
+    AstFile *file = decl->head.file;
+    if (file == NULL || file->text == NULL) return NULL;
+    const char *text = file->text;
+    int start = decl->head.start.input_idx, end = decl->head.end.input_idx;
+    for (int i = 0; i < type_params.count; i++) {
+        char  *name   = ((AstIdentifier **)type_params.items)[i]->name;
+        size_t length = strlen(name);
+        for (int at = start; at + (int) length <= end; at++) {
+            if (strncmp(&text[at], name, length) != 0) continue;
+            bool before = at > 0 && is_letter_of_name(text[at - 1]);
+            bool after  = is_letter_of_name(text[at + length]);
+            if (!before && !after) return name;
+        }
+    }
+    return NULL;
+}
+
+// Checks a function of a generic struct that doesn't use its type parameters, in the scope of the generic struct, once
+static bool check_generic_struct_function(Typer *typer, AstStruct *generic, AstIdentifier *constant, Ast *site) {
+    AstDeclaration *decl = constant->decl;
+    if (decl->head.flags & AST_FLAG_IS_TYPE_CHECKED) return true;
+    if (decl->head.flags & AST_FLAG_HAS_ERRORS) return false;
+
+    Typer saved_state = *typer;
+    typer->current_file         = generic->head.file;
+    typer->parser->current_file = generic->head.file;
+    typer->current_scope        = generic->static_members;
+    typer->enclosing_function   = NULL;
+
+    bool ok = check_declaration(typer, decl);
+
+    DynamicArray stack = typer->enclosing_function_stack;
+    typer_restore_state(typer, saved_state);
+    typer->enclosing_function_stack = stack;
+    typer->inside_declaration       = saved_state.inside_declaration;
+
+    if (!ok) {
+        decl->head.flags |= AST_FLAG_HAS_ERRORS;
+        if (site) report_error_ast(typer->parser, LABEL_NOTE, site, "... while checking '%s' of '%s' for this use", constant->name, generic->identifier->name);
+    }
+    return ok;
+}
+
 static bool check_instance_constant(Typer *typer, AstStruct *instance, AstIdentifier *constant, Ast *site) {
     AstDeclaration *decl = constant->decl;
     if (!decl || (decl->head.flags & AST_FLAG_IS_TYPE_CHECKED)) return true;
@@ -4273,7 +4550,10 @@ bool check_struct_members(Typer *typer, AstStruct *ast_struct) {
     // The constants of an instance of a generic struct are checked where they are first used. See check_instance_constant()
     if (!ast_struct->generic_struct && !check_struct_constants(typer, ast_struct)) return false;
 
-    // The attributes of the members e.g @json.Field(name: "id")
+    // The attributes of the struct, e.g @os.CliOptions(about: "..."), and of its members, e.g @json.Field(name: "id")
+    for (int j = 0; j < ast_struct->identifier->attributes.count; j++) {
+        if (!check_attribute_value(typer, ((AstStructLiteral **)ast_struct->identifier->attributes.items)[j])) return false;
+    }
     for (int i = 0; i < members.count; i++) {
         AstIdentifier *member = ((AstIdentifier **)members.items)[i];
         for (int j = 0; j < member->attributes.count; j++) {
@@ -4314,6 +4594,19 @@ bool is_constant_value(AstExpr *expr) {
         for (int i = 0; i < lit->initializers.count; i++) {
             AstStructInitializer *init = ((AstStructInitializer **)lit->initializers.items)[i];
             if (!is_constant_value(init->value)) return false;
+        }
+        return true;
+    }
+    case AST_ARRAY_LITERAL: {
+        // A fixed array, or a slice whose elements are static data. Not a dynamic array or a collection, which are made
+        // with malloc when the program runs
+        AstArrayLiteral *lit = (AstArrayLiteral *)expr;
+        Type *type = expr->type;
+        if (!type || type->kind != TYPE_ARRAY) return false;
+        ArrayKind kind = ((TypeArray *)type)->array_kind;
+        if (kind != ARRAY_FIXED && kind != ARRAY_SLICE) return false;
+        for (int i = 0; i < lit->expressions.count; i++) {
+            if (!is_constant_value(((AstExpr **)lit->expressions.items)[i])) return false;
         }
         return true;
     }
@@ -4614,7 +4907,301 @@ AstEnumerator *enum_value_is_unique(AstEnum *ast_enum, int value) {
     return NULL;
 }
 
+// How a side of a comparison in an assert is worked out
+typedef enum AssertOperand {
+    ASSERT_VALUE,      // Once, into a hidden local, e.g xs.count
+    ASSERT_CONSTANT,   // Where it is written, as it has no effects and takes its type from the other side, e.g 5, "ada"
+    ASSERT_TAKES_TYPE, // Into a hidden local of the type of the other side, e.g .open, default, {1, 2}, .verbose | .color
+} AssertOperand;
+
+static AssertOperand assert_operand_kind(AstExpr *expr) {
+    switch (expr->head.kind) {
+    case AST_LITERAL: {
+        LiteralKind kind = ((AstLiteral *)expr)->kind;
+        return kind == LITERAL_IDENTIFIER || kind == LITERAL_NULL ? ASSERT_VALUE : ASSERT_CONSTANT;
+    }
+    case AST_ENUM_LITERAL:   return ((AstEnumLiteral *)expr)->explicit_type == NULL ? ASSERT_TAKES_TYPE : ASSERT_VALUE;
+    case AST_STRUCT_LITERAL: return ((AstStructLiteral *)expr)->explicit_type == NULL ? ASSERT_TAKES_TYPE : ASSERT_VALUE;
+    case AST_DEFAULT_VALUE:  return ASSERT_TAKES_TYPE;
+    case AST_UNARY:          return assert_operand_kind(((AstUnary *)expr)->expr);
+    case AST_BINARY: {
+        // e.g -1 + 2 is a constant, and .verbose | .color takes the type of the other side
+        AssertOperand left  = assert_operand_kind(((AstBinary *)expr)->left);
+        AssertOperand right = assert_operand_kind(((AstBinary *)expr)->right);
+        if (left == right) return left;
+        return ASSERT_VALUE;
+    }
+    default:
+        return ASSERT_VALUE;
+    }
+}
+
+// A copy of a constant of an assert (ASSERT_CONSTANT), to give it to assertFailed too: an expression is checked once
+static AstExpr *copy_assert_constant(Typer *typer, AstExpr *expr) {
+    switch (expr->head.kind) {
+    case AST_LITERAL: {
+        AstLiteral *copy = ast_allocate(typer->parser, sizeof(AstLiteral));
+        *copy = *(AstLiteral *)expr;
+        copy->head.type = NULL;
+        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
+        return (AstExpr *)copy;
+    }
+    case AST_UNARY: {
+        AstUnary *copy = ast_allocate(typer->parser, sizeof(AstUnary));
+        *copy = *(AstUnary *)expr;
+        copy->head.type = NULL;
+        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
+        copy->expr = copy_assert_constant(typer, ((AstUnary *)expr)->expr);
+        return (AstExpr *)copy;
+    }
+    case AST_BINARY: {
+        AstBinary *copy = ast_allocate(typer->parser, sizeof(AstBinary));
+        *copy = *(AstBinary *)expr;
+        copy->head.type = NULL;
+        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
+        copy->left  = copy_assert_constant(typer, ((AstBinary *)expr)->left);
+        copy->right = copy_assert_constant(typer, ((AstBinary *)expr)->right);
+        return (AstExpr *)copy;
+    }
+    default:
+        return expr;
+    }
+}
+
+// Where the text of an expression starts: some nodes start at their operator, e.g a call at its '(', so this is the
+// start of the leftmost part of it, e.g the n of next() == 5
+static int expression_text_start(AstExpr *expr) {
+    int start = expr->head.start.input_idx;
+    AstExpr *left = NULL;
+    switch (expr->head.kind) {
+    case AST_BINARY:        left = ((AstBinary *)expr)->left; break;
+    case AST_FUNCTION_CALL: left = ((AstFunctionCall *)expr)->expression; break;
+    case AST_MEMBER_ACCESS: left = ((AstMemberAccess *)expr)->left; break;
+    case AST_ARRAY_ACCESS:  left = ((AstArrayAccess *)expr)->left; break;
+    case AST_CAST:          left = ((AstCast *)expr)->is_as_cast ? ((AstCast *)expr)->expr : NULL; break;
+    default: break;
+    }
+    if (left) {
+        int inner = expression_text_start(left);
+        if (inner < start) start = inner;
+    }
+    return start;
+}
+
+static bool is_null_literal(AstExpr *expr) {
+    return expr->head.kind == AST_LITERAL && ((AstLiteral *)expr)->kind == LITERAL_NULL;
+}
+
+// A local of the block that holds the value, checked, of the type, or of the type of the value when type is NULL
+// It is declared at 'at', the start of the assert, so that the uses in the condition and the call come after it
+static AstIdentifier *make_assert_local(Typer *typer, AstBlock *block, const char *side, AstExpr *value, Type *type, Ast *at) {
+    Parser *parser = typer->parser;
+    char *name = malloc(40);
+    snprintf(name, 40, "$assert%d_%s", typer->next_hidden_local_id++, side);
+
+    AstIdentifier *ident = ast_allocate(parser, sizeof(AstIdentifier));
+    ident->head.kind  = AST_IDENTIFIER;
+    ident->head.file  = value->head.file;
+    ident->head.start = at->start;
+    ident->head.end   = at->start;
+    ident->name       = name;
+    ident->scope      = block;
+
+    AstDeclaration *decl = ast_allocate(parser, sizeof(AstDeclaration));
+    decl->head.kind  = AST_DECLARATION;
+    decl->head.file  = value->head.file;
+    decl->head.start = at->start;
+    decl->head.end   = value->head.end;
+    decl->head.flags = AST_FLAG_COMPILER_GENERATED;
+    decl->idents     = da_init(1, sizeof(AstIdentifier *));
+    decl->values     = da_init(1, sizeof(AstExpr *));
+    decl->type       = type;
+    decl->flags      = (type ? DECLARATION_TYPED : DECLARATION_INFER) | DECLARATION_IS_COMPILER_GENERATED;
+    da_append(&decl->idents, ident);
+    da_append(&decl->values, value);
+    ident->decl = decl;
+    if (type) ident->type = type;
+
+    da_append(&block->identifiers, ident);
+    da_append(&block->statements, decl);
+    if (!check_statement(typer, (Ast *)decl)) return NULL;
+    return ident;
+}
+
+// assert(condition) and assert(condition, message) of the prelude (std/prelude/assert.sd) as a statement: the condition
+// is checked where it is written, and assertFailed of assert.sd is called when it is false, with the text of the
+// condition. For a comparison, the values of its two sides are worked out once, into hidden locals, and given too:
+//
+//     { $left := a; $right := b; if !($left == $right) { assertFailed(message, "a == b", $left, $right); } }
+//
+// The statement is that block (AstExprStmt.lowered). Returns 1 when it is done, 0 on an error, and -1 when the call
+// isn't one of the assert of the prelude, e.g of a function of the program named assert
+static int check_assert_call(Typer *typer, AstExprStmt *expr_stmt) {
+    Parser *parser = typer->parser;
+    AstExpr *expr  = expr_stmt->expr;
+    if (expr->head.kind != AST_FUNCTION_CALL || parser->assert_file == NULL) return -1;
+    AstFunctionCall *call = (AstFunctionCall *)expr;
+    if (call->expression->head.kind != AST_LITERAL || ((AstLiteral *)call->expression)->kind != LITERAL_IDENTIFIER) return -1;
+    if (strcmp(((AstLiteral *)call->expression)->as.value.identifier.name, "assert") != 0) return -1;
+
+    AstIdentifier *callee = lookup_from_scope(parser, typer->current_scope, "assert");
+    if (callee == NULL) callee = find_identifier_in_scope(parser->assert_file->scope, "assert");   // e.g in the collections
+    while (callee && callee->imported_from) callee = callee->imported_from;
+    if (callee == NULL || callee->head.file != parser->assert_file) return -1;
+
+    // The condition, and the message by its place or its name
+    AstExpr *condition = NULL, *message = NULL;
+    for (int i = 0; i < call->arguments.count; i++) {
+        AstArgument *arg = ((AstArgument **)call->arguments.items)[i];
+        bool named_message = arg->ident && strcmp(arg->ident->name, "message") == 0;
+        bool named_condition = arg->ident && strcmp(arg->ident->name, "condition") == 0;
+        if (arg->ident && !named_message && !named_condition) return -1;   // Checked as a call, which reports it
+        if (named_condition || (!arg->ident && condition == NULL)) condition = arg->value;
+        else if (named_message || (!arg->ident && message == NULL)) message = arg->value;
+        else return -1;
+    }
+    if (condition == NULL) return -1;
+
+    AstBlock *scope_before = typer->current_scope;
+    parser->current_scope  = typer->current_scope;
+    AstBlock *lowered      = new_block(parser, BLOCK_IMPERATIVE);
+    parser->current_scope  = scope_before;
+    lowered->head.file          = expr->head.file;
+    lowered->head.start         = expr->head.start;
+    lowered->head.end           = expr->head.end;
+    lowered->enclosing_function = scope_before->enclosing_function;
+    expr_stmt->lowered   = lowered;
+    typer->current_scope = lowered;
+
+    // The text of the condition, as it is written
+    AstFile *file = condition->head.file;
+    char *text = "";
+    int text_start = expression_text_start(condition);
+    if (file && file->text && condition->head.end.input_idx > text_start) {
+        int length = condition->head.end.input_idx - text_start;
+        text = malloc(length + 1);
+        memcpy(text, file->text + text_start, length);
+        text[length] = 0;
+    }
+
+    // A comparison of two values, which aren't both numbers or names of enum values without a type, nor null
+    AstExpr *test = condition;
+    AstIdentifier *left = NULL, *right = NULL;
+    AstExpr *shown_left = NULL, *shown_right = NULL;   // What assertFailed gets: a hidden local, or a constant as it is written
+    bool ok = true;
+    if (condition->head.kind == AST_BINARY) {
+        AstBinary *binary = (AstBinary *)condition;
+        TokenType op = binary->operator;
+        bool is_comparison = op == TOKEN_DOUBLE_EQUAL || op == TOKEN_NOT_EQUAL || op == '<' || op == '>' || op == TOKEN_LESS_EQUAL || op == TOKEN_GREATER_EQUAL;
+        AssertOperand left_kind  = assert_operand_kind(binary->left);
+        AssertOperand right_kind = assert_operand_kind(binary->right);
+        bool one_is_value = left_kind == ASSERT_VALUE || right_kind == ASSERT_VALUE;
+        if (is_comparison && one_is_value && !is_null_literal(binary->left) && !is_null_literal(binary->right)) {
+            // The value first, as a side that takes its type takes the type of the value, e.g x of .open == x
+            AstExpr *left_test = binary->left, *right_test = binary->right;
+            if (left_kind == ASSERT_VALUE) {
+                left = make_assert_local(typer, lowered, "left", binary->left, NULL, (Ast *)expr);
+                ok = left != NULL;
+                if (ok && right_kind != ASSERT_CONSTANT) {
+                    right = make_assert_local(typer, lowered, "right", binary->right, right_kind == ASSERT_TAKES_TYPE ? left->type : NULL, (Ast *)expr);
+                    ok = right != NULL;
+                }
+            } else {
+                right = make_assert_local(typer, lowered, "right", binary->right, NULL, (Ast *)expr);
+                ok = right != NULL;
+                if (ok && left_kind != ASSERT_CONSTANT) {
+                    left = make_assert_local(typer, lowered, "left", binary->left, right->type, (Ast *)expr);
+                    ok = left != NULL;
+                }
+            }
+            if (ok) {
+                if (left)  left_test  = (AstExpr *)make_resolved_identifier_literal(typer, left, (Ast *)binary->left);
+                if (right) right_test = (AstExpr *)make_resolved_identifier_literal(typer, right, (Ast *)binary->right);
+                test = (AstExpr *)make_binary(typer, op, left_test, right_test, (Ast *)binary);
+                shown_left  = left  ? (AstExpr *)make_resolved_identifier_literal(typer, left, (Ast *)condition)  : copy_assert_constant(typer, binary->left);
+                shown_right = right ? (AstExpr *)make_resolved_identifier_literal(typer, right, (Ast *)condition) : copy_assert_constant(typer, binary->right);
+            }
+        }
+    }
+
+    // if !(test) { assertFailed(message, "text", left, right); }
+    AstIdentifier *failed = ok ? find_identifier_in_scope(parser->assert_file->scope, "assertFailed") : NULL;
+    if (ok && failed == NULL) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)expr, "Compiler Error: assertFailed isn't in std/prelude/assert.sd");
+        ok = false;
+    }
+    if (ok) {
+        AstFunctionCall *fail = ast_allocate(parser, sizeof(AstFunctionCall));
+        fail->head.head       = expr->head;
+        fail->head.head.kind  = AST_FUNCTION_CALL;
+        fail->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        fail->expression      = (AstExpr *)make_resolved_identifier_literal(typer, failed, (Ast *)expr);
+        fail->arguments       = da_init(4, sizeof(AstArgument *));
+        fail->type_args       = da_init(1, sizeof(Type *));
+        fail->paren_start_token = call->paren_start_token;
+        AstExpr *args[4] = { message ? message : tree_string(typer, "", (Ast *)expr), tree_string(typer, text, (Ast *)condition), NULL, NULL };
+        int count = 2;
+        if (shown_left && shown_right) {
+            args[2] = shown_left;
+            args[3] = shown_right;
+            count = 4;
+        }
+        for (int i = 0; i < count; i++) {
+            AstArgument *argument = generate_argument_from_expr(typer, args[i]);
+            da_append(&fail->arguments, argument);
+        }
+
+        AstExprStmt *fail_stmt = ast_allocate(parser, sizeof(AstExprStmt));
+        fail_stmt->head.head       = expr->head;
+        fail_stmt->head.head.kind  = AST_EXPR_STMT;
+        fail_stmt->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        fail_stmt->expr            = (AstExpr *)fail;
+
+        parser->current_scope = lowered;
+        AstBlock *then_block = new_block(parser, BLOCK_IMPERATIVE);
+        parser->current_scope = scope_before;
+        then_block->head.file          = expr->head.file;
+        then_block->head.start         = expr->head.start;
+        then_block->head.end           = expr->head.end;
+        then_block->enclosing_function = scope_before->enclosing_function;
+        da_append(&then_block->statements, fail_stmt);
+
+        AstUnary *not        = ast_allocate(parser, sizeof(AstUnary));
+        not->head.head       = test->head;
+        not->head.head.kind  = AST_UNARY;
+        not->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        not->operator        = OP_NOT;
+        not->expr            = test;
+
+        AstIf *ast_if      = ast_allocate(parser, sizeof(AstIf));
+        ast_if->head.kind  = AST_IF;
+        ast_if->head.file  = expr->head.file;
+        ast_if->head.start = expr->head.start;
+        ast_if->head.end   = expr->head.end;
+        ast_if->head.flags = AST_FLAG_COMPILER_GENERATED;
+        ast_if->condition  = (AstExpr *)not;
+        ast_if->then_block = then_block;
+        ast_if->else_ifs   = da_init(1, sizeof(AstIf *));
+        da_append(&lowered->statements, ast_if);
+
+        // The condition is checked by the if, which says what is wrong with one that isn't a bool, e.g an error
+        ok = check_statement(typer, (Ast *)ast_if);
+        if (ok && message) {
+            Type *type = message->type;
+            if (type && type->kind != TYPE_STRING) {
+                report_error_ast(parser, LABEL_ERROR, (Ast *)message, "The message of an assert is a string, not a %s", type_to_str(type));
+                ok = false;
+            }
+        }
+    }
+    typer->current_scope = scope_before;
+    return ok ? 1 : 0;
+}
+
 bool check_expr_stmt(Typer *typer, AstExprStmt *expr_stmt) {
+    int assert_call = check_assert_call(typer, expr_stmt);
+    if (assert_call >= 0) return assert_call == 1;
+
     Type *expr_type = check_expression(typer, expr_stmt->expr, NULL);
     if (expr_type == NULL) {
         return false;
@@ -4846,14 +5433,6 @@ static bool check_condition_type(Typer *typer, AstExpr *expr, Type *type) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)expr, "A condition is a bool, but this is %s", text_bold(type_to_str(type)));
     }
     return false;
-}
-
-bool check_assert(Typer *typer, AstAssert *ast_assert) {
-    Type *expr_type = check_expression(typer, ast_assert->expr, NULL);
-    if (!expr_type) return false;
-    if (!check_condition_type(typer, ast_assert->expr, expr_type)) return false;
-
-    return true;
 }
 
 //
@@ -5636,7 +6215,6 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_DEFER:             return check_defer(typer, (AstDefer *)(stmt));
     case AST_TRY:               return check_try(typer, (AstTry *)(stmt));
     case AST_THROW:             return check_throw(typer, (AstThrow *)(stmt));
-    case AST_ASSERT:            return check_assert(typer, (AstAssert *)(stmt));
     case AST_IF:                return check_if(typer, (AstIf *)(stmt));
     case AST_SWITCH:            return check_switch(typer, (AstSwitch *)(stmt));
     case AST_SWITCH_ARM:        return check_switch_arm(typer, (AstSwitchArm *)(stmt));
@@ -5890,9 +6468,11 @@ AstCast *generate_cast_to_any(Typer *typer, AstExpr *expr) {
         return NULL;
     }
 
-    // A collection is passed as its elements e.g to fmt.print("%", xs)
-    AstExpr *slice = collection_as_slice(typer, expr, NULL);
-    if (slice) expr = slice;
+    // A collection is passed as its elements e.g to fmt.print("%", xs). Not a Map, which print and json show as a map
+    if (!is_standard_collection(expr->type, "Map")) {
+        AstExpr *slice = collection_as_slice(typer, expr, NULL);
+        if (slice) expr = slice;
+    }
 
     AstCast *any_cast = ast_allocate(typer->parser, sizeof(AstCast));
     any_cast->head.head.kind      = AST_CAST;
@@ -6056,6 +6636,11 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
     Type *type = check_expression(typer, ma->left, NULL);
     if (!type) return false;
 
+    // A collection is also reached through a pointer, e.g self in its own methods, or a *List<int>: p.sort() is
+    // sort(p.elements())
+    bool through_pointer = type->kind == TYPE_POINTER && ((TypePointer *)type)->pointer_to && ((TypePointer *)type)->pointer_to->kind == TYPE_STRUCT;
+    if (through_pointer) type = ((TypePointer *)type)->pointer_to;
+
     if (type->kind == TYPE_STRUCT) {
         AstStruct *node = ((TypeStruct *)type)->node;
         if (get_struct_member(node, name)) return true;
@@ -6065,7 +6650,7 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
         bool is_collection = get_struct_method(node, "elements") || (node->generic_struct && get_struct_method(node->generic_struct, "elements"));
         if (!is_collection) return true;
     }
-    else if (type->kind != TYPE_ARRAY) {
+    else if (type->kind != TYPE_ARRAY || through_pointer) {
         return true;
     }
 
@@ -6074,12 +6659,13 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
 
     call->expression = (AstExpr *)make_resolved_identifier_literal(typer, method->identifier, (Ast *)ma->right);
     call->is_slice_method_call = true;
-    AstArgument *receiver = generate_argument_from_expr(typer, ma->left);
+    AstExpr *slice = through_pointer ? (AstExpr *)generate_method_call(typer, ma->left, "elements", NULL, 0) : ma->left;
+    AstArgument *receiver = generate_argument_from_expr(typer, slice);
     da_insert(&call->arguments, receiver, 0);
     return true;
 }
 
-// Rewrites E.from(n) of an enum E, e.g Color.from(n), as enumFromNumber<E>(n) of std/prelude/collections.sd, which gives a ?E:
+// Rewrites E.from(n) of an enum E, e.g Color.from(n), as enumFromNumber<E>(n) of std/prelude/any.sd, which gives a ?E:
 // the value, or empty when the number isn't one. False after an error
 static bool rewrite_enum_from(Typer *typer, AstFunctionCall *call) {
     AstMemberAccess *ma = (AstMemberAccess *)call->expression;
@@ -6100,8 +6686,8 @@ static bool rewrite_enum_from(Typer *typer, AstFunctionCall *call) {
     Type *enum_type = named->type;
     if (enum_type == NULL || enum_type->kind != TYPE_ENUM) return true;
 
-    AstFile *collections = typer->parser->collections_file;
-    AstIdentifier *function = collections ? find_identifier_in_scope(collections->scope, "enumFromNumber") : NULL;
+    AstFile *any_file = typer->parser->any_file;
+    AstIdentifier *function = any_file ? find_identifier_in_scope(any_file->scope, "enumFromNumber") : NULL;
     if (function == NULL) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)call, "Compiler Error: enumFromNumber of the prelude wasn't found");
         return false;
@@ -6245,6 +6831,7 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
 
             if (func_defn->identifier) {
                 if (!report_if_not_visible(typer, func_defn->identifier, (Ast *)ma->right)) return NULL;
+                if (!report_if_extension_not_seen(typer, func_defn, (Ast *)ma->right)) return NULL;
                 report_if_deprecated(typer, func_defn->identifier, (Ast *)ma->right);
             }
 
@@ -6998,11 +7585,28 @@ static void report_not_in_tree(Typer *typer, AstExpr *expr, const char *what) {
     report_error_ast(typer->parser, LABEL_NOTE, NULL, "An Expr can have members of the parameters (also with ?.), comparisons, && || !, arithmetic, ??, method calls, struct literals with names, and values");
 }
 
+static AstExpr *tree_node_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, AstExpr *a);
+
 // The calls that build the tree of an expression of the second parse 'b' of the lambda. 'a' is the same expression in the
-// checked lambda, or NULL, which gives the types that a part without the parameters wants e.g the enum of .admin
+// checked lambda, or NULL, which gives the types that a part without the parameters wants e.g the enum of .admin. A part
+// with the parameters gets the type it has in the checked lambda: exprTyped<int>(exprMember(..., "age")), so that the code
+// that reads the tree can ask what a part is, e.g if the receiver of a call of after() is a time.Time. A value has the
+// type of its any
 static AstExpr *tree_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, AstExpr *a) {
-    Ast *at = (Ast *)b;
     if (a && a->head.kind != b->head.kind) a = NULL;
+    AstExpr *node = tree_node_of(typer, copy, b, a);
+    if (node == NULL || a == NULL || a->type == NULL || !mentions_tree_parameter(copy, b)) return node;
+
+    Type *type = a->type;
+    if (type->kind == TYPE_TUPLE || type->kind == TYPE_VOID || type->kind == TYPE_FUNCTION || is_untyped_type(type)) return node;
+    AstExpr *typed = tree_call(typer, "exprTyped", &node, 1, (Ast *)b);
+    if (typed == NULL) return NULL;
+    da_append(&((AstFunctionCall *)typed)->type_args, type);
+    return typed;
+}
+
+static AstExpr *tree_node_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, AstExpr *a) {
+    Ast *at = (Ast *)b;
 
     if (!mentions_tree_parameter(copy, b)) {
         if (b->head.kind == AST_LITERAL && ((AstLiteral *)b)->kind == LITERAL_NULL) return tree_call(typer, "exprNull", NULL, 0, at);
@@ -7313,7 +7917,20 @@ Type *check_lambda_expression(Typer *typer, AstFunctionDefn *lambda, Type *ctx_t
 
 Type *check_function_defn(Typer *typer, AstFunctionDefn *func_defn) {
     if (func_defn->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
+
+    // A function is checked in its own file, also when a call checks it before its file got to it, e.g a method of a
+    // namespace that the caller's namespace imports, and which imports it back. In the file of the caller, its uses of
+    // its own private names looked like uses from outside their namespace
+    AstFile *file_before        = typer->current_file;
+    AstFile *parser_file_before = typer->parser->current_file;
+    if (func_defn->head.head.file) {
+        typer->current_file         = func_defn->head.head.file;
+        typer->parser->current_file = func_defn->head.head.file;
+    }
     Type *type = check_function_signature_and_body(typer, func_defn);
+    typer->current_file         = file_before;
+    typer->parser->current_file = parser_file_before;
+
     if (type == NULL && !(func_defn->head.head.flags & AST_FLAG_IS_TYPE_CHECKED)) func_defn->head.head.flags |= AST_FLAG_HAS_ERRORS;
     return type;
 }
@@ -7414,7 +8031,7 @@ static Type *check_function_signature_and_body(Typer *typer, AstFunctionDefn *fu
         Type *receiver_value_type = receiver_type->kind == TYPE_POINTER ? ((TypePointer *)receiver_type)->pointer_to : receiver_type;
         TypeStruct *receiver_struct = method_holder_of(typer, receiver_value_type);
         if (receiver_struct == NULL) {
-            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)receiver_type, "Receiver type must be a struct, a string, a primitive type or an enum, or a pointer to one of those. Got type %s", text_bold(type_to_str(receiver_type)));
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)receiver_type, "Receiver type must be a struct, a string, a primitive type, an enum or any, or a pointer to one of those. Got type %s", text_bold(type_to_str(receiver_type)));
             report_error_ast(typer->parser, LABEL_NOTE, NULL, "Methods on arrays and pointers to pointers are not supported yet");
             return NULL;
         }
@@ -7901,6 +8518,8 @@ Type *check_collection_index(Typer *typer, AstArrayAccess *array_ac, TypeStruct 
 AstExpr *collection_as_slice(Typer *typer, AstExpr *expr, Type *wanted) {
     if (expr->type == NULL || expr->type->kind != TYPE_STRUCT) return NULL;
     if (wanted && !(wanted->kind == TYPE_ARRAY && ((TypeArray *)wanted)->array_kind == ARRAY_SLICE) && wanted->kind != TYPE_ANY) return NULL;
+    // A Map is an any as itself, not as its entries, so print and json see a map e.g ["a": 1]
+    if (wanted && wanted->kind == TYPE_ANY && is_standard_collection(expr->type, "Map")) return NULL;
     if (!find_method((TypeStruct *)expr->type, "elements")) return NULL;
 
     AstFunctionCall *call = generate_method_call(typer, expr, "elements", NULL, 0);
@@ -7913,7 +8532,7 @@ AstExpr *collection_as_slice(Typer *typer, AstExpr *expr, Type *wanted) {
 // Returns an instance of a collection from the standard library e.g Map<string, int>
 TypeStruct *instantiate_standard_collection(Typer *typer, char *name, Type *arg0, Type *arg1, Ast *site) {
     Parser *parser = typer->parser;
-    if (parser->collections_file == NULL) {
+    if (parser->collections_ns == NULL) {
         report_error_ast(parser, LABEL_ERROR, site, "Compiler Error: The standard collections are not loaded");
         return NULL;
     }
@@ -8174,8 +8793,17 @@ Type *check_array_literal(Typer *typer, AstArrayLiteral *array_lit, Type *ctx_ty
     // Size the array literal
     switch (array->array_kind) {
     case ARRAY_FIXED: {
-        // array->count     = array_lit->expressions.count;
-        // array->capacity  = array_lit->expressions.count;
+        // An enum that isn't checked yet has no size, e.g one in another file that is checked later, whose values the
+        // elements are: Kinds :: [Kind.car, Kind.bus]
+        Type *sized_by = array->elem_type;
+        while (sized_by->kind == TYPE_ARRAY && ((TypeArray *)sized_by)->array_kind == ARRAY_FIXED) sized_by = ((TypeArray *)sized_by)->elem_type;
+        if (sized_by->kind == TYPE_ENUM && ((TypeEnum *)sized_by)->node && !(((TypeEnum *)sized_by)->node->head.flags & AST_FLAG_IS_TYPE_CHECKED)) {
+            Typer current_state = *typer;
+            Type *ok = check_enum_defn(typer, ((TypeEnum *)sized_by)->node);
+            typer_restore_state(typer, current_state);
+            if (!ok) return NULL;
+            resize_fixed_array(array->elem_type);
+        }
         array->head.size = array->capacity * array->elem_type->size;
 
         // No space is reserved other than the variable itself
@@ -8831,6 +9459,21 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
         }
     }
 
+    // The methods of any, e.g value.toInt() with 'toInt :: method (value: any) -> i64, bool'. Its members data and type come
+    // from the struct Any, and a method of the same name as one of them can't be declared
+    Type *any_value = type_lhs->kind == TYPE_POINTER ? ((TypePointer *)type_lhs)->pointer_to : type_lhs;
+    if (any_value->kind == TYPE_ANY && typer->any_method_holder && is_literal_identifier(ma->right)) {
+        char *name = ((AstLiteral *)ma->right)->as.value.identifier.name;
+        AstIdentifier *method = get_struct_method(typer->any_method_holder->node, name);
+        if (method) {
+            index_identifier_use((Ast *)ma->right, method);
+            ma->struct_type   = typer->any_method_holder;
+            ma->access_kind   = MEMBER_ACCESS_STRUCT_MEMBER;
+            ma->struct_member = method;
+            return method->type;
+        }
+    }
+
     if (!valid_lhs) {
         // Methods on primitive types and enums e.g x.hash() with 'hash :: method (x: int) -> u64'
         Type *value_type = type_lhs->kind == TYPE_POINTER ? ((TypePointer *)type_lhs)->pointer_to : type_lhs;
@@ -8926,8 +9569,25 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
         }
         else if (is_static_member_access) {
             if (struct_type->node->type_params.count > 0) {
+                // A function of a generic struct that doesn't use its type parameters, e.g List.makeStatic<int>() with
+                // 'makeStatic :: <U>(...) -> List<U>', is the same for every instance, so it is a function of the
+                // generic struct itself
+                AstIdentifier *constant = find_identifier_in_scope(struct_type->node->static_members, member_name);
+                bool is_function = constant && constant->decl && (constant->decl->head.flags & AST_FLAG_DECL_IS_CONSTANT_FUNCTION_DEFN);
+                char *used = is_function ? declaration_uses_type_param(constant->decl, struct_type->node->type_params) : NULL;
+                if (is_function && used == NULL) {
+                    ma->access_kind   = MEMBER_ACCESS_STATIC_STRUCT_MEMBER;
+                    ma->struct_member = constant;
+                    index_identifier_use((Ast *)rhs, constant);
+                    if (!check_generic_struct_function(typer, struct_type->node, constant, (Ast *)ma)) return NULL;
+                    return constant->type;
+                }
+
                 // e.g List.make(16). The constants are of the instances, which have the type arguments
                 report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->left, "'%s' is generic, so its constants are of its instances", struct_type->head.name);
+                if (used) {
+                    report_error_ast(typer->parser, LABEL_NOTE, NULL, "'%s' uses the type parameter %s of %s, so it is a function of each instance", member_name, used, struct_type->head.name);
+                }
                 report_error_ast(typer->parser, LABEL_HINT, NULL, "Give it type arguments e.g %s<int>.%s", struct_type->head.name, member_name);
                 return NULL;
             }
@@ -9579,8 +10239,12 @@ static bool operator_may_fit(Typer *typer, AstFunctionDefn *op, Type **operands,
     if (op->head.head.flags & AST_FLAG_IS_TYPE_CHECKED) return true;
 
     // The prelude is checked first, and uses no operator of a namespace, which would be checked inside of it
-    AstFile *prelude = typer->parser->collections_file;
-    if (prelude && prelude->check_state != 2 && op->head.head.file && op->head.head.file->ns) return false;
+    Namespace *prelude = typer->parser->collections_ns;
+    bool prelude_checked = true;
+    for (int i = 0; prelude && i < prelude->files.count; i++) {
+        if (((AstFile **)prelude->files.items)[i]->check_state != 2) prelude_checked = false;
+    }
+    if (!prelude_checked && op->head.head.file && op->head.head.file->ns) return false;
     for (int i = 0; i < count; i++) {
         Type *param = (((AstIdentifier **)op->parameters.items)[i])->type;
         if (param == NULL) return true;
@@ -9997,10 +10661,12 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
     // A newtype only goes with itself, e.g Meters + Meters, or an untyped number, e.g distance * 2. The amount of a shift is any integer
     bool is_shift = binary->operator == TOKEN_BITWISE_SHIFT_LEFT || binary->operator == TOKEN_BITWISE_SHIFT_RIGHT;
     if (ti_lhs->newtype != ti_rhs->newtype && !(is_shift && rhs == TYPE_INTEGER && !ti_rhs->newtype)) {
-        // A number written next to it is a number of the newtype, e.g distance == -4.0
+        // A number written next to it is a number of the newtype, e.g distance == -4.0, and a string one a string of it,
+        // e.g path == "build/out.exe"
         AstExpr *other_side = ti_lhs->newtype ? binary->right : binary->left;
         Type    *newtype    = ti_lhs->newtype ? ti_lhs : ti_rhs;
-        if (is_number_literal(other_side) && is_primitive_type(newtype->kind)) {
+        bool string_literal = other_side->head.kind == AST_LITERAL && ((AstLiteral *)other_side)->kind == LITERAL_STRING && newtype->kind == TYPE_STRING;
+        if ((is_number_literal(other_side) && is_primitive_type(newtype->kind)) || string_literal) {
             Type *typed = check_expression(typer, other_side, newtype);
             if (!typed) return NULL;
             if (other_side == binary->right) ti_rhs = typed; else ti_lhs = typed;
@@ -10570,12 +11236,16 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
             ident = lookup_from_scope(typer->parser, typer->current_scope, ident_name);
         }
 
-        // collections.sd is below errors.sd in the prelude, so it doesn't import it, but calls its panics by name, e.g
-        // panicEmptyOptional() of value(). An instance of Optional<T> is checked where it is used, which sees them anyway
+        // The collections and slices.sd are below errors.sd and assert.sd in the prelude, so they don't import them, but
+        // call their panics and assert by name, e.g panicEmptyOptional() of value(). An instance of Optional<T> is
+        // checked where it is used, which sees them anyway
         AstFile *errors_file = typer->parser->errors_file;
-        if (ident == NULL && errors_file && literal->head.head.file && literal->head.head.file == typer->parser->collections_file) {
-            ident = find_identifier_in_scope(errors_file->scope, ident_name);
-        }
+        AstFile *assert_file = typer->parser->assert_file;
+        AstFile *calling_file = literal->head.head.file;
+        bool below_errors = calling_file && ((calling_file->ns && calling_file->ns == typer->parser->collections_ns) ||
+                                             (typer->parser->slices_file_path && calling_file->absolute_path && strcmp(calling_file->absolute_path, typer->parser->slices_file_path) == 0));
+        if (ident == NULL && errors_file && below_errors) ident = find_identifier_in_scope(errors_file->scope, ident_name);
+        if (ident == NULL && assert_file && below_errors) ident = find_identifier_in_scope(assert_file->scope, ident_name);
 
         if (ident == NULL) {
             if (!is_poisoned_name(typer->parser, ident_name)) {
@@ -10774,6 +11444,7 @@ void pop_enclosing_function(Typer *typer) {
 }
 
 void reserve_local_storage(AstFunctionDefn *func_defn, int size) {
+    if (func_defn == NULL) return; // Outside a function, e.g a slice literal in a constant: it is static data instead
     func_defn->num_bytes_locals += size;
 
     // @Todo: We should reserve the same amount of local-storage the same way as the codegenerator 

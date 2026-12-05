@@ -250,6 +250,13 @@ def main():
     check(loc and loc["uri"].endswith("/std/prelude/slices.sd"), f"definition of the filter of a slice: {loc}")
     m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, 100, "filter")})
     check(m["result"] and "filter :: method <T>" in m["result"]["contents"]["value"], f"hover of filter: {m['result']}")
+    print("short names of the prelude's types")
+    lines = text.split("\n")
+    for name, wanted in [("numbers", "numbers: List<int>"), ("ages", "ages: Map<string, int>")]:
+        line = next(i for i, l in enumerate(lines) if l.strip().startswith(name + ":") or l.strip().startswith(name + " :"))
+        m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, line + 1, name)})
+        value = m["result"]["contents"]["value"] if m["result"] else ""
+        check(wanted in value and "collections." not in value, f"hover of {name} without the namespace of the prelude: {value!r}")
     labels = [i["label"] for i in complete_at("    nums: [..]int; k := nums.|")]
     check("filter" in labels and "map" in labels and "add" in labels, f"a list has the methods on slices: {labels}")
     labels = [i["label"] for i in complete_at("    nums: [..]int; k := nums.filter(v => v > 1).map(v => v * 2).|")]
@@ -291,6 +298,18 @@ def main():
     check("private" in labels and "deprecated" in labels and "embed" not in labels, f"the attributes over a function: {labels}")
     labels = complete_at_end(["Later :: struct {", "    @e", "    x: int;", "}"], 1, 6)
     check(labels[:1] == ["embed"] and "private" not in labels, f"the attributes over a member: {labels}")
+    print("self in a method of a generic collection")
+    stack = ["Stack :: struct <T> {", "    items: [..]T;", "    elements :: method () -> []T { return self.items.toSlice(); }",
+             "    tidy :: method * () {", "        self.", "    }", "}"]
+    changed = text + "\n" + "\n".join(stack) + "\n"
+    client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 33}, "contentChanges": [{"text": changed}]})
+    first = changed.count("\n") - len(stack)
+    m = client.request("textDocument/completion", {"textDocument": doc, "position": {"line": first + 4, "character": 13}})
+    items = {i["label"]: i for i in m["result"]}
+    check("items" in items and "elements" in items and "sort" in items, f"self of a generic struct has its members and the methods on slices: {sorted(items)}")
+    sort_doc = items.get("sort", {}).get("documentation", {})
+    sort_doc = sort_doc.get("value", "") if isinstance(sort_doc, dict) else str(sort_doc)
+    check("A method of slices" in sort_doc and "A method of slices" not in str(items.get("elements", {}).get("documentation", "")), f"the methods on slices say that they work on elements(): {sort_doc!r}")
     client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 32}, "contentChanges": [{"text": text}]})
 
     print("completion of calls and of namespaces that aren't imported")
@@ -433,9 +452,27 @@ def main():
     m = client.request("textDocument/hover", {"textDocument": {"uri": encode_uri}, "position": position_of(encode_text, encode_line, "encode")})
     value = m["result"]["contents"]["value"] if m["result"] else ""
     check("options := Options{}" in value, f"hover of json.encode shows its default: {value!r}")
+    # The attributes of a declaration are shown above its signature, as they are written
+    for name, attribute in [("Field", "@attribute"), ("Writer", "@private")]:
+        line = next(i + 1 for i, l in enumerate(encode_text.split("\n")) if l.startswith(name + " ::"))
+        m = client.request("textDocument/hover", {"textDocument": {"uri": encode_uri}, "position": position_of(encode_text, line, name)})
+        value = m["result"]["contents"]["value"] if m["result"] else ""
+        check(f"{attribute}\n{name} :: struct" in value, f"hover of {name} shows {attribute}: {value!r}")
     m = client.request("textDocument/documentSymbol", {"textDocument": {"uri": encode_uri}})
     names = [s["name"] for s in m["result"] or []]
     check("Writer" in names and "writeAny" in names, f"the outline of encode.sd: {names[:12]}")
+
+    print("a change to the program doesn't index the standard library again")
+    std_runs = lambda: sum("Indexed" in line and "/std/json/encode.sd" in line for line in client.log)
+    before = std_runs()
+    edited = text.replace("    n: Count = Limit;", "    n: Count = Limit; extra := 1;")
+    client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 60}, "contentChanges": [{"text": edited}]})
+    m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, 44, "area")})
+    check(m["result"] is not None, "hover in the program after it changed")
+    m = client.request("textDocument/hover", {"textDocument": {"uri": encode_uri}, "position": position_of(encode_text, encode_line, "encode")})
+    check(m["result"] is not None, "hover in the standard library after the program changed")
+    check(std_runs() == before, f"the standard library was indexed {std_runs() - before} more times for a change to the program")
+    client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 61}, "contentChanges": [{"text": text}]})
     client.notify("textDocument/didClose", {"textDocument": {"uri": encode_uri}})
 
     print("a generic that nothing instantiates")
@@ -456,8 +493,46 @@ def main():
     check("*T" in value, f"hover of a variable of type *T in KeyedTable.get: {value!r}")
     client.notify("textDocument/didClose", {"textDocument": {"uri": table_uri}})
 
+    print("completion in the value of an attribute")
+    attr_path = os.path.join(tempfile.mkdtemp(), "attributes.sd")
+    attr_text = "import cli;\n\n@cli.Options(ab)\nOptions :: struct {\n    @cli.Arg(help: \"x\", )\n    bots := 4;\n    @cli.Arg(naming: .)\n    games := 3;\n}\n\nmain :: () {}\n"
+    open(attr_path, "w").write(attr_text)
+    attr_uri = uri_of(attr_path)
+    client.notify("textDocument/didOpen", {"textDocument": {"uri": attr_uri, "languageId": "saad", "version": 1, "text": attr_text}})
+    m = client.request("textDocument/completion", {"textDocument": {"uri": attr_uri}, "position": {"line": 2, "character": 15}})
+    labels = [item["label"] for item in m["result"] or []]
+    check(labels == ["name", "about", "naming"], f"the fields of @cli.Options: {labels}")
+    m = client.request("textDocument/completion", {"textDocument": {"uri": attr_uri}, "position": {"line": 4, "character": 23}})
+    labels = [item["label"] for item in m["result"] or []]
+    check("short" in labels and "required" in labels and "help" not in labels, f"the fields of @cli.Arg that aren't written: {labels}")
+    m = client.request("textDocument/completion", {"textDocument": {"uri": attr_uri}, "position": {"line": 6, "character": 22}})
+    labels = [item["label"] for item in m["result"] or []]
+    check(labels == ["camel", "kebab", "snake"], f"the values of the optional enum naming: {labels}")
+    client.notify("textDocument/didClose", {"textDocument": {"uri": attr_uri}})
+
+    print("formatting")
+    check(caps.get("documentFormattingProvider") is True, "capability documentFormattingProvider")
+    fmt_path = os.path.join(tempfile.mkdtemp(), "messy.sd")
+    messy = "main :: () {\n    x:=1;\n    y := 2;\n  if x>0 { y = 3; }\n}\n"
+    open(fmt_path, "w").write(messy)
+    fmt_uri = uri_of(fmt_path)
+    client.notify("textDocument/didOpen", {"textDocument": {"uri": fmt_uri, "languageId": "saad", "version": 1, "text": messy}})
+    m = client.request("textDocument/formatting", {"textDocument": {"uri": fmt_uri}, "options": {"tabSize": 4, "insertSpaces": True}})
+    edits = m.get("result") or []
+    lines = messy.split("\n")
+    formatted = messy
+    if len(edits) == 1:
+        start, end = edits[0]["range"]["start"]["line"], edits[0]["range"]["end"]["line"]
+        formatted = "".join(l + "\n" for l in lines[:start]) + edits[0]["newText"] + "\n".join(lines[end:])
+    check(formatted == "main :: () {\n    x := 1;\n    y := 2;\n    if x > 0 { y = 3; }\n}\n", f"the formatted text: {formatted!r}")
+    check(len(edits) == 1 and edits[0]["range"]["start"]["line"] == 1 and edits[0]["range"]["end"]["line"] == 4, f"only the lines that change are replaced: {edits}")
+    client.notify("textDocument/didChange", {"textDocument": {"uri": fmt_uri, "version": 2}, "contentChanges": [{"text": formatted}]})
+    m = client.request("textDocument/formatting", {"textDocument": {"uri": fmt_uri}, "options": {}})
+    check(m.get("result") == [], f"a formatted text needs no edits: {m}")
+    client.notify("textDocument/didClose", {"textDocument": {"uri": fmt_uri}})
+
     print("unknown request")
-    m = client.request("textDocument/formatting", {"textDocument": doc, "options": {}})
+    m = client.request("textDocument/foldingRange", {"textDocument": doc})
     check(m.get("error", {}).get("code") == -32601, f"an unknown request is an error: {m}")
 
     print("shutdown")

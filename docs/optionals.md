@@ -27,7 +27,7 @@ if age == 36 { ... }                        // true when it has the value 36
 
 ## The rules
 
-* `?T` is `Optional<T>` from `std/prelude/collections.sd`: the value and a bool. It is stored in place, so a `?int`
+* `?T` is `Optional<T>` from `std/prelude/collections/optional.sd`: the value and a bool. It is stored in place, so a `?int`
   needs no allocation, unlike a `*int`.
 * A `T` or `null` can be given wherever a `?T` is wanted: assignments, declarations, arguments, returns, struct
   literals and the elements of collections. The other way around is an error, with a hint how to get the value.
@@ -36,7 +36,7 @@ if age == 36 { ... }                        // true when it has the value 36
   | | |
   | --- | --- |
   | `x.hasValue()` | true when it has a value |
-  | `x.value()` | the value. The program stops (an `assert` in `collections.sd`) when it is empty |
+  | `x.value()` | the value. The program stops (a panic of `optional.sd`) when it is empty |
   | `x.valueOr(fallback)` | the value, or the fallback. The fallback is always computed |
   | `x ?? fallback` | the value, or the fallback, which is only computed when `x` is empty |
   | `x?.member`, `x?.method()` | the member of the value, as an optional, or empty when `x` is |

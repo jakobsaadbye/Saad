@@ -62,12 +62,12 @@ check :: (templates: *html.Templates, name: string, page: Page, expected: string
 }
 
 write :: (name: string, text: string) {
-    os.writeFile(fmt.sprint("build/views/%", name), text);
+    os.writeFile(fmt.sprint("build/views/%", name) as os.Path, text);
 }
 
 main :: () {
-    os.makeDir("build");
-    os.makeDir("build/views");
+    os.makeDirectory("build");
+    os.makeDirectory("build/views");
     write("values.html", "<h1>{{ title }}</h1>{{ missing }}{{ missing.deeper }} {{ posts.length }} {{ posts[0].title }} {{ posts[1].author.name }} {{ numbers[2] }} {{ posts[0].color }} {{ posts[0].score }} {{ posts[1].score }} {{ flag }} {{ 'a\"b' }} {{ 3 + 4 * 2 }} {{ 7 / 2 }} {{ 'x' ~ 1 }} {{ posts[0].note }}|{{ posts[1].note }}");
     write("control.html", "{% for p in posts %}{{ loop.index }}:{{ p.id }}{% if loop.first %}F{% elif loop.last %}L{% else %}M{% endif %}{% for t in p.tags %}[{{ t }}]{% endfor %} {% endfor %}{% for p in empty %}x{% else %}none{% endfor %}{% if not flag and posts %} yes{% endif %}{% if title == 'Blog' and posts.length >= 2 %} both{% endif %}{% set n = posts.length * 10 %} {{ n }}{% for i in range(0, 3) %}{{ i }}{% endfor %}");
     write("filters.html", "{{ title | shout }} {{ title | shout(3) }} {{ '<b>' | safe }} {{ '<b>' }} {{ posts | length }} {{ missing | default('d') }} {{ '  x ' | trim }}|{{ posts[0].tags | join(', ') }} {{ greet() }} {{ posts[0].author | age }}");

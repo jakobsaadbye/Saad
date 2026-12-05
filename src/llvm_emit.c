@@ -26,6 +26,7 @@
 #include <llvm-c/TargetMachine.h>
 #include <llvm-c/Transforms/PassBuilder.h>
 #include <llvm-c/DebugInfo.h>
+#include <llvm/Config/llvm-config.h>   // LLVM_VERSION_MAJOR
 
 typedef struct LlvmEmitter {
     IrModule        *module;
@@ -322,6 +323,8 @@ static void llvm_di_locals(LlvmEmitter *e, IrFunction *func, LLVMBasicBlockRef a
         e->scopes[i] = LLVMDIBuilderCreateLexicalBlock(e->di, parent, file, (unsigned) scope.line, 0);
     }
     LLVMMetadataRef expression = LLVMDIBuilderCreateExpression(e->di, NULL, 0);
+    uint64_t deref[1] = { 0x06 };   // DW_OP_deref: the slot holds the address of the value
+    LLVMMetadataRef by_reference = LLVMDIBuilderCreateExpression(e->di, deref, 1);
     for (int i = 0; i < func->locals.count; i++) {
         IrLocal *local = &func->locals.items[i];
         LLVMMetadataRef scope = local->scope >= 0 && local->scope < func->scopes.count ? e->scopes[local->scope] : e->subprogram;
@@ -334,7 +337,12 @@ static void llvm_di_locals(LlvmEmitter *e, IrFunction *func, LLVMBasicBlockRef a
             variable = LLVMDIBuilderCreateAutoVariable(e->di, scope, local->name, strlen(local->name), file, line, type, true, LLVMDIFlagZero, 0);
         }
         LLVMMetadataRef location = LLVMDIBuilderCreateDebugLocation(e->context, line, 0, scope, NULL);
-        LLVMDIBuilderInsertDeclareAtEnd(e->di, e->slots[local->slot], variable, expression, location, allocas);
+#if LLVM_VERSION_MAJOR >= 19
+        // LLVM 19 declares variables with debug records instead of calls of llvm.dbg.declare, and 20 has only those
+        LLVMDIBuilderInsertDeclareRecordAtEnd(e->di, e->slots[local->slot], variable, local->by_reference ? by_reference : expression, location, allocas);
+#else
+        LLVMDIBuilderInsertDeclareAtEnd(e->di, e->slots[local->slot], variable, local->by_reference ? by_reference : expression, location, allocas);
+#endif
     }
 }
 

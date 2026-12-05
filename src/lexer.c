@@ -74,7 +74,6 @@ char *token_type_to_str(TokenType token_type) {
         case TOKEN_AND_EQUAL:             return "&=";
         case TOKEN_SHIFT_LEFT_EQUAL:      return "<<=";
         case TOKEN_SHIFT_RIGHT_EQUAL:     return ">>=";
-        case TOKEN_ASSERT:                return "assert";
         case TOKEN_TYPEOF:                return "typeof";
         case TOKEN_SIZEOF:                return "sizeof";
         case TOKEN_AS:                    return "as";
@@ -452,119 +451,130 @@ void make_keyword(Lexer *lexer, TokenType kw_type, Pos start) {
     push_token(lexer, token);
 }
 
+// The longest keyword, e.g namespace. A longer word is a name
+#define LONGEST_KEYWORD 9
+
+// The keyword the word is, or TOKEN_NONE. The first letter picks the few keywords that start with it, and a word that
+// starts with another letter, e.g an uppercase one, is a name right away
+static TokenType keyword_of(const char *word, int length) {
+#define KEYWORD(text, token) if (length == (int) sizeof(text) - 1 && memcmp(word, text, sizeof(text) - 1) == 0) return token
+    switch (word[0]) {
+    case 'a':
+        KEYWORD("as", TOKEN_AS);
+        KEYWORD("any", TOKEN_ANY);
+        break;
+    case 'b':
+        KEYWORD("bool", TOKEN_TYPE_BOOL);
+        KEYWORD("break", TOKEN_BREAK);
+        break;
+    case 'c':
+        KEYWORD("case", TOKEN_CASE);
+        KEYWORD("char", TOKEN_TYPE_CHAR);
+        KEYWORD("catch", TOKEN_CATCH);
+        KEYWORD("continue", TOKEN_CONTINUE);
+        break;
+    case 'd':
+        KEYWORD("defer", TOKEN_DEFER);
+        KEYWORD("default", TOKEN_DEFAULT);
+        break;
+    case 'e':
+        KEYWORD("else", TOKEN_ELSE);
+        KEYWORD("enum", TOKEN_ENUM);
+        KEYWORD("extern", TOKEN_EXTERN);
+        KEYWORD("enumflags", TOKEN_ENUMFLAGS);
+        break;
+    case 'f':
+        KEYWORD("f32", TOKEN_TYPE_F32);
+        KEYWORD("f64", TOKEN_TYPE_F64);
+        KEYWORD("for", TOKEN_FOR);
+        KEYWORD("false", TOKEN_LITERAL_FALSE);
+        KEYWORD("float", TOKEN_TYPE_FLOAT);
+        break;
+    case 'i':
+        KEYWORD("i8", TOKEN_TYPE_I8);
+        KEYWORD("if", TOKEN_IF);
+        KEYWORD("in", TOKEN_IN);
+        KEYWORD("i16", TOKEN_TYPE_I16);
+        KEYWORD("i32", TOKEN_TYPE_I32);
+        KEYWORD("i64", TOKEN_TYPE_I64);
+        KEYWORD("int", TOKEN_TYPE_INT);
+        KEYWORD("import", TOKEN_IMPORT);
+        KEYWORD("interface", TOKEN_INTERFACE);
+        break;
+    case 'm':
+        KEYWORD("method", TOKEN_METHOD);
+        break;
+    case 'n':
+        KEYWORD("new", TOKEN_NEW);
+        KEYWORD("null", TOKEN_LITERAL_NULL);
+        KEYWORD("newtype", TOKEN_NEWTYPE);
+        KEYWORD("namespace", TOKEN_NAMESPACE);
+        break;
+    case 'o':
+        KEYWORD("operator", TOKEN_OPERATOR);
+        break;
+    case 'r':
+        KEYWORD("return", TOKEN_RETURN);
+        break;
+    case 's':
+        KEYWORD("sizeof", TOKEN_SIZEOF);
+        KEYWORD("string", TOKEN_STRING);
+        KEYWORD("struct", TOKEN_STRUCT);
+        KEYWORD("switch", TOKEN_SWITCH);
+        break;
+    case 't':
+        KEYWORD("try", TOKEN_TRY);
+        KEYWORD("true", TOKEN_LITERAL_TRUE);
+        KEYWORD("throw", TOKEN_THROW);
+        KEYWORD("typeof", TOKEN_TYPEOF);
+        break;
+    case 'u':
+        KEYWORD("u8", TOKEN_TYPE_U8);
+        KEYWORD("u16", TOKEN_TYPE_U16);
+        KEYWORD("u32", TOKEN_TYPE_U32);
+        KEYWORD("u64", TOKEN_TYPE_U64);
+        KEYWORD("use", TOKEN_USE);
+        KEYWORD("uint", TOKEN_TYPE_UINT);
+        KEYWORD("union", TOKEN_UNION);
+        break;
+    case 'v':
+        KEYWORD("void", TOKEN_TYPE_VOID);
+        break;
+    case 'w':
+        KEYWORD("while", TOKEN_WHILE);
+        break;
+    default:
+        break;
+    }
+#undef KEYWORD
+    return TOKEN_NONE;
+}
+
 KeywordMatch match_keyword(Lexer *lexer) {
-    int i = 0;
-    while (true) {
-        // A keyword ends where an identifier would, e.g 'int>' in List<int> is the keyword 'int' followed by '>'
-        char c = peek_char(lexer, i);
+    // A keyword ends where an identifier would, e.g 'int>' in List<int> is the keyword 'int' followed by '>'. Counting
+    // stops after the length of the longest keyword, as a longer word can't be one
+    int length = 0;
+    while (length <= LONGEST_KEYWORD) {
+        char c = peek_char(lexer, length);
         if (!starts_identifier(c) && !is_digit(c)) break;
+        length++;
+    }
+    if (length > LONGEST_KEYWORD) return (KeywordMatch){.matched = false};
 
-        i++;
-    }
-    
-    int keyword_start = lexer->char_idx;
-    int keyword_len   = i;
-
-    char *src   = &lexer->file_text[keyword_start];
-    char *text  = (char *)(malloc(keyword_len + 1));
-    memset(text, '\0', keyword_len + 1);
-    memcpy(text, src, keyword_len);
-
-    TokenType token = TOKEN_NONE;
-    if (keyword_len == 2) {
-        if (strcmp(text, "if") == 0) token = TOKEN_IF;
-        if (strcmp(text, "as") == 0) token = TOKEN_AS;
-        if (strcmp(text, "in") == 0) token = TOKEN_IN;
-        if (strcmp(text, "u8") == 0) token = TOKEN_TYPE_U8;
-        if (strcmp(text, "i8") == 0) token = TOKEN_TYPE_I8;
-    }
-    if (keyword_len == 3) {
-        if (strcmp(text, "try") == 0) token = TOKEN_TRY;
-        if (strcmp(text, "new") == 0) token = TOKEN_NEW;
-        if (strcmp(text, "use") == 0) token = TOKEN_USE;
-        if (strcmp(text, "int") == 0) token = TOKEN_TYPE_INT;
-        if (strcmp(text, "for") == 0) token = TOKEN_FOR;
-        if (strcmp(text, "u16") == 0) token = TOKEN_TYPE_U16;
-        if (strcmp(text, "u32") == 0) token = TOKEN_TYPE_U32;
-        if (strcmp(text, "u64") == 0) token = TOKEN_TYPE_U64;
-        if (strcmp(text, "i16") == 0) token = TOKEN_TYPE_I16;
-        if (strcmp(text, "i32") == 0) token = TOKEN_TYPE_I32;
-        if (strcmp(text, "i64") == 0) token = TOKEN_TYPE_I64;
-        if (strcmp(text, "f32") == 0) token = TOKEN_TYPE_F32;
-        if (strcmp(text, "f64") == 0) token = TOKEN_TYPE_F64;
-        if (strcmp(text, "any") == 0) token = TOKEN_ANY;
-    }
-    if (keyword_len == 4) {
-        if (strcmp(text, "uint") == 0) token = TOKEN_TYPE_UINT;
-        if (strcmp(text, "null") == 0) token = TOKEN_LITERAL_NULL;
-        if (strcmp(text, "char") == 0) token = TOKEN_TYPE_CHAR;
-        if (strcmp(text, "bool") == 0) token = TOKEN_TYPE_BOOL;
-        if (strcmp(text, "void") == 0) token = TOKEN_TYPE_VOID;
-        if (strcmp(text, "true") == 0) token = TOKEN_LITERAL_TRUE;
-        if (strcmp(text, "case") == 0) token = TOKEN_CASE;
-        if (strcmp(text, "else") == 0) token = TOKEN_ELSE;
-        if (strcmp(text, "enum") == 0) token = TOKEN_ENUM;
-    }
-    if (keyword_len == 5) {
-        if (strcmp(text, "catch") == 0) token = TOKEN_CATCH;
-        if (strcmp(text, "throw") == 0) token = TOKEN_THROW;
-        if (strcmp(text, "defer") == 0) token = TOKEN_DEFER;
-        if (strcmp(text, "float") == 0) token = TOKEN_TYPE_FLOAT;
-        if (strcmp(text, "false") == 0) token = TOKEN_LITERAL_FALSE;
-        if (strcmp(text, "break") == 0) token = TOKEN_BREAK;
-        if (strcmp(text, "while") == 0) token = TOKEN_WHILE;
-        if (strcmp(text, "union") == 0) token = TOKEN_UNION;
-    }
-    if (keyword_len == 6) {
-        if (strcmp(text, "struct") == 0) token = TOKEN_STRUCT;
-        if (strcmp(text, "method") == 0) token = TOKEN_METHOD;
-        if (strcmp(text, "switch") == 0) token = TOKEN_SWITCH;
-        if (strcmp(text, "string") == 0) token = TOKEN_STRING;
-        if (strcmp(text, "return") == 0) token = TOKEN_RETURN;
-        if (strcmp(text, "assert") == 0) token = TOKEN_ASSERT;
-        if (strcmp(text, "typeof") == 0) token = TOKEN_TYPEOF;
-        if (strcmp(text, "sizeof") == 0) token = TOKEN_SIZEOF;
-        if (strcmp(text, "import") == 0) token = TOKEN_IMPORT;
-        if (strcmp(text, "extern") == 0) token = TOKEN_EXTERN;
-    }
-    if (keyword_len == 7) {
-        if (strcmp(text, "newtype") == 0) token = TOKEN_NEWTYPE;
-        if (strcmp(text, "default") == 0) token = TOKEN_DEFAULT;
-    }
-    if (keyword_len == 8) {
-        if (strcmp(text, "continue") == 0) token = TOKEN_CONTINUE;
-        if (strcmp(text, "operator") == 0) token = TOKEN_OPERATOR;
-    }
-    if (keyword_len == 9) {
-        if (strcmp(text, "namespace") == 0) token = TOKEN_NAMESPACE;
-        if (strcmp(text, "interface") == 0) token = TOKEN_INTERFACE;
-        if (strcmp(text, "enumflags") == 0) token = TOKEN_ENUMFLAGS;
-    }
-
-    if (token == TOKEN_NONE) {
-        return (KeywordMatch){.matched = false};
-    } else {
-        return (KeywordMatch){.token = token, .length = keyword_len, .matched = true};
-    }
+    // Compared in place, without a copy of the word
+    TokenType token = keyword_of(&lexer->file_text[lexer->char_idx], length);
+    if (token == TOKEN_NONE) return (KeywordMatch){.matched = false};
+    return (KeywordMatch){.token = token, .length = length, .matched = true};
 }
 
 void make_identifier(Lexer *lexer, Pos pos_start) {
     Pos pos_end = get_current_position(lexer);
 
-    // @Cleanup - this is a bit meh, a lot of work, just to zero terminate the
-    //            identifier ...
+    // The name, zero terminated, in the arena of the names
     int   ident_length = pos_end.input_idx - pos_start.input_idx;
-    char *temp_buffer  = (char *)(malloc(ident_length + 1));
-    if (temp_buffer == NULL) {
-        printf("Internal Compiler Error: Failed to allocate memory for temporary buffer for an identifier");
-        exit(1);
-    }
-    memset(temp_buffer, '\0', ident_length + 1);
-    memcpy(temp_buffer, &lexer->file_text[pos_start.input_idx], ident_length);
-
     char *ident_name   = (char *)(arena_allocate(&lexer->identifier_names, ident_length + 1));
-    memcpy(ident_name, temp_buffer, ident_length + 1);
-    free(temp_buffer);
+    memcpy(ident_name, &lexer->file_text[pos_start.input_idx], ident_length);
+    ident_name[ident_length] = '\0';
 
     Token token = {0};
     token.type  = TOKEN_LITERAL_IDENTIFIER;
@@ -884,6 +894,8 @@ static void add_diagnostic(char *file_path, const char *label, Pos start, Pos en
     diagnostics.items[diagnostics.count++] = d;
 }
 
+_Thread_local DeferredDiagnostics *deferred_diagnostics = NULL;
+
 #define MAX_ERROR_LEN 512
 void report_error_helper(char *file_path, char *file_text, const char* label, Pos start, Pos end, const char *template, va_list args) {
     if (diagnostics.muted > 0) return;
@@ -891,6 +903,21 @@ void report_error_helper(char *file_path, char *file_text, const char* label, Po
     char message[MAX_ERROR_LEN];
     vsnprintf(message, MAX_ERROR_LEN, template, args);
 
+    // On a thread that parses a file: kept, and reported by the main thread later
+    DeferredDiagnostics *deferred = deferred_diagnostics;
+    if (deferred) {
+        if (deferred->count == deferred->capacity) {
+            deferred->capacity = deferred->capacity ? deferred->capacity * 2 : 8;
+            deferred->items    = realloc(deferred->items, deferred->capacity * sizeof(DeferredDiagnostic));
+        }
+        deferred->items[deferred->count++] = (DeferredDiagnostic) { file_path, file_text, label, start, end, strdup(message) };
+        return;
+    }
+    report_diagnostic(file_path, file_text, label, start, end, message);
+}
+
+// Adds the diagnostic to the list and prints it
+void report_diagnostic(char *file_path, char *file_text, const char *label, Pos start, Pos end, const char *message) {
     add_diagnostic(file_path, label, start, end, message);
     if (!diagnostics.print) return;
     

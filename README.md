@@ -75,8 +75,13 @@ make.bat
 ```
 
 This makes `bin\saad.exe`, optimized (`set SAAD_DEBUG=1` before `make.bat` builds it without optimizations, for
-debugging the compiler). It finds the standard library in `std\` next to it, so leave it in the repository (or set
+debugging the compiler). `make.bat --llvm` builds it with the LLVM backend for optimized programs (`saad build --llvm`),
+see `docs/backend.md`. It finds the standard library in `std\` next to it, so leave it in the repository (or set
 `SAAD_ROOT` to the folder of the repository).
+
+To run the tests: `.\runtests.ps1`. It uses the compiler that `make.bat` built, and builds and runs every test, as many at once as the
+computer has cores (`--threads 16` for another number, and a word, e.g `cli`, for only the tests whose path has it), and
+says at the end how it went and how long it took.
 
 **3. Put `saad` on the PATH**, so it works from any folder. In PowerShell, in the Saad folder:
 
@@ -121,6 +126,7 @@ saad run main.sd          # compile and run, in the current folder
 saad run tool.sd -- a b   # arguments after -- are for the program (os.args())
 saad build main.sd        # compile to build\out.exe
 saad check main.sd        # only check for errors
+saad fmt .                # format the .sd files of this folder, see docs/formatting.md
 saad build help           # the options of build, e.g --debug and --llvm
 ```
 

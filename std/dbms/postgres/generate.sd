@@ -27,10 +27,10 @@ import errors;
 
 EntityGenerator :: struct {
     connectionString: string;               // e.g host=localhost dbname=shop user=postgres
-    folder:   string = "db";                // Where the files go
-    schema:   string = "public";            // The schema whose tables are written
-    entities: string = "entities";          // The namespace of the rows and enums, in the folder entity
-    database: string = "database";          // The namespace of database.sd: the tables, Database and open
+    folder:           string = "db";        // Where the files go
+    schema:           string = "public";    // The schema whose tables are written
+    entities:         string = "entities";  // The namespace of the rows and enums, in the folder entity
+    database:         string = "database";  // The namespace of database.sd: the tables, Database and open
 
     typeNames:     Map<string, string>;     // A name for the struct of a table or an enum, e.g people is Person
     relationNames: Map<string, string>;     // A name for a method of a relation, by table.method, e.g posts.author
@@ -128,13 +128,13 @@ write :: method (g: *EntityGenerator, files: [..]GeneratedFile) -> ([..]string, 
     folder := g.folder;
     removed: [..]string;
     for dir in [folder, fmt.sprint("%/entity", folder)] {
-        if os.makeDir(dir) != null {
+        if os.makeDirectory(dir as os.Path) != null {
             return removed, errors.make("Can't make the folder %", dir);
         }
     }
 
     // The files of the last run
-    old, readErr := os.readFile(fmt.sprint("%/database.sd", folder));
+    old, readErr := os.readFile(fmt.sprint("%/database.sd", folder) as os.Path);
     hadOld := readErr == null;
     if hadOld {
         for line in old.split("\n") {
@@ -147,9 +147,9 @@ write :: method (g: *EntityGenerator, files: [..]GeneratedFile) -> ([..]string, 
                 }
                 if written { continue; }
                 path := fmt.sprint("%/%", folder, name);
-                text, notRead := os.readFile(path);
+                text, notRead := os.readFile(path as os.Path);
                 generated := text.startsWith(GeneratedMark) || text.startsWith(OldGeneratedMark);
-                if notRead == null && generated && os.removeFile(path) == null {
+                if notRead == null && generated && os.removeFile(path as os.Path) == null {
                     removed.add(name);
                 }
             }
@@ -158,7 +158,7 @@ write :: method (g: *EntityGenerator, files: [..]GeneratedFile) -> ([..]string, 
 
     for file in files {
         path := fmt.sprint("%/%", folder, file.name);
-        if os.writeFile(path, file.code) != null {
+        if os.writeFile(path as os.Path, file.code) != null {
             return removed, errors.make("Can't write %", path);
         }
 
@@ -197,12 +197,12 @@ SchemaForeignKey :: struct {
 // author.posts()
 @private
 Relation :: struct {
-    name:         string;   // e.g author or posts
-    constraint:   string;   // The foreign key, e.g posts_author_id_fkey
-    toMany:       bool;     // The rows that refer to this one
-    otherTable:   string;   // e.g authors, or posts
-    column:       string;   // The column of the foreign key, e.g author_id of posts
-    otherColumn:  string;   // The column it refers to, e.g id of authors
+    name:        string;    // e.g author or posts
+    constraint:  string;    // The foreign key, e.g posts_author_id_fkey
+    toMany:      bool;      // The rows that refer to this one
+    otherTable:  string;    // e.g authors, or posts
+    column:      string;    // The column of the foreign key, e.g author_id of posts
+    otherColumn: string;    // The column it refers to, e.g id of authors
 }
 
 @private
@@ -442,7 +442,7 @@ writeRelations :: method (w: *Writer, sb: *fmt.StringBuilder, table: SchemaTable
     // The rows it refers to first, then the rows that refer to it
     relations: [..]Relation;
     for r in table.relations { if !r.toMany { relations.add(r); } }
-    for r in table.relations { if r.toMany  { relations.add(r); } }
+    for r in table.relations { if r.toMany { relations.add(r); } }
 
     sb.addLine("");
     sb.addLine("    @Hidden %: dbms.Link;", link);
@@ -794,7 +794,7 @@ enumValueName :: (label: string) -> string {
     sb: fmt.StringBuilder;
     for c in label {
         if (c.isLetterOrDigit() || c == '_') { sb.addChar(c); }
-        else             { sb.addChar('_'); }
+        else { sb.addChar('_'); }
     }
     name := sb.toString();
     if name.len == 0 || (name[0] >= '0' && name[0] <= '9') || isKeyword(name) { return fmt.sprint("_%", name); }
@@ -804,9 +804,9 @@ enumValueName :: (label: string) -> string {
 @private
 isKeyword :: (name: string) -> bool {
     keywords := ["if", "else", "for", "while", "return", "defer", "try", "catch", "throw", "break", "continue", "in", "as", "new", "assert", "typeof", "sizeof",
-                 "struct", "enum", "union", "method", "switch", "case", "import", "use", "namespace", "extern", "any", "string",
-                 "true", "false", "null", "int", "uint", "float", "char", "bool", "void", "u8", "u16", "u32", "u64",
-                 "i8", "i16", "i32", "i64", "f32", "f64"];
+        "struct", "enum", "union", "method", "switch", "case", "import", "use", "namespace", "extern", "any", "string",
+        "true", "false", "null", "int", "uint", "float", "char", "bool", "void", "u8", "u16", "u32", "u64",
+        "i8", "i16", "i32", "i64", "f32", "f64"];
     return keywords.contains(name);
 }
 

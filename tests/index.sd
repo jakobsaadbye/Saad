@@ -23,7 +23,7 @@ Circle :: struct {
 Status :: enum { open, closed }
 
 Pair :: struct <T> {
-    first:  T;
+    first:  T;          // The one on the left
     second: T;
 }
 
@@ -87,7 +87,7 @@ parsed :: (text: string) -> (int, error) {
 }
 
 // An operator of its own. An editor goes from the + of a use to here, and colors it
-operator + :: (a: Circle, b: Circle) -> Circle {
+operator +:: (a: Circle, b: Circle) -> Circle {
     return Circle{a.radius + b.radius};
 }
 
@@ -98,4 +98,11 @@ doubled :: (c: Circle) -> Circle {
 // Methods on slices, which a list has too. An editor goes from filter to its declaration in std/prelude/slices.sd
 evens :: (xs: []int) -> int {
     return xs.filter(x => x % 2 == 0).count as int;
+}
+
+// Hover shows the types of the prelude by their short names, e.g List<int>, not collections.List<int>
+listLength :: () -> i64 {
+    numbers: [..]int = [1, 2];
+    ages := ["ada": 36];
+    return numbers.count + ages.count;
 }

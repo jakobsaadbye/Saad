@@ -1,12 +1,14 @@
 # Collections
 
-`List<T>` and `Map<K, V>` live in `std/prelude/collections.sd` and are written in Saad. The compiler has no
+`List<T>` and `Map<K, V>` live in the namespace `collections` of the prelude (`std/prelude/collections/`: `list.sd`,
+`map.sd`, `optional.sd`, `hash.sd` and `interfaces.sd`) and are written in Saad. The compiler has no
 special knowledge of them. They get their syntax from a small **collection protocol**: methods with
 certain names that any struct can declare. A library author could have written them, and can write
 other collections that feel just as built in.
 
-Every file imports `std/prelude/collections.sd` automatically. A file's own declarations win over it, so a
-file can still declare its own `List` or `Map`. `[..]T` always means the standard `List<T>`.
+Every file has them without an import, as if it had `use collections;`. A file's own declarations and its own uses
+win over them, so a file can still declare its own `List` or `Map`. `collections.List<int>` names it with its namespace.
+See `docs/arrays_slices_lists.md` for how a list differs from a fixed array and a slice. `[..]T` always means the standard `List<T>`.
 
 ## The collection protocol
 
@@ -17,6 +19,7 @@ file can still declare its own `List` or `Map`. `[..]T` always means the standar
 | `for x in c`, `for x, i in c`, `for *x in c` | loops over `c.elements()` | `elements :: method () -> []T` |
 | `for key, value in c` | loops over `c.elements()`, taking the `key` and `value` members of each element | `elements` and `set`, with elements that have `key` and `value` members |
 | `c` where a `[]T` is wanted, `print`, `any` | `c.elements()` | `elements` |
+| `c.sort()`, `c.filter(f)`, ... (a method on slices, unless `c` has its own) | `sort(c.elements())`, also through a pointer and on `self` in the collection's methods | `elements` |
 | `[a, b, c]` where a collection is wanted | `tmp.reserve(3); tmp.add(a); ...` | `add :: method * (value: T)`, `reserve` is optional |
 | `[k1: v1, k2: v2]` | `tmp.reserve(2); tmp.set(k1, v1); ...` | `set :: method * (key: K, value: V)` |
 
@@ -55,7 +58,7 @@ it has, so a function can take any collection, e.g `total :: (xs: Iterable<int>)
 
 ```odin
 xs: [..]int = [1, 2, 3];
-ys := List<int>.make(64);   // empty, with room for 64 values
+ys := List.make<int>(64);   // empty, with room for 64 values
 xs.add(4);
 xs.insertAt(0, 0);
 first := xs.removeAt(0);
@@ -76,11 +79,25 @@ total := sum(xs);   // sum :: (values: []int) -> int
 | `tryFirst() -> ?T`, `tryLast() -> ?T` | For lists that might be empty, e.g `xs.tryLast() ?? 0` |
 | `isEmpty()`, `indexOf(value) -> i64` (-1 if missing), `contains(value)` | |
 | `reverse()`, `copy() -> List<T>` | |
+| `fill(value)` | Makes every value `value`, see `List.filled` below |
 | `reserve(capacity)`, `clear()` (keeps the memory), `free()` | |
 
-`List<T>.make(capacity := 4, allocator := currentAllocator()) -> List<T>` makes an empty list with room for `capacity`
+`List.make<T>(capacity := 4, allocator := currentAllocator()) -> List<T>` makes an empty list with room for `capacity`
 values, which keeps the allocator. Adding that many doesn't
 allocate again.
+
+`List.filled(count, value, allocator := currentAllocator())` makes a list of `count` values that are all `value`, and
+`xs.fill(value)` makes every value of a list `value`. A value that is a list, or has lists in it as its elements, is
+copied with memory of its own for each element, so the rows of a grid don't share their memory:
+
+```odin
+grid := List.filled(n, List.filled(n, false));   // a [..][..]bool of n by n
+grid[0][1] = true;                              // only changes row 0
+cube := List.filled(2, List.filled(3, List.filled(4, 0)));
+```
+
+The value isn't used after, so a list given as the value can be freed afterwards. Other values are copied as they are,
+e.g a struct with a pointer in it.
 
 Members: `data: *T`, `count: i64`, `capacity: i64`, `allocator: Allocator`. The capacity starts at
 4 and doubles.
@@ -116,7 +133,7 @@ hashes cached in the entries. Removing shifts `entries` down and rebuilds `slots
 
 ## Hashing
 
-A key type needs `hash :: method (key: K) -> u64` and `==`. `std/prelude/collections.sd` gives a hash to all
+A key type needs `hash :: method (key: K) -> u64` and `==`. `std/prelude/collections/hash.sd` gives a hash to all
 the integer types, `f32`, `f64`, `bool` and `string` (FNV-1a), and has `hashU64` and `hashCombine`
 for your own types. Structs compare with `==` member by member:
 

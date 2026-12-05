@@ -1,4 +1,4 @@
-// [..]T is List<T> from std/prelude/collections.sd, which is written in Saad
+// [..]T is List<T> from std/prelude/collections/list.sd, which is written in Saad
 
 use fmt;
 use c;
@@ -155,11 +155,11 @@ main :: () {
         assert(ys.capacity == 64 && ys.count == 0);
 
         // A list made with room for its values
-        zs := List<int>.make(16);
+        zs := List.make<int>(16);
         assert(zs.capacity == 16 && zs.count == 0);
         zs.add(1);
         assert(zs.count == 1 && zs[0] == 1);
-        ws: [..]string = List<string>.make();
+        ws: [..]string = List.make<string>();
         assert(ws.capacity == 4);
         ws.free();
         zs.free();
@@ -169,7 +169,7 @@ main :: () {
     {
         // A list made with an allocator, which it keeps
         counter: Counter;
-        xs := List<int>.make(8, allocator: &counter);
+        xs := List.make<int>(8, allocator: &counter);
         assert(counter.calls == 1 && counter.bytes == 8 * sizeof(int) && xs.capacity == 8);
         for i in 0..9 { xs.add(i); }
         assert(counter.calls == 2 && counter.bytes == 16 * sizeof(int));
@@ -200,5 +200,29 @@ main :: () {
         assert(xs.count == 3 && xs[0] == 5 && xs[1] == 3 && xs[2] == 8);
         assert(xs.removeWhere(x => x > 100) == 0 && xs.count == 3);
         assert(xs.removeWhere(x => true) == 3 && xs.isEmpty());
+    }
+
+    {
+        // List.filled: count copies of a value. Lists in it get memory of their own, so the rows of a grid are apart
+        n := 3;
+        grid := List.filled(n, List.filled(n, false));
+        grid[0][1] = true;
+        assert(grid.count == 3 && grid[0].count == 3 && grid[0][1] && !grid[1][1] && !grid[2][1]);
+        assert(grid[0].data != grid[1].data);
+
+        cube := List.filled(2, List.filled(2, List.filled(2, 0)));
+        cube[1][0][1] = 7;
+        assert(cube[1][0][1] == 7 && cube[0][0][1] == 0 && cube[1][1][1] == 0);
+
+        // fill makes every value the value, also with memory of its own for lists
+        xs := List.filled(4, 1.5);
+        xs.fill(2.0);
+        assert(xs.count == 4 && xs[0] == 2.0 && xs[3] == 2.0);
+        grid.fill(List.filled(2, true));
+        grid[2][0] = false;
+        assert(grid[2].count == 2 && !grid[2][0] && grid[1][0]);
+
+        empty := List.filled(0, 5);
+        assert(empty.count == 0);
     }
 }

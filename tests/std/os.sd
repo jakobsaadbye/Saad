@@ -7,7 +7,7 @@ import time;
 
 main :: () {
     {
-        path := "build/std_os_test.txt";
+        path: os.Path = "build/std_os_test.txt";
         assert(os.writeFile(path, "Hello") == null);
         assert(os.appendFile(path, ", World") == null);
         assert(os.fileExists(path));
@@ -16,7 +16,7 @@ main :: () {
         assert(err == null);
         assert(text == "Hello, World");
 
-        newPath := "build/std_os_test_renamed.txt";
+        newPath: os.Path = "build/std_os_test_renamed.txt";
         assert(os.renameFile(path, newPath) == null);
         assert(!os.fileExists(path));
         assert(os.removeFile(newPath) == null);
@@ -68,6 +68,121 @@ main :: () {
 
         watch.restart();
         assert(watch.milliseconds() < 15.0);
+    }
+
+    {
+        // The program and the system
+        cwd := os.getCurrentDirectory();
+        assert(cwd.len > 0 && os.isDirectory(cwd) && cwd.isAbsolute());
+        assert(os.setCurrentDirectory("build") == null);
+        assert(os.getCurrentDirectory().getBaseName() == "build");
+        assert(os.setCurrentDirectory(cwd) == null);
+        assert(os.getCurrentDirectory() == cwd);
+        assert(os.setCurrentDirectory("this_folder_does_not_exist").is(os.NotFound));
+
+        exe := os.getExecutablePath();
+        assert(exe.len > 0 && os.fileExists(exe) && exe.isAbsolute());
+        temp := os.getTempDirectory();
+        assert(temp.len > 0 && os.isDirectory(temp));
+        assert(!temp.toString().endsWith("/") && !temp.toString().endsWith("\\"));
+        assert(os.getProcessorCount() >= 1);
+    }
+    {
+        // Folders and files
+        root: os.Path = "build/std_os_dirs";
+        assert(os.makeDirectoryAll("build/std_os_dirs/a/b/c") == null);
+        assert(os.isDirectory("build/std_os_dirs/a/b/c"));
+        assert(os.makeDirectoryAll("build/std_os_dirs/a/b/c") == null);   // Fine when it is there
+        assert(os.makeDirectoryAll("build/std_os_dirs/x/") == null);      // A separator at the end
+        assert(os.exists(root) && !os.exists(root.join("nope")));
+
+        file := root.join("a", "hello.txt");
+        assert(file == "build/std_os_dirs/a/hello.txt");
+        assert(os.writeFile(file, "Hello") == null);
+        info, err := os.getFileInfo(file);
+        assert(err == null && info.size == 5 && !info.isDirectory() && !info.isSymlink() && !info.isHidden());
+        assert(!info.attributes.has(.directory) && !info.isReadOnly());
+        assert(info.modified.unix() > 1700000000 && info.accessed.unix() > 1700000000 && info.created.unix() > 1700000000);
+        assert(info.linkCount == 1 && info.fileId != 0);
+
+        folder, _ := os.getFileInfo(root);
+        assert(folder.isDirectory() && folder.attributes.has(.directory) && folder.size == 0);
+        assert(folder.volumeId == info.volumeId && folder.fileId != info.fileId);
+        again, _ := os.getFileInfo("build/std_os_dirs/a/../a/hello.txt");   // Another path of the same file
+        assert(again.fileId == info.fileId && again.volumeId == info.volumeId);
+        _, missing := os.getFileInfo(root.join("nope"));
+        assert(missing.is(os.NotFound));
+
+        hidden := root.join(".hidden");
+        os.writeFile(hidden, "");
+        hiddenInfo, _ := os.getFileInfo(hidden);
+        #if OS == .linux {
+            assert(hiddenInfo.isHidden());   // A name that starts with a . on Linux. Windows has an attribute for it
+        }
+        os.removeFile(hidden);
+
+        copy := root.join("copy.txt");
+        assert(os.copyFile(file, copy) == null);
+        assert(os.readFile(copy) == "Hello");
+        os.writeFile(file, "Changed");
+        assert(os.copyFile(file, copy) == null);                          // Replaces it
+        assert(os.readFile(copy) == "Changed");
+        assert(os.copyFile(root.join("nope"), copy).is(os.NotFound));
+
+        assert(os.removeDirectory("build/std_os_dirs/a").is(os.IOError)); // It has files
+        assert(os.removeDirectory(root.join("nope")).is(os.NotFound));
+        os.removeFile(file);
+        os.removeFile(copy);
+        assert(os.removeDirectory("build/std_os_dirs/a/b/c") == null);
+        assert(os.removeDirectory("build/std_os_dirs/a/b") == null);
+        assert(os.removeDirectory("build/std_os_dirs/a") == null);
+        assert(os.removeDirectory("build/std_os_dirs/x") == null);
+        assert(os.removeDirectory(root) == null);
+        assert(!os.exists(root));
+    }
+    {
+        // Paths
+        assert(os.joinPath("build", "debug", "out.exe") == "build/debug/out.exe");
+        assert(os.joinPath("build/", "/debug") == "build/debug");
+        assert(os.joinPath("C:\\Saad\\", "bin") == "C:\\Saad\\bin");
+        assert(os.joinPath("", "a", "", "b") == "a/b");
+        assert(os.joinPath("/", "usr") == "/usr");
+        assert(os.joinPath("alone") == "alone");
+
+        p: os.Path = "build/debug/out.exe";
+        assert(p.join("..", "x") == "build/debug/out.exe/../x");
+        assert(p.getBaseName() == "out.exe");
+        assert(p.getDirectoryName() == "build/debug");
+        assert(p.getDirectoryName().getDirectoryName() == "build");
+        assert(p.getExtension() == ".exe");
+        assert(p.withExtension(".pdb") == "build/debug/out.pdb");
+        assert(p.withExtension("pdb") == "build/debug/out.pdb");
+        assert(p.withExtension("") == "build/debug/out");
+        assert(("Makefile" as os.Path).withExtension(".bak") == "Makefile.bak");
+        assert(p.toString().startsWith("build/"));
+
+        windowsPath: os.Path = "C:\\Saad\\bin\\saad.exe";
+        assert(windowsPath.getBaseName() == "saad.exe");
+        assert(windowsPath.getDirectoryName() == "C:\\Saad\\bin");
+
+        assert(("build/debug/" as os.Path).getBaseName() == "debug");
+        assert(("out.exe" as os.Path).getBaseName() == "out.exe");
+        assert(("/" as os.Path).getBaseName() == "/");
+
+        assert(("out.exe" as os.Path).getDirectoryName() == ".");
+        assert(("/out.exe" as os.Path).getDirectoryName() == "/");
+        assert(("C:/out.exe" as os.Path).getDirectoryName() == "C:/");
+        assert(("a//b" as os.Path).getDirectoryName() == "a");
+        assert(("build/debug/" as os.Path).getDirectoryName() == "build");
+
+        assert(("src/main.sd" as os.Path).getExtension() == ".sd");
+        assert(("logs.tar.gz" as os.Path).getExtension() == ".gz");
+        assert(("Makefile" as os.Path).getExtension() == "");
+        assert((".gitignore" as os.Path).getExtension() == "");
+        assert(("dir.d/file" as os.Path).getExtension() == "");
+
+        assert(("/usr" as os.Path).isAbsolute() && ("C:\\Saad" as os.Path).isAbsolute() && ("C:/" as os.Path).isAbsolute());
+        assert(!("build" as os.Path).isAbsolute() && !("C:" as os.Path).isAbsolute());
     }
 
     print("ok");

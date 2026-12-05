@@ -20,7 +20,6 @@ AstEnum         *parse_enum_defn(Parser *parser);
 AstIf           *parse_if(Parser *parser);
 AstFor          *parse_for(Parser *parser);
 AstWhile        *parse_while(Parser *parser);
-AstAssert       *parse_assert(Parser *parser);
 AstExpr         *parse_new(Parser *parser);
 AstTypeof       *parse_typeof(Parser *parser);
 AstReturn       *parse_return(Parser *parser);
@@ -51,6 +50,7 @@ AstExpr *parse_range_or_normal_expression(Parser *parser);
 bool starts_array_literal(Parser *parser);
 char *parse_dotted_name(Parser *parser);
 char *qualified_name(Parser *parser, const char *name);
+bool is_collections_file(Parser *parser, const char *file_path);
 void add_referenced_root(Parser *parser, char *name);
 bool starts_struct_literal(Parser *parser);
 int  scan_type_arguments(Parser *parser, int lookahead);
@@ -102,6 +102,7 @@ Parser parser_init(Lexer *lexer) {
     parser.thread_locals = da_init(4, sizeof(AstIdentifier *));
     parser.attributed_functions = da_init(4, sizeof(AstIdentifier *));
     parser.operators            = da_init(4, sizeof(AstFunctionDefn *));
+    parser.token_index_fields   = da_init(16, sizeof(int *));
 
     return parser;
 }
@@ -109,6 +110,8 @@ Parser parser_init(Lexer *lexer) {
 // The name of a declaration with the namespace of the current file e.g "raylib.Color", or NULL if the file has no namespace
 char *qualified_name(Parser *parser, const char *name) {
     if (parser->current_file == NULL || parser->current_file->ns == NULL) return NULL;
+    // The collections of the prelude are seen everywhere, and are written without their namespace, e.g List<int>
+    if (parser->collections_path && is_collections_file(parser, parser->current_file->absolute_path)) return NULL;
 
     StringBuilder sb = sb_init(32);
     sb_append(&sb, "%s.%s", parser->current_file->ns->name, name);
@@ -120,11 +123,12 @@ char *qualified_name(Parser *parser, const char *name) {
 // shown, e.g in typeof and errors, and this is what tells it apart, e.g "P#3"
 char *local_identity_of(Parser *parser, const char *name) {
     if (parser->enclosing_function == NULL) return NULL;
-    static int count = 0;
-    count += 1;
+    // Counted per file, with the number of the file, so the names are the same however the files are parsed (on threads)
+    AstFile *file = parser->current_file;
+    file->local_type_count += 1;
     StringBuilder sb = sb_init(32);
     char *qualified = qualified_name(parser, name);
-    sb_append(&sb, "%s#%d", qualified ? qualified : name, count);
+    sb_append(&sb, "%s#%d.%d", qualified ? qualified : name, file->number, file->local_type_count);
     return sb_to_string(&sb);
 }
 
@@ -186,8 +190,29 @@ void dump_file_declarations(AstFile *file) {
     printf("\n");
 }
 
-// The files that std/prelude/collections.sd is built on (the runtime and the C bindings in std/c) don't
+// The files that std/prelude/collections is built on (the runtime and the C bindings in std/c) don't
 // import it, so that there are no circular imports
+// A file of std/prelude/collections, the namespace collections
+bool is_collections_file(Parser *parser, const char *file_path) {
+    size_t length = strlen(parser->collections_path);
+    return strncmp(file_path, parser->collections_path, length) == 0 && (file_path[length] == '/' || file_path[length] == '\\');
+}
+
+// 'use name;' of a namespace of the prelude, which every file has without writing it, e.g 'use collections;'. A file's
+// own declarations and its uses win over the names it gives
+void generate_prelude_use(Parser *parser, char *name) {
+    AstImport *use = ast_allocate(parser, sizeof(AstImport));
+    use->head.kind  = AST_IMPORT;
+    use->head.file  = parser->current_file;
+    use->head.flags = AST_FLAG_COMPILER_GENERATED;
+    use->string     = name;
+    use->path       = name;
+    use->kind       = IMPORT_USE;
+    use->is_prelude = true;
+    da_insert(&parser->current_file->statements, use, 0);
+    da_append(&parser->current_file->imports, use);
+}
+
 bool is_file_below_collections(Parser *parser, char *file_path) {
     if (parser->runtime_file_path && strcmp(file_path, parser->runtime_file_path) == 0) return true;
     if (parser->allocator_file_path && strcmp(file_path, parser->allocator_file_path) == 0) return true;
@@ -264,7 +289,10 @@ static void skip_failed_statement(Parser *parser, ParserState *state, bool top_l
         if (parser->poisoned_names.capacity == 0) parser->poisoned_names = da_init(16, sizeof(char *));
         da_append(&parser->poisoned_names, ident->name);
     }
-    if (state->scope->identifiers.count > state->scope_identifiers) state->scope->identifiers.count = state->scope_identifiers;
+    if (state->scope->identifiers.count > state->scope_identifiers) {
+        state->scope->identifiers.count = state->scope_identifiers;
+        scope_identifiers_changed(state->scope);
+    }
 
     // And the names the statement starts with, e.g 'Limit' of 'Limit :: ;', which isn't in the scope before it is whole
     for (int i = state->token_index; ; i += 2) {
@@ -377,7 +405,7 @@ static bool has_values(Parser *parser, AstDeclaration *decl) {
 static bool is_statement_of_a_function(Ast *stmt) {
     switch (stmt->kind) {
     case AST_RETURN: case AST_DEFER: case AST_TRY: case AST_THROW: case AST_IF: case AST_SWITCH: case AST_FOR: case AST_WHILE: case AST_BREAK_OR_CONTINUE:
-    case AST_BLOCK: case AST_ASSIGNMENT: case AST_ASSERT:
+    case AST_BLOCK: case AST_ASSIGNMENT:
         return true;
     case AST_EXPR_STMT: {
         AstExpr *expr = ((AstExprStmt *)stmt)->expr;
@@ -594,7 +622,17 @@ AstFile *parse_file(Parser *parser, char *file_path) {
     if (file_text == NULL) {
         return NULL;
     }
-    
+
+    // Its lines, for the report: a last line without a newline counts too
+    long long lines = 0;
+    const char *c = file_text;
+    for (; *c; c++) if (*c == '\n') lines++;
+    if (c > file_text && c[-1] != '\n') lines++;
+    parser->lines_parsed += lines;
+    parser->files_parsed += 1;
+    size_t stdlib_length = parser->stdlib_path ? strlen(parser->stdlib_path) : 0;
+    if (stdlib_length && strncmp(file_path, parser->stdlib_path, stdlib_length) == 0) parser->stdlib_lines_parsed += lines;
+
     // Tokenize the file text
     parser->lexer->file_path = file_path;
     parser->lexer->file_text = file_text;
@@ -617,6 +655,7 @@ AstFile *parse_file(Parser *parser, char *file_path) {
     file->blocks        = da_init(64, sizeof(AstBlock *));
     file->scope         = new_block(parser, BLOCK_IMPERATIVE);
     file->is_parsed     = false;
+    file->number        = parser->file_number++;
 
     parser->current_file  = file;
     parser->current_scope = file->scope;
@@ -656,27 +695,43 @@ AstFile *parse_file(Parser *parser, char *file_path) {
         }
     }
 
-    // Every file imports the standard collections (List, Map), except the files they are built on
-    if (parser->collections_file_path && strcmp(file_path, parser->collections_file_path) == 0) {
-        parser->collections_file = file;
-    }
-    else if (parser->collections_file_path && !is_file_below_collections(parser, file_path)) {
-        ok = generate_and_add_import(parser, "collections", parser->collections_file_path);
-        if (!ok) return NULL;
-
-        AstImport *prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
-        prelude->is_prelude = true;
+    // Every file uses the standard collections (List, Map, Optional), except the files they are built on, and their own
+    // files, which see each other as the files of a namespace do
+    if (parser->any_file_path && strcmp(file_path, parser->any_file_path) == 0) parser->any_file = file;
+    if (parser->collections_path && !is_collections_file(parser, file_path) && !is_file_below_collections(parser, file_path)) {
+        generate_prelude_use(parser, "collections");
 
         ok = generate_and_add_import(parser, "slices", parser->slices_file_path);
         if (!ok) return NULL;
+        AstImport *prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
+        if (!ok) return NULL;
         prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
         prelude->is_prelude = true;
+
+        if (parser->any_file_path && strcmp(file_path, parser->any_file_path) != 0) {
+            ok = generate_and_add_import(parser, "any", parser->any_file_path);
+            if (!ok) return NULL;
+            prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
+            prelude->is_prelude = true;
+        }
 
         if (parser->expression_trees_file_path && strcmp(file_path, parser->expression_trees_file_path) == 0) {
             parser->expression_trees_file = file;
         }
         else if (parser->expression_trees_file_path) {
             ok = generate_and_add_import(parser, "expression_trees", parser->expression_trees_file_path);
+            if (!ok) return NULL;
+            prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
+            prelude->is_prelude = true;
+        }
+
+        if (parser->assert_file_path && strcmp(file_path, parser->assert_file_path) == 0) {
+            parser->assert_file = file;
+        }
+        else if (parser->assert_file_path && !(parser->errors_file_path && strcmp(file_path, parser->errors_file_path) == 0) &&
+                 !(parser->any_file_path && strcmp(file_path, parser->any_file_path) == 0)) {
+            // assert.sd is above errors.sd and any.sd, which it uses
+            ok = generate_and_add_import(parser, "assert", parser->assert_file_path);
             if (!ok) return NULL;
             prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
             prelude->is_prelude = true;
@@ -1401,11 +1456,16 @@ Ast *parse_attributed_declaration(Parser *parser) {
         da_append(&parser->attributed_functions, idents[0]);
         custom.count = 0;
     }
+    // A struct takes the values of attribute structs too, e.g @os.CliOptions(about: "..."). They are in TypeStruct.attributes
+    if (custom.count > 0 && stmt->kind == AST_STRUCT && count == 1) {
+        idents[0]->attributes = custom;
+        custom.count = 0;
+    }
     if (custom.count > 0) {
         AstStructLiteral *value = ((AstStructLiteral **)custom.items)[0];
         report_error_ast(parser, LABEL_ERROR, (Ast *)value, "Unknown attribute '@%s'", type_to_str(value->explicit_type));
         report_error_ast(parser, LABEL_HINT, NULL, "The attributes of the language are @private, @deprecated(\"message\"), @attribute, @embed, @threadLocal and @noOverflowCheck");
-        report_error_ast(parser, LABEL_NOTE, NULL, "The values of structs marked with @attribute can only be given to struct members, functions and methods");
+        report_error_ast(parser, LABEL_NOTE, NULL, "The values of structs marked with @attribute can only be given to structs, struct members, functions and methods");
         return NULL;
     }
     if (is_attribute) {
@@ -1582,12 +1642,6 @@ Ast *parse_statement(Parser *parser) {
         boc->token              = token;
 
         stmt = (Ast *)boc;
-        statement_ends_with_semicolon = true;
-        matched_a_statement = true;
-    }
-
-    else if (token.type == TOKEN_ASSERT) {
-        stmt = (Ast *)(parse_assert(parser));
         statement_ends_with_semicolon = true;
         matched_a_statement = true;
     }
@@ -2820,12 +2874,6 @@ AstEnum *parse_enum_defn(Parser *parser) {
 
     TypeEnum *type_enum = make_enum_type(parser, ast_enum, ident);
 
-    Type *exists = type_add_user_defined(&parser->type_table, (Type *)(type_enum));
-    if (exists) {
-        report_error_ast(parser, LABEL_ERROR, NULL, "Compiler Error: Found an existing enum definition for %s", ident->name);
-        return NULL;
-    }
-
     ident->type = (Type *)(type_enum);
     ident->flags |= IDENTIFIER_IS_RESOLVED;
 
@@ -3041,6 +3089,7 @@ AstBlock *parse_multi_assignment(Parser *parser, AstExpr *first) {
     decl->idents    = da_init(places.count, sizeof(AstIdentifier *));
     decl->values    = da_init(2, sizeof(AstExpr *));
     decl->values_token_index = parser->current_token_index;
+    { int *field = &decl->values_token_index; da_append(&parser->token_index_fields, field); }
     bool ok = parse_expression_list(parser, &decl->values);
     if (!ok) { close_block(parser); return NULL; }
     if (decl->values.count != 1 && decl->values.count != places.count) {
@@ -3059,7 +3108,6 @@ AstBlock *parse_multi_assignment(Parser *parser, AstExpr *first) {
     DynamicArray all_values = decl->values;
     decl->values = da_init(all_values.count, sizeof(AstExpr *));
     AstExpr **given = calloc(places.count, sizeof(AstExpr *));
-    static int counter = 0;
     for (int i = 0; i < places.count; i++) {
         AstExpr *value = ((AstExpr **)all_values.items)[from_call ? 0 : i];
         if (!from_call && reads_nothing(value)) {
@@ -3067,7 +3115,7 @@ AstBlock *parse_multi_assignment(Parser *parser, AstExpr *first) {
             continue;
         }
         char *name = malloc(24);
-        snprintf(name, 24, "$value%d", ++counter);
+        snprintf(name, 24, "$value%d.%d", parser->current_file->number, ++parser->current_file->value_count);   // Unique in the program
         AstIdentifier *ident = make_identifier_from_string(parser, name, NULL);
         ident->head.start  = value->head.start;
         ident->head.end    = value->head.end;
@@ -3723,6 +3771,7 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
     AstFunctionDefn *func_defn = new_function_defn(parser);
     func_defn->is_lambda = true;
     func_defn->first_token_index = parser->current_token_index;
+    { int *field = &func_defn->first_token_index; da_append(&parser->token_index_fields, field); }
     func_defn->type_params = da_init(1, sizeof(AstIdentifier *));
     func_defn->instances   = da_init(1, sizeof(AstFunctionDefn *));
 
@@ -4379,32 +4428,6 @@ AstSizeof *parse_sizeof(Parser *parser) {
     return ast_sizeof;
 }
 
-AstAssert *parse_assert(Parser *parser) {
-    Token start_token = peek_next_token(parser);
-    expect(parser, start_token, TOKEN_ASSERT);
-    eat_token(parser);
-
-    Token next = peek_next_token(parser);
-    expect(parser, next, '(');
-    eat_token(parser);
-
-    AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
-    if (!expr) return NULL;
-
-    next = peek_next_token(parser);
-    expect(parser, next, ')');
-    eat_token(parser);
-
-    AstAssert *assertion = (AstAssert *)(ast_allocate(parser, sizeof(AstAssert)));
-    assertion->head.kind  = AST_ASSERT;
-    assertion->head.file  = parser->current_file;
-    assertion->head.start = start_token.start;
-    assertion->head.end   = next.end;
-    assertion->expr       = expr;
-
-    return assertion;
-}
-
 bool parse_expression_list(Parser *parser, DynamicArray *exprs) {
     Token next = {0};
     while (true) {
@@ -4545,6 +4568,7 @@ AstDeclaration *parse_declaration(Parser *parser) {
     decl->idents = da_init(2, sizeof(AstIdentifier *));
     decl->values = da_init(2, sizeof(AstExpr *));
     decl->first_token_index = parser->current_token_index; // Instances of generic structs parse their constants again from here
+    { int *field = &decl->first_token_index; da_append(&parser->token_index_fields, field); }
 
     if (peek_next_token(parser).type == TOKEN_OPERATOR) return parse_operator_declaration(parser, decl);
 
@@ -4591,6 +4615,7 @@ AstDeclaration *parse_declaration(Parser *parser) {
         eat_token(parser);
 
         decl->values_token_index = parser->current_token_index; // Instances of generic structs parse the default values of members again
+        { int *field = &decl->values_token_index; da_append(&parser->token_index_fields, field); }
         bool ok = parse_expression_list(parser, &decl->values);
         if (!ok || !has_values(parser, decl)) return NULL;
     }
@@ -4609,6 +4634,7 @@ AstDeclaration *parse_declaration(Parser *parser) {
             eat_token(parser);
 
             decl->values_token_index = parser->current_token_index; // Instances of generic structs parse the default values of members again
+            { int *field = &decl->values_token_index; da_append(&parser->token_index_fields, field); }
             bool ok = parse_expression_list(parser, &decl->values);
             if (!ok || !has_values(parser, decl)) return NULL;
 
@@ -5007,6 +5033,7 @@ static AstFunctionDefn *parse_short_lambda(Parser *parser) {
     func_defn->is_short_lambda   = true;
     func_defn->infer_return_type = true;
     func_defn->first_token_index = parser->current_token_index;
+    { int *field = &func_defn->first_token_index; da_append(&parser->token_index_fields, field); }
     func_defn->type_params = da_init(1, sizeof(AstIdentifier *));
     func_defn->instances   = da_init(1, sizeof(AstFunctionDefn *));
     func_defn->paren_start_token = start;

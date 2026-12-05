@@ -9,6 +9,7 @@
 // If a program uses a C function that is not wrapped here, linking fails with an undefined
 // reference to ms_<name>. Add a wrapper below.
 //////////////////////////////////////////////////////////////////////////////////////////
+#define _GNU_SOURCE   // statx, of GetFileInformationByHandle
 #define MS __attribute__((ms_abi))
 #include <stdarg.h>
 #include <math.h>
@@ -141,6 +142,111 @@ MS uint32_t ms_GetFileAttributesA(const char *path) {
     if (stat(path, &info) != 0) return 0xFFFFFFFF;
     return S_ISDIR(info.st_mode) ? 0x10 : 0x80;
 }
+
+#include <fcntl.h>
+// CreateFileA and GetFileInformationByHandle, for os.getFileInfo. The handle keeps the path, and the information comes from
+// lstat (the link itself, like FILE_FLAG_OPEN_REPARSE_POINT) and statx for the time it was made
+typedef struct { uint32_t attributes; uint32_t creation[2], access[2], write[2]; uint32_t volume_serial, size_high, size_low, links, index_high, index_low; } MsFileInformation;
+typedef struct { uint32_t magic; char path[4096]; } MsFileHandle;
+#define MS_FILE_HANDLE_MAGIC 0x46494c45
+static void ms_filetime(int64_t seconds, int64_t nanoseconds, uint32_t *ft) {
+    uint64_t v = (uint64_t)(seconds + 11644473600LL) * 10000000ULL + (uint64_t) nanoseconds / 100;
+    ft[0] = (uint32_t) v; ft[1] = (uint32_t)(v >> 32);
+}
+MS void *ms_CreateFileA(const char *path, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, void *template_file) {
+    (void) access; (void) share; (void) security; (void) disposition; (void) flags; (void) template_file;
+    struct stat info;
+    if (lstat(path, &info) != 0) { last_error = 2; return (void *) -1; }
+    MsFileHandle *handle = calloc(1, sizeof *handle);
+    handle->magic = MS_FILE_HANDLE_MAGIC;
+    snprintf(handle->path, sizeof handle->path, "%s", path);
+    return handle;
+}
+MS int ms_GetFileInformationByHandle(void *h, MsFileInformation *data) {
+    MsFileHandle *handle = h;
+    struct stat info;
+    if (handle == NULL || handle->magic != MS_FILE_HANDLE_MAGIC || lstat(handle->path, &info) != 0) { last_error = 6; return 0; }
+    memset(data, 0, sizeof *data);
+    uint32_t a = 0;
+    if (S_ISDIR(info.st_mode)) a |= 0x10;
+    if (S_ISLNK(info.st_mode)) a |= 0x400;
+    if (S_ISCHR(info.st_mode) || S_ISBLK(info.st_mode)) a |= 0x40;
+    if ((info.st_mode & 0222) == 0) a |= 0x1;
+    const char *name = strrchr(handle->path, '/');
+    name = name ? name + 1 : handle->path;
+    if (name[0] == '.' && strcmp(name, ".") != 0 && strcmp(name, "..") != 0) a |= 0x2;
+    if (a == 0) a = 0x80;   // FILE_ATTRIBUTE_NORMAL: none of the others
+    data->attributes = a;
+    int64_t born_seconds = info.st_ctim.tv_sec, born_nanoseconds = info.st_ctim.tv_nsec;
+    struct statx extended;
+    if (statx(AT_FDCWD, handle->path, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &extended) == 0 && (extended.stx_mask & STATX_BTIME)) {
+        born_seconds = extended.stx_btime.tv_sec; born_nanoseconds = extended.stx_btime.tv_nsec;
+    }
+    ms_filetime(born_seconds, born_nanoseconds, data->creation);
+    ms_filetime(info.st_atim.tv_sec, info.st_atim.tv_nsec, data->access);
+    ms_filetime(info.st_mtim.tv_sec, info.st_mtim.tv_nsec, data->write);
+    data->volume_serial = (uint32_t) info.st_dev;
+    uint64_t size = (uint64_t) info.st_size;
+    data->size_high = (uint32_t)(size >> 32); data->size_low = (uint32_t) size;
+    data->links = (uint32_t) info.st_nlink;
+    data->index_high = (uint32_t)((uint64_t) info.st_ino >> 32); data->index_low = (uint32_t) info.st_ino;
+    return 1;
+}
+MS int ms_CloseHandle(void *h) {
+    MsFileHandle *handle = h;
+    if (handle == NULL || handle->magic != MS_FILE_HANDLE_MAGIC) return 0;
+    handle->magic = 0;
+    free(handle);
+    return 1;
+}
+MS int ms_RemoveDirectoryA(const char *path) {
+    int ok = rmdir(path) == 0;
+    last_error = ok ? 0 : (errno == ENOTEMPTY || errno == EEXIST ? 145 : errno == ENOENT ? 2 : (uint32_t) errno);
+    return ok;
+}
+#include <fcntl.h>
+MS int ms_CopyFileA(const char *from, const char *to, int fail_if_exists) {
+    int in = open(from, O_RDONLY);
+    if (in < 0) { last_error = 2; return 0; }
+    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC | (fail_if_exists ? O_EXCL : 0), 0666);
+    if (out < 0) { last_error = errno == EEXIST ? 80 : 5; close(in); return 0; }
+    char buffer[65536]; ssize_t n; int ok = 1;
+    while ((n = read(in, buffer, sizeof buffer)) > 0) { if (write(out, buffer, (size_t) n) != n) { ok = 0; break; } }
+    if (n < 0) ok = 0;
+    close(in); close(out);
+    last_error = ok ? 0 : 5;
+    return ok;
+}
+// The process: the folder it is in, the program, the folder for temporary files and the processors
+static uint32_t ms_give_text(const char *text, uint32_t size, char *buffer) {
+    uint32_t n = (uint32_t) strlen(text);
+    if (buffer == NULL || size < n + 1) return n + 1;
+    memcpy(buffer, text, n + 1);
+    return n;
+}
+MS uint32_t ms_GetCurrentDirectoryA(uint32_t size, char *buffer) {
+    char path[4096];
+    if (!getcwd(path, sizeof path)) return 0;
+    return ms_give_text(path, size, buffer);
+}
+MS int ms_SetCurrentDirectoryA(const char *path) { int ok = chdir(path) == 0; last_error = ok ? 0 : 2; return ok; }
+MS uint32_t ms_GetTempPathA(uint32_t size, char *buffer) {
+    const char *dir = getenv("TMPDIR");
+    char path[4096];
+    snprintf(path, sizeof path, "%s/", dir && dir[0] ? dir : "/tmp");
+    return ms_give_text(path, size, buffer);
+}
+MS uint32_t ms_GetModuleFileNameA(void *module, char *buffer, uint32_t size) {
+    (void) module;
+    char path[4096];
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (n < 0) return 0;
+    path[n] = 0;
+    if ((uint32_t) n + 1 > size) { if (size > 0) { memcpy(buffer, path, size - 1); buffer[size - 1] = 0; } return size; }
+    memcpy(buffer, path, (size_t) n + 1);
+    return (uint32_t) n;
+}
+MS uint32_t ms_GetActiveProcessorCount(uint16_t group) { (void) group; long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (uint32_t) n : 1; }
 
 // BCryptGenRandom with getrandom
 #include <sys/random.h>

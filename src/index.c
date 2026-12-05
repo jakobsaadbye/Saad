@@ -533,34 +533,47 @@ void index_declarations(DynamicArray files) {
 // JSON
 //
 
+// Where each line of a file's text starts, counting lines from 1: line l starts at starts[l - 1]. Made once a file
+static int *line_starts_of(AstFile *file, int *count) {
+    if (file->line_starts == NULL) {
+        int capacity = 256;
+        int n = 0;
+        int *starts = malloc(capacity * sizeof(int));
+        starts[n++] = 0;
+        for (int i = 0; file->text[i]; i++) {
+            if (file->text[i] != '\n') continue;
+            if (n == capacity) { capacity *= 2; starts = realloc(starts, capacity * sizeof(int)); }
+            starts[n++] = i + 1;
+        }
+        file->line_starts = starts;
+        file->line_count  = n;
+    }
+    *count = file->line_count;
+    return file->line_starts;
+}
+
 // The '//' lines right above a line, without the slashes. Attributes between them and the declaration are skipped
 static char *doc_comment(AstFile *file, int line) {
     if (file->text == NULL || line <= 1) return NULL;
+    int line_count;
+    int *starts = line_starts_of(file, &line_count);
 
-    // The start of each line
-    DynamicArray starts = da_init(256, sizeof(int));
-    int zero = 0;
-    da_append(&starts, zero);
-    for (int i = 0; file->text[i]; i++) {
-        if (file->text[i] == '\n') { int next = i + 1; da_append(&starts, next); }
-    }
-
-    StringBuilder sb = sb_init(64);
     int first = line - 1; // The line above, counting from 1
     int last  = first;
     bool found = false;
-    for (int l = line - 1; l >= 1 && l <= starts.count; l--) {
-        char *text = file->text + ((int *)starts.items)[l - 1];
+    for (int l = line - 1; l >= 1 && l <= line_count; l--) {
+        char *text = file->text + starts[l - 1];
         while (*text == ' ' || *text == '\t') text++;
         if (text[0] == '@' && !found) { last = l - 1; continue; }
         if (text[0] != '/' || text[1] != '/') break;
         first = l;
         found = true;
     }
-    if (!found) { da_free(&starts); return NULL; }
+    if (!found) return NULL;
 
+    StringBuilder sb = sb_init(64);
     for (int l = first; l <= last; l++) {
-        char *text = file->text + ((int *)starts.items)[l - 1];
+        char *text = file->text + starts[l - 1];
         while (*text == ' ' || *text == '\t') text++;
         text += 2;
         if (*text == '/') continue; // e.g ////// separators
@@ -570,9 +583,101 @@ static char *doc_comment(AstFile *file, int line) {
         if (sb.cursor > 0) sb_append(&sb, "\n");
         sb_append(&sb, "%.*s", (int)(end - text), text);
     }
-    da_free(&starts);
     if (sb.cursor == 0) return NULL;
     return sb_to_string(&sb);
+}
+
+// The '//' comment at the end of a line, e.g of a struct member, without the slashes. NULL if the line has none
+static char *trailing_comment(AstFile *file, int line) {
+    if (file->text == NULL || line < 1) return NULL;
+    int line_count;
+    int *starts = line_starts_of(file, &line_count);
+    if (line > line_count) return NULL;
+    char *text = file->text + starts[line - 1];
+    char quote = 0;
+    for (char *c = text; *c && *c != '\n'; c++) {
+        if (quote) {
+            if (*c == '\\' && c[1]) c++;
+            else if (*c == quote) quote = 0;
+            continue;
+        }
+        if (*c == '"' || *c == '\'' || *c == '`') { quote = *c; continue; }
+        if (c[0] != '/' || c[1] != '/') continue;
+        c += 2;
+        while (*c == '/') c++;
+        while (*c == ' ' || *c == '\t') c++;
+        char *end = c;
+        while (*end && *end != '\n' && *end != '\r') end++;
+        while (end > c && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (end == c) return NULL;
+        StringBuilder sb = sb_init(64);
+        sb_append(&sb, "%.*s", (int)(end - c), c);
+        return sb_to_string(&sb);
+    }
+    return NULL;
+}
+
+// The attributes written on a declaration, as they are written, one per line: the lines that start with '@' right above
+// it, e.g '@Route("/posts")', then the ones before its name on its own line, e.g '@json.Field(name: "id")' of
+// '@json.Field(name: "id") id: int;'. NULL if it has none
+static char *attributes_text(AstFile *file, Pos name) {
+    if (file->text == NULL || name.line < 1) return NULL;
+    int line_count;
+    int *starts = line_starts_of(file, &line_count);
+    if (name.line > line_count) return NULL;
+
+    // Only a name that starts its line, or comes after attributes on it, has them. e.g not the field of
+    // 'Route :: struct { path: string; }', whose line has the attributes of the struct above it
+    char *line_start = file->text + starts[name.line - 1];
+    char *name_at    = file->text + name.input_idx;
+    char *before     = line_start;
+    while (before < name_at && (*before == ' ' || *before == '\t')) before++;
+    if (before < name_at && *before != '@') return NULL;
+
+    // The lines above, from the first one that is an attribute
+    int first = name.line;
+    for (int l = name.line - 1; l >= 1; l--) {
+        char *text = file->text + starts[l - 1];
+        while (*text == ' ' || *text == '\t') text++;
+        if (text[0] != '@') break;
+        first = l;
+    }
+
+    StringBuilder sb = sb_init(64);
+    for (int l = first; l < name.line; l++) {
+        char *text = file->text + starts[l - 1];
+        while (*text == ' ' || *text == '\t') text++;
+        char *end = text;
+        while (*end && *end != '\n' && *end != '\r') end++;
+        while (end > text && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (sb.cursor > 0) sb_append(&sb, "\n");
+        sb_append(&sb, "%.*s", (int)(end - text), text);
+    }
+
+    // Before the name on its line
+    char *text = before;
+    if (text < name_at) {
+        char *end = name_at;
+        while (end > text && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (sb.cursor > 0) sb_append(&sb, "\n");
+        sb_append(&sb, "%.*s", (int)(end - text), text);
+    }
+
+    if (sb.cursor == 0) {
+        sb_free(&sb);
+        return NULL;
+    }
+    return sb_to_string(&sb);
+}
+
+// The doc of a member of a struct, union or enum: the comment above it, or else the one at the end of its line
+static char *member_doc_comment(AstFile *file, int line) {
+    char *doc = doc_comment(file, line);
+    return doc ? doc : trailing_comment(file, line);
+}
+
+static bool is_member_kind(const char *kind) {
+    return strcmp(kind, "field") == 0 || strcmp(kind, "variant") == 0 || strcmp(kind, "enumMember") == 0;
 }
 
 static int file_id(DynamicArray *files, AstFile *file) {
@@ -583,12 +688,25 @@ static int file_id(DynamicArray *files, AstFile *file) {
     return files->count - 1;
 }
 
-static void json_write_range(StringBuilder *sb, Pos start, Pos end) {
-    sb_append(sb, "{\"start\": ");
-    json_write_position(sb, start);
-    sb_append(sb, ", \"end\": ");
-    json_write_position(sb, end);
-    sb_append(sb, "}");
+// A number, without printf, as the index has hundreds of thousands
+static void sb_int(StringBuilder *sb, int n) {
+    char digits[16];
+    int at = sizeof(digits);
+    unsigned int u = n < 0 ? (unsigned int)(-(long)n) : (unsigned int)n;
+    do { digits[--at] = '0' + u % 10; u /= 10; } while (u > 0);
+    if (n < 0) digits[--at] = '-';
+    sb_copy(sb, digits + at, sizeof(digits) - at);
+}
+
+// A range as four numbers: the line and character of its start and of its end, from 0
+static void write_compact_range(StringBuilder *sb, Pos start, Pos end) {
+    sb_int(sb, start.line > 0 ? start.line - 1 : 0);
+    sb_copy_string(sb, ",");
+    sb_int(sb, start.col > 0 ? start.col - 1 : 0);
+    sb_copy_string(sb, ",");
+    sb_int(sb, end.line > 0 ? end.line - 1 : 0);
+    sb_copy_string(sb, ",");
+    sb_int(sb, end.col > 0 ? end.col - 1 : 0);
 }
 
 bool is_std_file(AstFile *file) {
@@ -596,11 +714,16 @@ bool is_std_file(AstFile *file) {
     // An editor asks about a file of the standard library: it and its namespace are the program
     AstFile *main = program_index.main_file;
     if (main && (file == main || (main->ns && file->ns == main->ns))) return false;
-    char *absolute = get_absolute_path(file->absolute_path);
-    size_t length  = strlen(program_index.std_path);
-    bool is_std    = absolute && strncmp(absolute, program_index.std_path, length) == 0;
-    free(absolute);
-    return is_std;
+    // The path of a file doesn't change, so it is only made absolute once (realpath is slow, and this is asked for
+    // every name of the index)
+    if (file->std_state == 0) {
+        char *absolute = get_absolute_path(file->absolute_path);
+        size_t length  = strlen(program_index.std_path);
+        bool is_std    = absolute && strncmp(absolute, program_index.std_path, length) == 0;
+        free(absolute);
+        file->std_state = is_std ? 1 : 2;
+    }
+    return file->std_state == 1;
 }
 
 // A symbol is written when it is declared in the program, or used by it. Then so is what it is in
@@ -634,38 +757,49 @@ void write_index_json(FILE *out, bool success) {
     int next_id = 0;
     for (int i = 0; i < symbol_count; i++) new_id[i] = keep[i] ? next_id++ : -1;
 
-    sb_append(&sb, "{\"version\": 1, \"success\": %s,\n\"symbols\": [", success ? "true" : "false");
+    // Version 2: a symbol is an array and the references are one array of numbers, so the index is small and quick to
+    // read (docs/lsp.md)
+    sb_append(&sb, "{\"version\": 2, \"success\": %s,\n\"symbols\": [", success ? "true" : "false");
     bool first_symbol = true;
     for (int i = 0; i < symbol_count; i++) {
         if (!keep[i]) continue;
         IndexSymbol *s = &((IndexSymbol *)program_index.symbols.items)[i];
-        if (!first_symbol) sb_append(&sb, ",");
+        sb_copy_string(&sb, first_symbol ? "\n[" : ",\n[");
         first_symbol = false;
-        sb_append(&sb, "\n  {\"id\": %d, \"name\": ", new_id[i]);
         json_write_string(&sb, s->name);
-        sb_append(&sb, ", \"kind\": \"%s\", \"file\": %d, \"nameRange\": ", s->kind, file_id(&files, s->file));
-        json_write_range(&sb, s->name_start, s->name_end);
-        sb_append(&sb, ", \"range\": ");
-        json_write_range(&sb, s->start, s->end);
-        sb_append(&sb, ", \"detail\": ");
+        sb_append(&sb, ",\"%s\",", s->kind);
+        sb_int(&sb, file_id(&files, s->file));
+        sb_copy_string(&sb, ",");
+        write_compact_range(&sb, s->name_start, s->name_end);
+        sb_copy_string(&sb, ",");
+        write_compact_range(&sb, s->start, s->end);
+        sb_copy_string(&sb, ",");
         json_write_string(&sb, s->detail ? s->detail : "");
-        sb_append(&sb, ", \"container\": %d", s->container >= 0 ? new_id[s->container] : -1);
+        sb_copy_string(&sb, ",");
+        sb_int(&sb, s->container >= 0 ? new_id[s->container] : -1);
         bool can_have_doc = strcmp(s->kind, "variable") != 0 && strcmp(s->kind, "parameter") != 0;
-        char *doc = can_have_doc ? doc_comment(s->file, s->start.line) : NULL;
-        if (doc) {
-            sb_append(&sb, ", \"doc\": ");
-            json_write_string(&sb, doc);
+        char *doc = !can_have_doc ? NULL : is_member_kind(s->kind) ? member_doc_comment(s->file, s->start.line) : doc_comment(s->file, s->start.line);
+        char *attributes = !can_have_doc ? NULL : attributes_text(s->file, s->name_start);
+        if (doc || attributes) {
+            sb_copy_string(&sb, ",");
+            json_write_string(&sb, doc ? doc : "");
         }
-        sb_append(&sb, "}");
+        if (attributes) {
+            sb_copy_string(&sb, ",");
+            json_write_string(&sb, attributes);
+        }
+        sb_copy_string(&sb, "]");
     }
 
     sb_append(&sb, "\n],\n\"references\": [");
     for (int i = 0; i < kept_references.count; i++) {
         IndexReference *r = &((IndexReference *)kept_references.items)[i];
-        if (i > 0) sb_append(&sb, ",");
-        sb_append(&sb, "\n  {\"file\": %d, \"range\": ", file_id(&files, r->file));
-        json_write_range(&sb, r->start, r->end);
-        sb_append(&sb, ", \"symbol\": %d}", new_id[r->symbol]);
+        sb_copy_string(&sb, i > 0 ? ",\n" : "\n");
+        sb_int(&sb, file_id(&files, r->file));
+        sb_copy_string(&sb, ",");
+        write_compact_range(&sb, r->start, r->end);
+        sb_copy_string(&sb, ",");
+        sb_int(&sb, new_id[r->symbol]);
     }
     (void)in_std;
 

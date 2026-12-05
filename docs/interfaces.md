@@ -208,7 +208,7 @@ drain(&down);                        // [3, 2, 1]
 ## The collection protocol
 
 The collection protocol (`docs/collections.md`) is a set of generic interfaces of the prelude
-(`std/prelude/collections.sd`). A collection doesn't name them: it is each one whose methods it has.
+(`std/prelude/collections/interfaces.sd`). A collection doesn't name them: it is each one whose methods it has.
 
 | Interface | Method | The syntax it gives |
 | --- | --- | --- |

@@ -1,4 +1,5 @@
 // expect-error: The namespace 'raylib' belongs to the standard library
+// check-only: a build reads only the files of the project that the program uses, and std_namespace/raylib.sd isn't one
 
 import raylib;
 

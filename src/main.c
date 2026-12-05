@@ -8,6 +8,7 @@ typedef enum CommandKind {
     COMMAND_CHECK,
     COMMAND_INDEX,
     COMMAND_COMPLETE,
+    COMMAND_FORMAT,
 } CommandKind;
 
 typedef struct CommandOption {
@@ -37,11 +38,16 @@ typedef struct Command {
     { "--check-memory", "Find uses of the memory of arenas that were cleared or freed, at a cost of speed and memory" }, \
     { "--os <os>",   "The OS of #if: windows or linux" }, \
     { "--elf",       "Write build/out.o for Linux (tools/linux)" }, \
-    { "--dump",      "Write the IR and the registers to build/out.ir and out.regalloc.txt" }
+    { "--dump",      "Write the IR and the registers to build/out.ir and out.regalloc.txt" }, \
+    { "--out <file>", "Write the program there instead of build/out.exe (or build/out.o), e.g for tests that build at once" }, \
+    { "--threads <n>", "Parse the files on n threads: as many as the computer has processors when not given" }
 
 // Add new commands here
 static Command commands[] = {
     { "build", COMMAND_BUILD, "Compile the program to build/out.exe", false, { BUILD_OPTIONS } },
+    { "fmt",   COMMAND_FORMAT, "Format the .sd files of folders (. for this one) or files", false, {
+        { "--check",     "Only list the files that aren't formatted, and fail if there are any" },
+        { "--stdout",    "Write the formatted file instead of changing it" } } },
     { "run",   COMMAND_RUN,   "Compile the program and run it", false, {
         BUILD_OPTIONS,
         { "-- <args>",   "Arguments for the program, e.g -- a.txt" } } },
@@ -102,6 +108,15 @@ Command *find_command(const char *name) {
     return NULL;
 }
 
+// A path of the folder saad was started in made absolute, for a file that may not be there yet (realpath needs it)
+static char *absolute_output_path(const char *path) {
+    bool absolute = path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
+    if (absolute) return strdup(path);
+    char here[4096];
+    if (!getcwd(here, sizeof(here))) return strdup(path);
+    return join_path(here, path);
+}
+
 // Parses the options after the input file. Returns false on an unknown option
 bool parse_options(CompilerConfig *config, int argc, char const *argv[], int first_option) {
     config->opt_level = -1;
@@ -157,6 +172,19 @@ bool parse_options(CompilerConfig *config, int argc, char const *argv[], int fir
             i++;
             continue;
         }
+        if (strcmp(option, "--threads") == 0 && i + 1 < argc) {
+            parse_thread_count = atoi(argv[++i]);
+            if (parse_thread_count < 1) {
+                printf("Error: --threads takes a number of threads, e.g --threads 4\n\n");
+                return false;
+            }
+            continue;
+        }
+        if (strcmp(option, "--out") == 0 && i + 1 < argc) {
+            // Made absolute now, as the compiler changes its directory to the one of the main file
+            config->output_path = absolute_output_path(argv[++i]);
+            continue;
+        }
         if (strcmp(option, "--overlay") == 0 && i + 1 < argc) {
             if (!add_overlay(argv[i + 1])) {
                 printf("Error: --overlay takes path=file, e.g --overlay src/main.sd=/tmp/unsaved.sd\n\n");
@@ -199,6 +227,14 @@ int main(int argc, char const *argv[]) {
         return 1;
     }
 
+    if (command->kind == COMMAND_FORMAT) {
+        if (argc >= 3 && is_help(argv[2])) {
+            print_command_usage(command);
+            return 0;
+        }
+        return format_command(argc, argv);
+    }
+
     if (argc < 3) {
         printf("Error: Missing the file of the program\n\n");
         print_command_usage(command);
@@ -229,6 +265,7 @@ int main(int argc, char const *argv[]) {
         case COMMAND_CHECK: config.run_program = false; config.check_only = true; break;
         case COMMAND_INDEX: config.run_program = false; config.check_only = true; config.json = true; break;
         case COMMAND_COMPLETE: config.run_program = false; config.check_only = true; config.json = true; break;
+        case COMMAND_FORMAT: break;
     }
 
     char *main_file_path_abs = get_absolute_path(main_file_path);
@@ -278,6 +315,6 @@ int main(int argc, char const *argv[]) {
         return 0;
     } else {
         printf("There were errors.\n\n");
-        return -1;
+        return 1;
     }
 }

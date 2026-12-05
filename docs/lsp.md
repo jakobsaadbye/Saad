@@ -26,7 +26,10 @@ editor ── LSP (JSON-RPC over stdin/stdout) ──> lsp/ (Saad)
    and the errors cover the whole program while the code is being typed. See "Error recovery" below.
 5. **Completion, signature help and semantic tokens** (done): `saad complete` and the index. See below.
 6. **Rename and code actions** (done): rename from the index, and a quick fix for the missing cases of a switch.
-7. Later: go to the definition of a type, more code actions, formatting.
+7. **Formatting** (done): `textDocument/formatting` runs `saad fmt --stdout` on the text the editor has, and gives
+   one edit of the lines that change. VS Code formats on save (see `docs/formatting.md`). The checks after a change
+   or a save run `saad index` on a thread, so formatting on save doesn't wait for them.
+8. Later: go to the definition of a type, more code actions.
 
 ## saad check
 
@@ -56,25 +59,36 @@ which jumps back to `parse_file()`, so the compiler no longer exits in the middl
 ## saad index
 
 `saad index main.sd` type checks a program and writes, as JSON, where every name is declared and used, and the
-diagnostics of `saad check`:
+diagnostics of `saad check`. An index has tens of thousands of names, so it is compact (version 2): a symbol is an
+array, and the references are one array of numbers, six for each:
 
 ```json
-{"version": 1, "success": true,
- "symbols": [
-   {"id": 3, "name": "area", "kind": "method", "file": 0,
-    "nameRange": {"start": {"line": 17, "character": 4}, "end": {"line": 17, "character": 8}},
-    "range": {...}, "detail": "method (self: *Circle) -> f32", "container": 2, "doc": "The area of the circle"}],
- "references": [
-   {"file": 0, "range": {"start": {"line": 40, "character": 12}, "end": {...}}, "symbol": 3}],
- "files": ["/abs/main.sd", "/abs/std/fmt/print.sd"],
- "diagnostics": [...]}
+{"version": 2, "success": true,
+"symbols": [
+["area","method",0,17,4,17,8,17,0,19,1,"method (self: *Circle) -> f32",2,"The area of the circle"]
+],
+"references": [
+0,40,12,40,16,3
+],
+"files": ["/abs/main.sd", "/abs/std/fmt/print.sd"],
+"diagnostics": [{"file": "/abs/main.sd", "range": {"start": {"line": 4, "character": 2}, "end": {...}}, "severity": 1,
+                 "message": "...", "related": [...]}]}
 ```
 
+* A symbol is `[name, kind, file, nameRange, range, detail, container, doc, attributes]`, where each range is four numbers
+  (the line and character of its start, then of its end, from 0). `doc` and `attributes` are left out when there are
+  none, and `doc` is empty when there are attributes but no doc. Its id is its
+  place in `symbols`. A reference is `file, range, symbol`. `file` is a place in `files`. `tools/linux/saad_index.py`
+  reads it into objects, e.g for the checks of the tools; the server reads it with `project.decodeIndex`, without
+  json.Values or reflection, which is about 15 times as quick as `json.decode` of the objects.
 * A **symbol** is a declaration. `kind` is one of `namespace`, `function`, `method`, `struct`, `union`, `enum`,
   `enumMember`, `field`, `variant`, `constant`, `global`, `variable`, `parameter`, `typeAlias` and `typeParameter`.
   `nameRange` is its name and `range` the whole declaration, e.g a function with its body. `detail` is its signature
   or type. `container` is the symbol it is in (the struct of a field or method, the enum of a value), or -1. `doc` is
-  the `//` lines right above it, when there are any.
+  the `//` lines right above it, when there are any. A field, variant or enum value without them has the `//` comment
+  at the end of its line instead, e.g `x: f32;   // Across, in pixels`. `attributes` are the attributes written on it,
+  one per line as they are written: the lines that start with `@` right above it, then the ones before its name on its
+  line, e.g `@Route("/posts")` or `@json.Field(name: "id")`. A hover shows them above the signature.
 * A **reference** is a use of a symbol: go to definition is the symbol of the reference under the cursor, and find
   references is every reference of a symbol. A declaration is not a reference of itself.
 * By default the index has the program's files, and the symbols of the standard library that the program uses.
@@ -110,7 +124,10 @@ lsp/
 
 * **Projects.** A file is answered with the program it is part of: a program the server already indexed that has the
   file, else the `main.sd` of its folder or a folder above it (up to the workspace), else the file on its own. A
-  project is indexed again when a document has changed since, and when a document is saved. The files of `std/` are
+  project is indexed again when a document that can change its index has changed since, and when such a document is
+  saved: a file of its index, a file in its folder (it can join a namespace of the program), a file of the standard
+  library for the standard library, or any file while the project has errors (an error can leave a file out). So
+  clicking into the standard library after editing a program doesn't index the standard library again. The files of `std/` are
   one project, indexed with `--all-std`.
 * **A file keeps its program.** Once a file is found in a program, the server remembers it (`owners`). While an error
   leaves the file out, e.g an import that is being written, it is still answered by that program instead of becoming a

@@ -1,0 +1,9 @@
+// expect-error: Redeclaration of identifier 'Named'
+
+Named :: [Named{"ada", 36}];   // The type in the literal was this constant, which checked itself without end
+
+Named :: struct { name: string; age: int; }
+
+main :: () {
+    x := Named[0];
+}

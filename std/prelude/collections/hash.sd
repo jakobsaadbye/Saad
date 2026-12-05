@@ -1,0 +1,65 @@
+namespace collections;
+
+//
+// Hashing
+//
+// A Map needs its keys to have a method 'hash :: method (key: K) -> u64', and to be comparable with ==.
+// The primitive types and strings have one here. Give your own key types one too, for example with hashCombine()
+//
+
+// Mixes the bits of a number, so that numbers that are close get very different hashes
+@noOverflowCheck   // The multiplications wrap around on purpose, as in every hash
+hashU64 :: (value: u64) -> u64 {
+    x := value;
+    x = x ^ (x >> 33);
+    x *= 1099511628211;
+    x = x ^ (x >> 29);
+    x *= 6364136223846793005;
+    x = x ^ (x >> 32);
+    return x;
+}
+
+// Combines two hashes into one e.g for a struct with two members
+@noOverflowCheck
+hashCombine :: (a: u64, b: u64) -> u64 {
+    return hashU64(a ^ (b + 2654435769 + (a << 6) + (a >> 2)));
+}
+
+hash :: method (x: u8) -> u64 { return hashU64(x as u64); }
+hash :: method (x: u16) -> u64 { return hashU64(x as u64); }
+hash :: method (x: u32) -> u64 { return hashU64(x as u64); }
+hash :: method (x: u64) -> u64 { return hashU64(x); }
+hash :: method (x: i8) -> u64 { return hashU64(x as u64); }
+hash :: method (x: i16) -> u64 { return hashU64(x as u64); }
+hash :: method (x: i32) -> u64 { return hashU64(x as u64); }
+hash :: method (x: i64) -> u64 { return hashU64(x as u64); }
+
+hash :: method (x: bool) -> u64 {
+    if x { return hashU64(1); }
+    return hashU64(0);
+}
+
+hash :: method (x: f32) -> u64 {
+    if x == 0 { return hashU64(0); } // 0.0 and -0.0 are equal, so they must have the same hash
+    bits := *((&x) as *u32);
+    return hashU64(bits as u64);
+}
+
+hash :: method (x: f64) -> u64 {
+    if x == 0 { return hashU64(0); }
+    bits := *((&x) as *u64);
+    return hashU64(bits);
+}
+
+hash :: method (s: string) -> u64 { return hashString(s); }
+
+// FNV-1a. The multiplications wrap around on purpose
+@noOverflowCheck
+hashString :: (s: string) -> u64 {
+    h: u64 = 1469598103934665603;
+    for c in s {
+        h = h ^ (c as u64);
+        h *= 1099511628211;
+    }
+    return h;
+}
