@@ -39,6 +39,10 @@ Set :: struct <T> {
         return true;
     }
 
+    contains :: method (value: T) -> bool {
+        return self.has(value);
+    }
+
     has :: method (value: T) -> bool {
         return self.findSlot(value, value.hash()) != -1;
     }
