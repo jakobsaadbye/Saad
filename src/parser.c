@@ -4007,6 +4007,11 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
         }
     }
     else if (next.type == TOKEN_METHOD) {
+        if (implicit && !is_static) {
+            report_error_token(parser, LABEL_ERROR, next, "'method' isn't written inside a type");
+            report_error_ast(parser, LABEL_HINT, NULL, "Inside a type, a function is a method: remove 'method'. 'method *' is written '* (...)', and a function of the type is @static");
+            return NULL;
+        }
         if (is_static) {
             report_error_token(parser, LABEL_ERROR, next, "A @static function isn't a method");
             report_error_ast(parser, LABEL_HINT, NULL, "Leave out 'method', or @static to make it a method");

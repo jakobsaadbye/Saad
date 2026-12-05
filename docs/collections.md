@@ -37,9 +37,9 @@ Stack :: struct <T> {
     count:    i64;
     capacity: i64;
 
-    add      :: method * (value: T) { ... }
-    indexRef :: method (i: i64) -> *T { assert(i >= 0 && i < self.count); return &self.data[i]; }
-    elements :: method () -> []T { ... }
+    add      :: * (value: T) { ... }
+    indexRef :: (i: i64) -> *T { assert(i >= 0 && i < self.count); return &self.data[i]; }
+    elements :: () -> []T { ... }
 }
 
 s: Stack<int> = [1, 2, 3];
@@ -208,9 +208,9 @@ Suit :: enum { hearts, spades } // s.hash() is hashU64(s as u64)
 
 ```odin
 Allocator :: interface {
-    allocate   :: method * (size: i64, align: i64) -> *void;
-    resize     :: method * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void;
-    deallocate :: method * (memory: *void, size: i64, align: i64);
+    allocate   :: * (size: i64, align: i64) -> *void;
+    resize     :: * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void;
+    deallocate :: * (memory: *void, size: i64, align: i64);
 }
 ```
 

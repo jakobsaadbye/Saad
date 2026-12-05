@@ -227,19 +227,19 @@ another library. The values are text, as the database writes them, which is what
 
 ```odin
 Driver :: interface {
-    execute :: method (sql: string, args: []any, err: *string) -> Rows;   // the rows, or null and err
-    close   :: method ();
+    execute :: (sql: string, args: []any, err: *string) -> Rows;   // the rows, or null and err
+    close   :: ();
 }
 
 Rows :: interface {
-    count      :: method () -> i64;
-    columns    :: method () -> i64;
-    columnName :: method (column: i64) -> c.string;
-    value      :: method (row: i64, column: i64) -> c.string;   // c.string{} (isNull) is NULL
-    text       :: method (row: i64, column: i64) -> string;     // the text of a value that isn't NULL, with its length
-    integer    :: method (row: i64, column: i64, value: *i64) -> bool;   // false: dbms reads the text instead
-    affected   :: method () -> i64;
-    free       :: method ();
+    count      :: () -> i64;
+    columns    :: () -> i64;
+    columnName :: (column: i64) -> c.string;
+    value      :: (row: i64, column: i64) -> c.string;   // c.string{} (isNull) is NULL
+    text       :: (row: i64, column: i64) -> string;     // the text of a value that isn't NULL, with its length
+    integer    :: (row: i64, column: i64, value: *i64) -> bool;   // false: dbms reads the text instead
+    affected   :: () -> i64;
+    free       :: ();
 }
 ```
 
@@ -572,13 +572,13 @@ Post :: struct {
     @Hidden dbLink: dbms.Link;
 
     // posts_author_id_fkey
-    author :: method () -> (*Author, error) { ... }
+    author :: () -> (*Author, error) { ... }
 }
 
 Author :: struct {
     ...
     // posts_author_id_fkey
-    posts :: method () -> dbms.Query<Post> { ... }
+    posts :: () -> dbms.Query<Post> { ... }
 }
 ```
 

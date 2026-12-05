@@ -9666,6 +9666,44 @@ static Type *pointer_to(Typer *typer, Type *type) {
     return (Type *)generate_pointer_to_type(typer->parser, type);
 }
 
+// A note for each required method that the type doesn't have, of the interface and those it implements, e.g "Iterable
+// requires elements :: () -> []T". The editor's quick fix writes them into the type (lsp/main.sd)
+static void note_missing_methods(Typer *typer, Type *self_type, TypeStruct *iface) {
+    DynamicArray all = da_init(2, sizeof(TypeStruct *));
+    da_append(&all, iface);
+    DynamicArray *parents = implemented_interfaces(typer, iface, (Type *)iface);
+    for (int i = 0; i < parents->count; i++) da_append(&all, ((TypeStruct **)parents->items)[i]);
+    DynamicArray noted = da_init(4, sizeof(char *));
+
+    for (int i = 0; i < all.count; i++) {
+        TypeStruct *of = ((TypeStruct **)all.items)[i];
+        DynamicArray methods = interface_methods(of);
+        for (int j = 0; j < methods.count; j++) {
+            AstFunctionDefn *wanted = ((AstFunctionDefn **)methods.items)[j];
+            char *name = wanted->identifier->name;
+            if (method_for_interface(typer, self_type, name)) continue;
+            bool seen = false;
+            for (int k = 0; k < noted.count; k++) if (strcmp(((char **)noted.items)[k], name) == 0) seen = true;
+            if (seen) continue;
+            da_append(&noted, name);
+
+            // The text of the declaration in the interface, e.g 'elements :: () -> []T'
+            AstIdentifier *declared = wanted->identifier;
+            AstFile *file = declared->head.file;
+            if (file == NULL || file->text == NULL) continue;
+            int start = declared->head.start.input_idx;
+            int end   = start;
+            int len   = (int)strlen(file->text);
+            while (end < len && file->text[end] != ';' && file->text[end] != '\n') end++;
+            AstStruct *node = of->node->generic_struct ? of->node->generic_struct : of->node;
+            report_error_ast(typer->parser, LABEL_NOTE, (Ast *)declared, "%s requires %.*s", node->identifier->name, end - start, &file->text[start]);
+        }
+        da_free(&methods);
+    }
+    da_free(&noted);
+    da_free(&all);
+}
+
 // Reports it when the type doesn't have what the interfaces of its @implements require
 static bool check_implemented(Typer *typer, Type *self_type, DynamicArray *interfaces, int first, Token at) {
     bool ok = true;
@@ -9676,6 +9714,7 @@ static bool check_implemented(Typer *typer, Type *self_type, DynamicArray *inter
         if (reason) {
             report_error_range(typer->parser, at.start, at.end, "%s doesn't implement %s", type_to_str(self_type), type_to_str((Type *)iface));
             report_error_ast(typer->parser, LABEL_HINT, NULL, "%s", reason);
+            note_missing_methods(typer, self_type, iface);
             ok = false;
         }
     }

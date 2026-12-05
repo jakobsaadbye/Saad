@@ -1,0 +1,10 @@
+// expect-error: 'method' isn't written inside a type
+// expect-error: remove 'method'
+
+Point :: struct {
+    x: int;
+
+    get :: method () -> int { return self.x; }
+}
+
+main :: () {}

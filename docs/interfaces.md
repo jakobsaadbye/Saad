@@ -6,22 +6,22 @@ add its own types that work with the code of others.
 
 ```odin
 Shape :: interface {
-    area :: method () -> f64;
-    name :: method () -> string;
+    area :: () -> f64;
+    name :: () -> string;
 }
 
 Circle :: struct {
     radius: f64;
 
-    area :: method () -> f64 { return 3.14159 * self.radius * self.radius; }
-    name :: method () -> string { return "circle"; }
+    area :: () -> f64 { return 3.14159 * self.radius * self.radius; }
+    name :: () -> string { return "circle"; }
 }
 
 Square :: struct {
     side: f64;
 
-    area :: method () -> f64 { return self.side * self.side; }
-    name :: method () -> string { return "square"; }
+    area :: () -> f64 { return self.side * self.side; }
+    name :: () -> string { return "square"; }
 }
 
 // Any Shape: a Circle, a Square, or a type of another library that has area and name
@@ -180,12 +180,12 @@ An interface can have type parameters, like a struct. Its methods use them:
 
 ```odin
 Source :: interface <T> {
-    next :: method * () -> ?T;
+    next :: * () -> ?T;
 }
 
 Countdown :: struct {
     from: int;
-    next :: method * () -> ?int {
+    next :: * () -> ?int {
         if self.from == 0 { return null; }
         self.from -= 1;
         return self.from + 1;
@@ -237,17 +237,44 @@ bumpFirst(&list);                    // list[0] is 101
 
 A collection of a library works with them as well, as long as it has the methods.
 
-## Planned: interfaces with methods, and implementing them on purpose
+## Methods with a body, and @implements
 
-Interfaces will be able to carry methods, which a type gets when it says `@implements(...)`, e.g
-`@implements(Iterable<T>)`. The methods of slices move into `Iterable` and `Sequence`, so a collection only has the
-ones it asks for, and `extend` blocks add methods to types of others. See `docs/extend_and_implements.md`.
+A method of an interface can have a body. It isn't required: it is given to each type that says `@implements(...)`,
+made for that type, so its calls are direct. The type's own method of that name wins.
+
+```odin
+Named :: interface {
+    name :: () -> string;                                        // Required
+
+    greet :: () -> string { return sprint("hi %", self.name()); }  // Given
+}
+
+@implements(Named)
+Person :: struct {
+    name :: () -> string { return "ada"; }
+}
+
+p.greet();                                                       // "hi ada"
+```
+
+* `@implements(A, B)` goes before a struct, an interface or an `extend` block, also of a type of another library or a
+  primitive, e.g `@implements(Named) extend int { ... }`.
+* What the interfaces require is checked at the declaration: `Bag doesn't implement Countable`, with a note for each
+  missing method. In VS Code, the quick fix "Implement the missing methods" writes them into the type.
+* An interface with `@implements(Named)` requires what `Named` requires, gives its methods too (its own win), and its
+  values are `Named` values when the methods of `Named` come first in it.
+* Values stay structural: a type with the required methods is a value of the interface without `@implements`.
+* The methods on slices belong to `Iterable` (those that read) and `Sequence` (those that reorder, a `Sequence` is an
+  `Iterable`). A struct with `elements()` loops and prints; it has `map`, `sort`, ... with `@implements`.
+
+See `docs/extend_and_implements.md`.
 
 ## Not supported yet
 
-* Embedding an interface in another, e.g a `ReadWriter` of a `Reader` and a `Writer`. List the methods instead.
+* Embedding an interface in another, e.g a `ReadWriter` of a `Reader` and a `Writer`. Use `@implements(Reader, Writer)`
+  and list the methods.
 * The methods of an embedded struct member (`docs/embedding.md`) don't count yet for the outer struct.
-* One interface as another, e.g a `ReadWriter` as a `Reader`. Make the value of the other from the pointer instead.
+* An interface as one it doesn't implement, or whose methods don't come first in it.
 * An interface as a constraint of a generic struct, e.g `Box :: struct <T: Shape>`. Constraints are checked for
   generic functions.
 * "Go to implementations" in the language server.

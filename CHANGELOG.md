@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `method` inside a type is an error now, with a hint: inside a type a function is a method
+* The language server: completion lists the methods that interfaces give a type, hover names the interface, and in
+  VS Code the quick fix "Implement the missing methods" writes the methods an `@implements(...)` requires
+
 * `@implements(...)` before an interface: it requires what those require, gives their methods too (its own win), and
   its values are values of them, e.g a `Sequence<int>` where an `Iterable<int>` is wanted
   (`tests/interface_inheritance.sd`)

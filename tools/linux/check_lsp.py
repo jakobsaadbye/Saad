@@ -305,17 +305,17 @@ def main():
     labels = complete_at_end(["Later :: struct {", "    @e", "    x: int;", "}"], 1, 6)
     check(labels[:1] == ["embed"] and "private" not in labels, f"the attributes over a member: {labels}")
     print("self in a method of a generic collection")
-    stack = ["Stack :: struct <T> {", "    items: [..]T;", "    elements :: method () -> []T { return self.items.toSlice(); }",
-             "    tidy :: method * () {", "        self.", "    }", "}"]
+    stack = ["@implements(Sequence<T>)", "Stack :: struct <T> {", "    items: [..]T;", "    elements :: () -> []T { return self.items.toSlice(); }",
+             "    tidy :: * () {", "        self.", "    }", "}"]
     changed = text + "\n" + "\n".join(stack) + "\n"
     client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 33}, "contentChanges": [{"text": changed}]})
     first = changed.count("\n") - len(stack)
-    m = client.request("textDocument/completion", {"textDocument": doc, "position": {"line": first + 4, "character": 13}})
+    m = client.request("textDocument/completion", {"textDocument": doc, "position": {"line": first + 5, "character": 13}})
     items = {i["label"]: i for i in m["result"]}
     check("items" in items and "elements" in items and "sort" in items, f"self of a generic struct has its members and the methods on slices: {sorted(items)}")
     sort_doc = items.get("sort", {}).get("documentation", {})
     sort_doc = sort_doc.get("value", "") if isinstance(sort_doc, dict) else str(sort_doc)
-    check("A method of slices" in sort_doc and "A method of slices" not in str(items.get("elements", {}).get("documentation", "")), f"the methods on slices say that they work on elements(): {sort_doc!r}")
+    check("A method of Sequence" in sort_doc and "A method of Sequence" not in str(items.get("elements", {}).get("documentation", "")), f"the methods on slices say that they come from Sequence: {sort_doc!r}")
     client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 32}, "contentChanges": [{"text": text}]})
 
     print("completion of calls and of namespaces that aren't imported")
@@ -432,6 +432,16 @@ def main():
     actions = m.get("result") or []
     new_text = actions[0]["edit"]["changes"][uri][0]["newText"] if actions else ""
     check(new_text == "        case .closed { }\n", f"the case that is added: {new_text!r}")
+
+    print("code action: the missing methods of an @implements")
+    implementing = text + "\nLengthy :: interface {\n    length :: () -> int;\n    double :: () -> int { return self.length() * 2; }\n}\n\n@implements(Lengthy)\nRope :: struct {\n    size: int;\n}\n"
+    client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 42}, "contentChanges": [{"text": implementing}]})
+    diagnostics = client.diagnostics_until(uri, lambda d: any("doesn't implement" in x["message"] for x in d))
+    wanted = [x for x in diagnostics if "doesn't implement" in x["message"]]
+    m = client.request("textDocument/codeAction", {"textDocument": doc, "range": wanted[0]["range"] if wanted else {}, "context": {"diagnostics": wanted}})
+    actions = m.get("result") or []
+    new_text = actions[0]["edit"]["changes"][uri][0]["newText"] if actions else ""
+    check(new_text == "    length :: () -> int {\n    }\n", f"the method that is added: {new_text!r}")
 
     print("a broken import keeps the names")
     broken = text.replace("import geometry;", "import geometr;")

@@ -1,6 +1,6 @@
 # Methods without `method`, `extend`, and `@implements`
 
-A plan, not implemented yet. It writes down what was agreed and what the compiler, the standard library and the tools
+Implemented (see "An order to do it in" for what differs from the plan). It writes down what was agreed and what the compiler, the standard library and the tools
 need for it. Three changes that belong together:
 
 1. **Implicit self.** Inside a type, a function is a method: `length :: () -> f64 { ... }`, no `method` keyword.
@@ -73,20 +73,20 @@ extend Grid<T: Printable> { ... }                       // Only for Grids of a T
 
 ```odin
 Iterable :: interface <T> {
-    elements :: method () -> []T;                       // Required: no body
+    elements :: () -> []T;                       // Required: no body
 
-    contains :: method (value: T) -> bool { ... }       // Given to the types that implement Iterable
-    map      :: method <U>(f: (T) -> U) -> [..]U { ... }
-    filter   :: method (keep: (T) -> bool) -> [..]T { ... }
+    contains :: (value: T) -> bool { ... }       // Given to the types that implement Iterable
+    map      :: <U>(f: (T) -> U) -> [..]U { ... }
+    filter   :: (keep: (T) -> bool) -> [..]T { ... }
     // find, reduce, some, every, countWhere, toSet, toMap, groupBy, ...
 }
 
 @implements(Iterable<T>)
 Sequence :: interface <T> {                             // Positions mean something, and can change
-    indexOf :: method (value: T) -> int { ... }
-    sort    :: method * () { ... }
-    reverse :: method * () { ... }
-    swap    :: method * (i: i64, j: i64) { ... }
+    indexOf :: (value: T) -> int { ... }
+    sort    :: * () { ... }
+    reverse :: * () { ... }
+    swap    :: * (i: i64, j: i64) { ... }
 }
 
 @implements(Iterable<T>)
@@ -231,7 +231,9 @@ is written.
    of an interface is one of an interface it implements when that one's required methods come first, in order, so the
    table is shared.
 6. The language server, with the quick fix that implements the methods of an interface, then `method` inside a type
-   becomes an error.
+   becomes an error. **Done**: completion lists the methods an interface gives, with the interface named; hover says
+   `greet, of Named`; the quick fix "Implement the missing methods" writes the required methods with an empty body.
+   The outline shows the methods of an `extend` block on their own, not under their type.
 
 Each step works and can be merged on its own.
 

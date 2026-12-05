@@ -7,7 +7,6 @@ Vector2 :: struct {
 
     length2 :: () -> f64 { return self.x * self.x + self.y * self.y; }
     scale   :: * (factor: f64) { self.x *= factor; self.y *= factor; }
-    old     :: method () -> f64 { return self.x; }          // 'method' still works inside a type
 
     @static
     zero :: () -> Vector2 { return Vector2{0, 0}; }
@@ -60,7 +59,7 @@ total :: (s: Shape) -> f64 { return s.area(); }
 
 main :: () {
     v := Vector2.of(3, 4);
-    assert(v.length2() == 25.0 && v.old() == 3.0);
+    assert(v.length2() == 25.0);
     v.scale(2);
     assert(v.x == 6.0 && Vector2.zero().length2() == 0.0 && v.half().y == 4.0);
 

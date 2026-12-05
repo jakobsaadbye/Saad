@@ -6,7 +6,7 @@ A struct member with `@embed` lends its members and methods to the struct it is 
 Ast :: struct {
     kind: int;
     line: int;
-    describe :: method () -> string { ... }
+    describe :: () -> string { ... }
 }
 
 Binary :: struct {
