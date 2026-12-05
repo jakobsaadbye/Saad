@@ -1,7 +1,7 @@
 # The backend: from IR to out.exe
 
 ```
-IR (ir_lower.c) -> registers (regalloc.c) -> instructions (x64_emit.c) -> machine code (x64_asm.c) -> out.exe (object_writer.c)
+IR (ir_lower.c) -> big arguments (ir_args.c) -> registers (regalloc.c) -> instructions (x64_emit.c) -> machine code (x64_asm.c) -> out.exe (object_writer.c)
 ```
 
 The compiler makes the program itself. No assembler or linker has to be installed: `saad.exe` and `std/` are all it
@@ -27,6 +27,43 @@ needs, and `packages/` for the libraries of the standard library, e.g `raylib.dl
 
 On the 2.5 seconds that nasm and gcc took for `lsp/main.sd`, the assembler and the PE writer took 0.04 seconds with text
 in between, and take 0.001 seconds since x64_emit.c gives the assembler the instructions directly.
+
+## Big arguments
+
+A struct, array or other value bigger than 8 bytes is passed to a function as a pointer (the calling convention is at the
+top of ir_lower.c). The lowering makes two copies: the caller passes a pointer to an *argument copy*, and the function
+copies what it is given into the home slot of the parameter. ir_args.c, which runs on the IR of the whole program before
+both backends, takes copies away for the values bigger than 16 bytes where it can prove that nothing changes:
+
+```odin
+BigStruct :: struct { x: [40]int; }
+
+largest :: (xs: []int) -> int { ... }   // only reads xs
+
+foo :: method (b: BigStruct) -> int { return largest(b.x); }
+
+main :: () {
+    bigStruct: BigStruct;
+    ...
+    print("%", bigStruct.foo());   // passes the address of bigStruct: no copy at all
+}
+```
+
+* **A parameter that is only read** is read where the caller has it. The function never stores through a pointer
+  derived from the parameter, returns it or stores it anywhere but its own local slots (e.g the data of a `for` over
+  `b.x`), and only gives it to functions whose parameter is read only as well. A slice into the value, like `b.x` above,
+  can be given to a function that only reads what the slice points to ("deep" read only).
+* **The caller** then passes the place of the value itself, when that is a local variable (or a temporary) whose address
+  the function never gives to anything but read only parameters, or a read only parameter of its own. Nothing can change
+  the value while the call runs, so reading it in place is the same as reading a copy.
+* **A parameter that is changed** is copied once, by the function, on entry. The caller passes its value without the
+  argument copy when nothing between the copy and the call can change the value, e.g a later argument of the call.
+
+Calls through function pointers and interfaces, and calls of C functions, keep the argument copy. Values of 9 to 16
+bytes, e.g strings and slices, are copied as before. `saad build --dump` shows the result in `build/out.ir`: a parameter
+read in place has a slot of 8 bytes that holds the pointer, for the debug information (`DW_OP_deref`), and an argument
+copy that isn't made has 0 bytes. `tests/big_arguments.sd` checks that every function still sees the value as it was at
+the call, also when it is changed through a pointer, a global or a later argument.
 
 ## Libraries
 

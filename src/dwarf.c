@@ -382,6 +382,7 @@ static void dwarf_variable(DwarfWriter *w, X64DebugFunction *f, IrLocal *local, 
     OutBytes expression = {0};
     out_u8(&expression, 0x91);
     dwarf_sleb(&expression, local->slot >= 0 && local->slot < func->slots.count ? f->slot_offsets[local->slot] : 0);
+    if (local->by_reference) out_u8(&expression, 0x06);   // DW_OP_deref: the slot holds the address of the value
     dwarf_uleb(&w->info, expression.size);
     out_put(&w->info, expression.data, expression.size);
     free(expression.data);

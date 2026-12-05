@@ -1,6 +1,7 @@
 // The debug information of the LLVM backend: tools/linux/check_debug.sh runs this in LLDB with
 // lsp/vscode/debug/saad_formatters.py. It stops at 'stop in describe' when i is 1, then at 'break here', and what
-// LLDB shows must have each 'expect-debug' line
+// LLDB shows must have each 'expect-debug' line. describe only reads p, a Point of 24 bytes, so p is read where the
+// caller has it (src/ir_args.c), and the debug information finds it through the pointer it is given
 
 import fmt;
 
@@ -68,6 +69,8 @@ main :: () {
 // expect-debug: (int) q.next->x = 3
 // expect-debug: `describe(p=Point @
 // expect-debug: scale=2, name="saad")
+// expect-debug: (int) p.x = 7
+// expect-debug: (double) p.y = 1
 // expect-debug: (int) total = 14
 // expect-debug: (int) squared = 1
 // expect-debug: (int) i = 1

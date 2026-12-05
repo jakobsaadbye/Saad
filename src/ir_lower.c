@@ -15,7 +15,9 @@
 // -----------------------------------------------------------------------------
 //   * Scalars are passed by value.
 //   * Aggregates of size 1, 2, 4 or 8 are passed by value as an integer of that size.
-//   * Other aggregates are passed as a pointer to a copy made by the caller.
+//   * Other aggregates are passed as a pointer to a copy made by the caller, which the callee copies again into the home
+//     slot of the parameter. For those bigger than 16 bytes, ir_args.c takes away the copies it can prove aren't
+//     needed: a parameter that is only read is read where the caller has it, and one that is changed is copied once.
 //   * Saad functions return every value through hidden out-pointer parameters
 //     (func_defn->lowered_return_params, set up by the typer).
 //   * C functions return scalars (and aggregates of size 1, 2, 4, 8) by value. Bigger
@@ -900,7 +902,7 @@ static int declare_local(Lowerer *L, AstIdentifier *ident) {
     // For the debug information. The names of the compiler, e.g $ret, are left out
     if (ident->name && ident->name[0] && ident->name[0] != '$' && strcmp(ident->name, "_") != 0) {
         bool same_file = !L->ast_func || ident->head.file == L->ast_func->head.head.file;
-        IrLocal local = { ir_strdup(L->module, ident->name), ident->type, slot, L->scope, same_file ? ident->head.start.line : L->line, 0 };
+        IrLocal local = { ir_strdup(L->module, ident->name), ident->type, slot, L->scope, same_file ? ident->head.start.line : L->line, 0, false };
         ir_array_push(L->func->locals, local);
     }
     return slot;
@@ -2827,6 +2829,7 @@ static int lower_argument(Lowerer *L, AstExpr *arg, Type *param_type, bool is_c_
             // The callee owns the memory it is given, so pass a copy
             Value copy = temp_place(L, type, "argument copy");
             copy_aggregate(L, copy.addr, value, type->size);
+            if (type->size > 16) L->func->copies_big_arguments = true;
             value = copy;
         }
         return addr_to_ptr(L, value.addr);
@@ -4050,6 +4053,7 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
 
         int vreg = ir_new_vreg(func, ir_param_type(type));
         ir_array_push(func->params, vreg);
+        if (i < func_defn->lowered_return_params.count) func->result_params = i + 1;
 
         int locals = func->locals.count;
         int slot = declare_local(L, param);
@@ -4068,6 +4072,7 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
             break;
         case ARG_AGGREGATE_BY_REFERENCE:
             emit_memcpy(L, emit_slot_addr(L, slot), vreg, type->size);
+            if (type->size > 16) func->copies_big_params = true;
             break;
         }
     }
