@@ -6,6 +6,7 @@
 #include <math.h>
 #include "ir.c"
 #include "ir_lower.c"
+#include "ir_args.c"
 #include "regalloc.c"
 #include "x64_asm.c"
 #include "x64_emit.c"
@@ -1170,6 +1171,8 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
         cleanup();
         return false;
     }
+
+    ir_pass_big_arguments(module);   // Big arguments that are only read are not copied
 
     // The IR as text is only for reading, so it is written when asked or when it is wrong
     bool ir_valid = ir_verify_module(module);

@@ -24,7 +24,7 @@ output=$(timeout 60 lldb -b \
     -o "command script import $REPO/lsp/vscode/debug/saad_formatters.py" \
     -o "breakpoint set -f variables.sd -l $DESCRIBE_LINE -c 'i == 1'" \
     -o "breakpoint set -f variables.sd -l $BREAK_LINE" \
-    -o run -o "frame variable" -o bt \
+    -o run -o "frame variable" -o "frame variable p.x p.y" -o bt \
     -o continue -o "frame variable" -o "frame variable q.next->x" -o "bt 1" \
     -o kill "$TMP/variables" 2>&1)
 

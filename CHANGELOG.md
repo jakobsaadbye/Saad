@@ -4,6 +4,12 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A struct (or array) bigger than 16 bytes that a function only reads is passed by reference: the function reads it
+  where the caller has it, without a copy. One that the function changes is copied once, on entry, instead of twice (by
+  the caller and by the function). The compiler proves it on the IR of the whole program (`src/ir_args.c`): the function
+  never writes through the parameter or keeps its address, and the caller's value is a local whose address isn't given
+  away, so nothing changes it during the call. Calls through function pointers and interfaces, and C functions, still
+  get a copy (docs/backend.md, `tests/big_arguments.sd`)
 * A method written inside a generic struct of a namespace is seen wherever the type is, like one of a struct that isn't
   generic. It was taken for an extension method of the namespace, so e.g `db.posts.where(...)` of `dbms.Table<T>` needed
   `import dbms;`, and `examples/blog` didn't build (`tests/generic_methods_seen.sd`)
