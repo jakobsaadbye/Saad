@@ -7,7 +7,7 @@ std/
     any.sd          The methods of any: reading and changing a value through its type, e.g v.member("x").setInt(1)
     allocator.sd    The Allocator interface, the heap, the allocator of the thread, and the memory of --check-memory
     thread_blocks.sd  The blocks of the @threadLocal globals of each thread
-    collections/    the namespace collections: List<T> ([..]T, list.sd), Map<K, V> (map.sd), Optional<T> (optional.sd),
+    collections/    the namespace collections: List<T> ([..]T, list.sd), Map<K, V> (map.sd), Set<T> (set.sd), Optional<T> (optional.sd),
                     the hashes of keys (hash.sd) and the collection interfaces (Iterable<T>, ..., interfaces.sd)
     slices.sd       Methods on slices, arrays and lists: sort, reverse, indexOf, contains, ...
     expression_trees.sd  Expr<F> and ExprNode: a lambda as the tree of what it does (see docs/expression_trees.md)

@@ -1,10 +1,11 @@
-// A key type needs a hash method
-// expect-error: Type Color has no method 'hash'
-// expect-error: in set<Color, int>, instantiated here
+// A key type needs a hash method. Integers, strings, enums and structs of those have one; this struct has an array,
+// which can't be hashed, so it needs one of its own
+// expect-error: Type Grid has no method 'hash', and one can't be made of its members: cells is a [4]int
+// expect-error: in set<Grid, int>, instantiated here
 
-Color :: enum { red, green }
+Grid :: struct { cells: [4]int; }
 
 main :: () {
-    m: Map<Color, int>;
-    m.set(.red, 1);
+    m: Map<Grid, int>;
+    m.set(Grid{}, 1);
 }

@@ -131,24 +131,74 @@ addressing table (linear probing, a power of two in size, at most 70% full) hold
 with 0 for an empty slot. Iteration is a loop over `entries`. Growing rebuilds only `slots`, with the
 hashes cached in the entries. Removing shifts `entries` down and rebuilds `slots`.
 
-## Hashing
-
-A key type needs `hash :: method (key: K) -> u64` and `==`. `std/prelude/collections/hash.sd` gives a hash to all
-the integer types, `f32`, `f64`, `bool` and `string` (FNV-1a), and has `hashU64` and `hashCombine`
-for your own types. Structs compare with `==` member by member:
+## `Set<T>`
 
 ```odin
-Point :: struct {
-    x, y: int;
-    hash :: method () -> u64 { return hashCombine(self.x.hash(), self.y.hash()); }
-}
-
-Suit :: enum { hearts, spades }
-hash :: method (s: Suit) -> u64 { return (s as i64).hash(); }
+seen: Set<Vector2i>;
+seen.add({1, 2});               // Nothing when it is there already
+if seen.has(p) { ... }
+if seen.tryAdd(p) { ... }       // True the first time
+seen.remove(p);
+primes: Set<int> = [2, 3, 5, 7];
+for p in primes { ... }         // In the order they were added
+present := points.toSet();      // Of a list, an array or a slice
 ```
 
-A key type without a `hash` method is reported where the map is used, e.g.
-`Type Color has no method 'hash'`.
+| Method | |
+| --- | --- |
+| `add(value)`, `tryAdd(value) -> bool` | `tryAdd` is true when the value wasn't there |
+| `has(value)` | |
+| `remove(value) -> bool` | Keeps the order of the other values. O(n) |
+| `isEmpty()`, `reserve(count)`, `clear()`, `free()`, `count` | |
+| `elements() -> []T` | So `for x in s`, `print` and the slice methods work on it |
+
+A set works like a map without values: `values` is a dense `[..]T` in insertion order, with a hash of each in
+`hashes`, and `slots` is the same open addressing table as a map's. Its values need what the keys of a map need.
+
+## Maps and sets of lists
+
+Lists, arrays and slices have these methods, next to `map` and `filter`:
+
+```odin
+present := points.toSet();                 // Set<Vector2i>: each one once, in the order they first come
+byId    := users.toMap(u => u.id);         // Map<i64, User>: each user by its id
+byCity  := users.groupBy(u => u.city);     // Map<string, [..]User>: the users of each city, in order
+```
+
+* `toMap` keeps the last element of a key, when two have the same one. `groupBy` keeps all of them.
+* The values of `toMap` are the elements. For other values, `toMap` the elements and read what you need from them, or
+  build the map with a loop.
+* Each takes an allocator last, like `map` and `filter`, null for the allocator of the thread.
+* They are methods on slices in `collections/set.sd` and `collections/map.sd`, as `std/prelude/slices.sd` is below the
+  collections and can't use them.
+
+## Hashing
+
+A key of a map, or a value of a set, needs `hash :: method () -> u64` and `==`. `std/prelude/collections/hash.sd` gives
+a hash to all the integer types, `f32`, `f64`, `bool` and `string` (FNV-1a), and has `hashU64` and `hashCombine` for
+your own.
+
+**Structs and enums have one without writing it.** A struct is compared with `==` member by member, and a struct
+without a `hash` method gets one made the same way, of the hashes of its members:
+
+```odin
+Point :: struct { x, y: int; }
+seen: Set<Point>;               // p.hash() is hashCombine(p.x.hash(), p.y.hash())
+
+Suit :: enum { hearts, spades } // s.hash() is hashU64(s as u64)
+```
+
+* Integers, enums and pointers are `hashU64(m as u64)`, bools, floats and strings their own `hash`, and a struct member
+  its `hash`, or one made of its members in turn. So equal values always have the same hash.
+* A struct's own `hash` method wins. Write one to hash only some members, or for speed.
+* A struct with an `operator ==` of its own doesn't get one, as hashing its members could tell values apart that its
+  `==` says are equal: `Type Name has no method 'hash', and has an operator == of its own`. Give it a `hash` that
+  agrees with its `==`.
+* Nor does a struct with a member that `==` can't compare, e.g a fixed array: `Type Grid has no method 'hash', and one
+  can't be made of its members: cells is a [4]int`.
+* How it works: the typer makes `x.hash()` of such a struct into the combined expression (`default_struct_hash()` in
+  `src/typer.c`), and gives a receiver that isn't a variable, e.g `points[i].hash()`, to `hashMembers(x)` of the prelude,
+  so it is computed once.
 
 ## Allocators
 

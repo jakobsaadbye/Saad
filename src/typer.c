@@ -6668,6 +6668,187 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
     return true;
 }
 
+
+static AstExpr *make_member_access_of(Typer *typer, AstExpr *left, char *name);
+static AstFunctionDefn *find_operator(Typer *typer, int token, Type **operands, int count, AstFunctionDefn **other);
+static AstExpr *tree_integer(Typer *typer, long long value, Ast *at);
+
+// A function of the prelude's namespace collections by its name, e.g hashCombine of collections/hash.sd. NULL when
+// there is none
+static AstIdentifier *collections_function(Typer *typer, char *name) {
+    Namespace *ns = find_namespace(typer->parser, "collections");
+    if (ns == NULL) return NULL;
+    for (int i = 0; i < ns->files.count; i++) {
+        AstFile *file = ((AstFile **)ns->files.items)[i];
+        AstIdentifier *ident = find_identifier_in_scope(file->scope, name);
+        if (ident) return ident;
+    }
+    return NULL;
+}
+
+// A call of a function of the prelude with the arguments, e.g hashCombine(a, b)
+static AstFunctionCall *make_prelude_call(Typer *typer, AstIdentifier *function, AstExpr **args, int count, Ast *at) {
+    AstFunctionCall *call = ast_allocate(typer->parser, sizeof(AstFunctionCall));
+    call->head.head       = *at;
+    call->head.head.kind  = AST_FUNCTION_CALL;
+    call->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+    call->expression      = (AstExpr *)make_resolved_identifier_literal(typer, function, at);
+    call->arguments       = da_init(count > 0 ? count : 1, sizeof(AstArgument *));
+    call->paren_start_token.start = at->end;
+    call->paren_start_token.end   = at->end;
+    for (int i = 0; i < count; i++) {
+        AstArgument *arg = generate_argument_from_expr(typer, args[i]);
+        da_append(&call->arguments, arg);
+    }
+    return call;
+}
+
+// x.hash() of a struct that has no method hash: the hashes of its members, combined, so a struct can be the key of a Map
+// or a value of a Set without writing one. It agrees with ==, which compares a struct member by member:
+//
+//     hashCombine(hashCombine(p.x.hash(), p.y.hash()), p.z.hash())
+//
+// Integers, enums and pointers are hashU64(m as u64); bools, floats, strings and structs their own hash (a struct
+// without one gets this too). A receiver that isn't a variable is given to hashMembers(x) of the prelude, whose
+// value.hash() is this, so x is computed once. Sets 'handled' when the call is this one, and gives its type, or NULL
+// after an error
+static Type *default_struct_hash(Typer *typer, AstFunctionCall *call, bool *handled) {
+    *handled = false;
+    AstMemberAccess *ma = (AstMemberAccess *)call->expression;
+    if (!is_literal_identifier(ma->right) || call->arguments.count != 0) return NULL;
+    if (strcmp(((AstLiteral *)ma->right)->as.value.identifier.name, "hash") != 0) return NULL;
+    if (ma->flags & MEMBER_ACCESS_FLAGS_OPTIONAL_CHAIN) return NULL;
+
+    // Not a namespace or a type, e.g geometry.hash() or Point.hash()
+    if (is_literal_identifier(ma->left)) {
+        AstLiteral *left = (AstLiteral *)ma->left;
+        AstIdentifier *named = left->as.value.identifier.resolved_identifier ? left->as.value.identifier.resolved_identifier : lookup_from_scope(typer->parser, typer->current_scope, left->as.value.identifier.name);
+        if (named == NULL || (named->flags & IDENTIFIER_IS_NAMESPACE) || identifier_is_type(named)) return NULL;
+    }
+    if (ma->left->head.kind == AST_MEMBER_ACCESS) {
+        bool failed = false;
+        AstIdentifier *qualified = resolve_qualified_name(typer, ma->left, &failed);
+        if (failed || qualified) return NULL;   // e.g geometry.origin.hash() is checked as usual
+    }
+
+    Type *type = check_expression(typer, ma->left, NULL);
+    if (!type) { *handled = true; return NULL; }
+    if (type->kind == TYPE_POINTER) type = ((TypePointer *)type)->pointer_to;
+
+    // An enum without a method hash: the hash of its number, hashU64(e as u64)
+    if (type && type->kind == TYPE_ENUM && ma->left->type->kind == TYPE_ENUM) {
+        TypeStruct *holder = method_holder_of(typer, type);
+        if (holder && get_struct_method(holder->node, "hash")) return NULL;
+        AstIdentifier *mix = collections_function(typer, "hashU64");
+        if (!mix) return NULL;
+        *handled = true;
+        AstCast *cast = ast_allocate(typer->parser, sizeof(AstCast));
+        cast->head.head       = ma->left->head;
+        cast->head.head.kind  = AST_CAST;
+        cast->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        cast->expr            = ma->left;
+        cast->cast_to         = primitive_type(PRIMITIVE_U64);
+        cast->is_as_cast      = true;
+        AstExpr *args[1] = {(AstExpr *)cast};
+        AstExpr *hashed = (AstExpr *)make_prelude_call(typer, mix, args, 1, (Ast *)call);
+        Type *result = check_expression(typer, hashed, NULL);
+        if (!result) return NULL;
+        call->head.replacement = hashed;
+        return result;
+    }
+    if (type == NULL || type->kind != TYPE_STRUCT || is_interface_type(type)) return NULL;
+    TypeStruct *struct_type = (TypeStruct *)type;
+    AstStruct *node = struct_type->node;
+    if (node == NULL || node->is_union) return NULL;
+    if (get_struct_member(node, "hash") || get_struct_method(node, "hash")) return NULL;
+    if (node->generic_struct && get_struct_method(node->generic_struct, "hash")) return NULL;
+    DynamicArray members = node->members->identifiers;
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
+        // The hash of an embedded member is the hash of the struct, as its methods are (docs/embedding.md)
+        if ((member->flags & IDENTIFIER_IS_EMBEDDED) && member->type && member->type->kind == TYPE_STRUCT &&
+            get_struct_method(((TypeStruct *)member->type)->node, "hash")) return NULL;
+    }
+    *handled = true;
+
+    char *name = type_to_str(type);
+    AstIdentifier *bad = NULL;
+    if (!struct_is_comparable(struct_type, &bad)) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "Type %s has no method 'hash', and one can't be made of its members: %s is a %s", name, bad->name, type_to_str(bad->type));
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "Give %s a method hash, e.g hash :: method () -> u64 { return hashCombine(..., ...); }", name);
+        return NULL;
+    }
+    Type *operands[2] = {type, type};
+    AstFunctionDefn *other = NULL;
+    if (find_operator(typer, TOKEN_DOUBLE_EQUAL, operands, 2, &other)) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "Type %s has no method 'hash', and has an operator == of its own, so a hash of its members could tell equal values apart", name);
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "Give %s a method hash that agrees with its ==", name);
+        return NULL;
+    }
+
+    AstIdentifier *combine = collections_function(typer, "hashCombine");
+    AstIdentifier *mix     = collections_function(typer, "hashU64");
+    AstIdentifier *members_hash = collections_function(typer, "hashMembers");
+    if (!combine || !mix || !members_hash) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)call, "Compiler Error: hashCombine, hashU64 and hashMembers of the prelude weren't found");
+        return NULL;
+    }
+
+    // A receiver that isn't a variable, e.g points[i].hash() or f().hash(): hashMembers(x), computed once
+    AstIdentifier *variable = NULL;
+    if (is_literal_identifier(ma->left)) {
+        AstLiteral *left = (AstLiteral *)ma->left;
+        variable = left->as.value.identifier.resolved_identifier;
+    }
+    if (variable == NULL) {
+        AstExpr *args[1] = {ma->left};
+        AstFunctionCall *through = make_prelude_call(typer, members_hash, args, 1, (Ast *)call);
+        Type *result = check_expression(typer, (AstExpr *)through, NULL);
+        if (!result) return NULL;
+        call->head.replacement = (AstExpr *)through;
+        return result;
+    }
+
+    // The hash of each member, combined from the first
+    AstExpr *combined = NULL;
+    Type *u64_type = primitive_type(PRIMITIVE_U64);
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
+        if (member->flags & IDENTIFIER_IS_CONSTANT) continue;
+        AstExpr *receiver = (AstExpr *)make_resolved_identifier_literal(typer, variable, (Ast *)ma->left);
+        AstExpr *place = make_member_access_of(typer, receiver, member->name);
+        AstExpr *hash = NULL;
+        TypeKind kind = member->type->kind;
+        if (kind == TYPE_INTEGER || kind == TYPE_ENUM || kind == TYPE_POINTER) {
+            AstCast *cast = ast_allocate(typer->parser, sizeof(AstCast));
+            cast->head.head       = ma->left->head;
+            cast->head.head.kind  = AST_CAST;
+            cast->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+            cast->expr            = place;
+            cast->cast_to         = u64_type;
+            cast->is_as_cast      = true;
+            AstExpr *args[1] = {(AstExpr *)cast};
+            hash = (AstExpr *)make_prelude_call(typer, mix, args, 1, (Ast *)call);
+        } else {
+            hash = (AstExpr *)generate_method_call(typer, place, "hash", NULL, 0);
+        }
+        if (combined == NULL) {
+            combined = hash;
+        } else {
+            AstExpr *args[2] = {combined, hash};
+            combined = (AstExpr *)make_prelude_call(typer, combine, args, 2, (Ast *)call);
+        }
+    }
+    if (combined == NULL) {   // No members
+        AstExpr *args[1] = {tree_integer(typer, 0, (Ast *)call)};
+        combined = (AstExpr *)make_prelude_call(typer, mix, args, 1, (Ast *)call);
+    }
+    Type *result = check_expression(typer, combined, NULL);
+    if (!result) return NULL;
+    call->head.replacement = combined;
+    return result;
+}
+
 // Rewrites E.from(n) of an enum E, e.g Color.from(n), as enumFromNumber<E>(n) of std/prelude/any.sd, which gives a ?E:
 // the value, or empty when the number isn't one. False after an error
 static bool rewrite_enum_from(Typer *typer, AstFunctionCall *call) {
@@ -6805,6 +6986,13 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
 
     // Color.from(n): the value of the enum with the number, or empty. It is the call enumFromNumber<Color>(n) of the prelude
     if (call->expression->head.kind == AST_MEMBER_ACCESS && !rewrite_enum_from(typer, call)) return NULL;
+
+    // x.hash() of a struct without a method hash: made of the hashes of its members
+    if (call->expression->head.kind == AST_MEMBER_ACCESS) {
+        bool handled = false;
+        Type *hashed = default_struct_hash(typer, call, &handled);
+        if (handled) return hashed;
+    }
 
     if (call->expression->head.kind == AST_MEMBER_ACCESS) {
         if (!rewrite_slice_method_call(typer, call)) return NULL;

@@ -63,3 +63,9 @@ hashString :: (s: string) -> u64 {
     }
     return h;
 }
+
+// The hash of a struct that has no method hash of its own: the compiler makes value.hash() of the hashes of its members,
+// combined, and calls this for a value that isn't in a variable, e.g points[i].hash(), so it is computed once
+hashMembers :: <T>(value: T) -> u64 {
+    return value.hash();
+}

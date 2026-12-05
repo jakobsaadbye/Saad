@@ -4,6 +4,12 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `Set<T>` in the prelude: `add`, `tryAdd`, `has`, `remove`, in the order the values were added, a literal
+  `s: Set<int> = [1, 2]`, and `for x in s`. Lists, arrays and slices have `toSet()`, `toMap(x => key)` (the last element
+  of a key wins) and `groupBy(x => key)` (a `Map<K, [..]T>`) (`docs/collections.md`, `tests/sets_and_maps_of_lists.sd`)
+* A struct without a `hash` method has one made of the hashes of its members, the way `==` compares it member by member,
+  so it can be the key of a `Map` or a value of a `Set` without writing one. An enum's is the hash of its number. A
+  struct with an `operator ==` of its own, or a member that can't be compared, still needs one, and the error says why
 * The language server goes to the definition of `assert` and shows it on hover. A statement `assert(...)` is rewritten by
   the compiler, which left its name out of the index, so it looked like a keyword. `assert` is also no longer in the
   language server's keywords
