@@ -5062,6 +5062,9 @@ static int check_assert_call(Typer *typer, AstExprStmt *expr_stmt) {
     }
     if (condition == NULL) return -1;
 
+    // The name is a use of the function, for the editor (go to definition, hover, references), like any call's
+    index_identifier_use((Ast *)call->expression, callee);
+
     AstBlock *scope_before = typer->current_scope;
     parser->current_scope  = typer->current_scope;
     AstBlock *lowered      = new_block(parser, BLOCK_IMPERATIVE);

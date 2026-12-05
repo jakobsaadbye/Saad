@@ -20,6 +20,7 @@ assert :: (condition: bool, message := "") {
 
 // The compiler calls it for an assert whose condition is false, with the text of the condition and, for a comparison,
 // the values of its left and right side. Throws a Panic that says them
+@private
 assertFailed :: (message: string, condition: string, left: any = default, right: any = default) {
     text: [..]u8;
     text.allocator = heapAllocator();   // The message lives as long as the Panic

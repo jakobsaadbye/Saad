@@ -245,6 +245,12 @@ def main():
     print("methods on slices")
     client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 32}, "contentChanges": [{"text": text}]})
     client.diagnostics_until(uri, lambda d: d == [], tries=40)
+    # assert of the prelude, which a statement assert(...) is a call of
+    m = client.request("textDocument/definition", {"textDocument": doc, "position": position_of(text, 68, "assert")})
+    loc = m["result"]
+    check(loc and loc["uri"].endswith("/std/prelude/assert.sd"), f"definition of assert: {loc}")
+    m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, 69, "assert")})
+    check(m["result"] and "assert ::" in m["result"]["contents"]["value"], f"hover of assert: {m['result']}")
     m = client.request("textDocument/definition", {"textDocument": doc, "position": position_of(text, 100, "filter")})
     loc = m["result"]
     check(loc and loc["uri"].endswith("/std/prelude/slices.sd"), f"definition of the filter of a slice: {loc}")
