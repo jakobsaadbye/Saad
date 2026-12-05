@@ -1,0 +1,18 @@
+// expect-error: P doesn't implement Titled
+// expect-error: it has no method 'name'
+
+Named :: interface {
+    name :: () -> string;
+}
+
+@implements(Named)
+Titled :: interface {
+    title :: () -> string;
+}
+
+@implements(Titled)
+P :: struct {
+    title :: () -> string { return "t"; }
+}
+
+main :: () {}

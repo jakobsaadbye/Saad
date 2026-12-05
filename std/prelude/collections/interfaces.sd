@@ -32,7 +32,9 @@ Iterable :: interface <T> {
 }
 
 // An Iterable whose positions mean something and can change. A struct with @implements(Sequence<T>) gets every method on
-// slices, also the ones that reorder, e.g sort, reverse, swap, indexOf. Slices, arrays and List are Sequences
+// slices, also the ones that reorder, e.g sort, reverse, swap, indexOf. Slices, arrays and List are Sequences. A Sequence
+// is an Iterable, also as a value
+@implements(Iterable<T>)
 Sequence :: interface <T> {
     elements :: () -> []T;
 }

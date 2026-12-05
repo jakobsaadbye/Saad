@@ -169,6 +169,7 @@ bool register_generic_method(Typer *typer, AstFunctionDefn *generic);
 bool register_methods_early(Typer *typer, AstFile *file);
 DynamicArray *implemented_interfaces(Typer *typer, TypeStruct *holder, Type *self_type);
 AstIdentifier *given_method(Typer *typer, TypeStruct *holder, Type *self_type, char *name);
+bool is_sub_interface(Typer *typer, TypeStruct *child, TypeStruct *parent);
 bool check_struct_statement(Typer *typer, AstStruct *ast_struct);
 char *type_identity(Type *type);
 AstIdentifier *resolve_qualified_name(Typer *typer, AstExpr *expr, bool *failed);
@@ -3997,6 +3998,10 @@ bool types_are_equal(Type *lhs, Type *rhs) {
 
     // A pointer to a value of a type that has the methods of an interface, or null, where the interface is wanted. The
     // backend makes the interface value of the pointer and the table of the methods (convert_aggregate)
+    // A value of an interface that implements the wanted one, e.g a Sequence<int> where an Iterable<int> is wanted
+    if (is_interface_type(lhs) && is_interface_type(rhs) && lhs != rhs && strcmp(type_identity(lhs), type_identity(rhs)) != 0) {
+        return is_sub_interface(active_typer, (TypeStruct *)rhs, (TypeStruct *)lhs);
+    }
     if (is_interface_type(lhs) && !is_interface_type(rhs)) {
         if (is_null_type(rhs)) return true;
         return interface_mismatch(active_typer, (TypeStruct *) lhs, rhs, NULL, 0) == NULL;
@@ -6664,7 +6669,7 @@ bool implements_collection_interface(Typer *typer, TypeStruct *type, const char 
         AstStruct  *node  = iface->node->generic_struct ? iface->node->generic_struct : iface->node;
         const char *have  = node->identifier->name;
         if (node->head.file == NULL || !typer->parser->collections_path || !is_collections_file(typer->parser, node->head.file->absolute_path)) continue;
-        if (strcmp(have, name) == 0 || (strcmp(name, "Iterable") == 0 && strcmp(have, "Sequence") == 0)) return true;
+        if (strcmp(have, name) == 0) return true;
     }
     return false;
 }
@@ -9484,6 +9489,15 @@ const char *interface_mismatch(Typer *typer, TypeStruct *interface, Type *given,
     da_free(&methods);
     if (reason) return reason;
 
+    // What the interfaces it implements require, e.g a Sequence requires what an Iterable does
+    if (!interface->node->implemented_known || interface->node->implemented.count > 0) {
+        DynamicArray *parents = implemented_interfaces(typer, interface, (Type *)interface);
+        for (int i = 0; i < parents->count; i++) {
+            const char *inherited = interface_mismatch(typer, ((TypeStruct **)parents->items)[i], given, why, size);
+            if (inherited) return inherited;
+        }
+    }
+
     if (!is_pointer) {
         snprintf(why, size, "%s isn't a pointer: pass a pointer to it, e.g &x, to share it as a %s", type_to_str(given), iface);
         return why;
@@ -9692,7 +9706,41 @@ DynamicArray *implemented_interfaces(Typer *typer, TypeStruct *holder, Type *sel
             check_implemented(typer, self_type, &node->implemented, before, extend->implements_at);
         }
     }
+
+    // And the interfaces that those implement in turn, after them, so the more specific ones come first, e.g a Sequence
+    // is an Iterable too
+    for (int i = 0; i < node->implemented.count; i++) {
+        TypeStruct *iface = ((TypeStruct **)node->implemented.items)[i];
+        DynamicArray *inherited = implemented_interfaces(typer, iface, (Type *)iface);
+        for (int j = 0; j < inherited->count; j++) {
+            TypeStruct *parent = ((TypeStruct **)inherited->items)[j];
+            bool seen = parent == holder;
+            for (int k = 0; k < node->implemented.count && !seen; k++) {
+                if (strcmp(type_identity(((Type **)node->implemented.items)[k]), type_identity((Type *)parent)) == 0) seen = true;
+            }
+            if (!seen) da_append(&node->implemented, parent);
+        }
+    }
     return &node->implemented;
+}
+
+// If a value of the interface 'child' is a value of 'parent': child implements parent, and the methods of parent are the
+// first of child, in the same order, so the table of a child is one of the parent too
+bool is_sub_interface(Typer *typer, TypeStruct *child, TypeStruct *parent) {
+    if (typer == NULL) return false;
+    DynamicArray *parents = implemented_interfaces(typer, child, (Type *)child);
+    bool found = false;
+    for (int i = 0; i < parents->count && !found; i++) {
+        found = strcmp(type_identity(((Type **)parents->items)[i]), type_identity((Type *)parent)) == 0;
+    }
+    if (!found) return false;
+    DynamicArray a = interface_methods(child), b = interface_methods(parent);
+    bool prefix = b.count <= a.count;
+    for (int i = 0; prefix && i < b.count; i++) {
+        prefix = strcmp(((AstFunctionDefn **)a.items)[i]->identifier->name, ((AstFunctionDefn **)b.items)[i]->identifier->name) == 0;
+    }
+    da_free(&a); da_free(&b);
+    return prefix;
 }
 
 // The method of an interface with a body, made for the type, e.g contains of Iterable<int> for a Set<int>

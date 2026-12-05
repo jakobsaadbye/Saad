@@ -227,7 +227,9 @@ is written.
    **Done**, with a difference: the methods stay in `std/prelude/slices.sd`, where slices and arrays have them, and a
    struct gets them through `@implements` (the ones that reorder from `Sequence`, the others from `Iterable`).
    `List` is a `Sequence`; `Set`, `Map` and `PriorityQueue` are `Iterable`s (`tests/iterable_only.sd`).
-5. `@implements` between interfaces, and an interface as another.
+5. `@implements` between interfaces, and an interface as another. **Done** (`tests/interface_inheritance.sd`): a value
+   of an interface is one of an interface it implements when that one's required methods come first, in order, so the
+   table is shared.
 6. The language server, with the quick fix that implements the methods of an interface, then `method` inside a type
    becomes an error.
 

@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `@implements(...)` before an interface: it requires what those require, gives their methods too (its own win), and
+  its values are values of them, e.g a `Sequence<int>` where an `Iterable<int>` is wanted
+  (`tests/interface_inheritance.sd`)
+
 * A struct with `elements()` still loops and prints, but has the methods on slices only through `@implements`:
   `@implements(Iterable<T>)` gives those that read (`contains`, `map`, `filter`, ...), `@implements(Sequence<T>)` also
   those that reorder (`sort`, `reverse`, `swap`, ...). `List` is a `Sequence`; `Set`, `Map` and `PriorityQueue` are
