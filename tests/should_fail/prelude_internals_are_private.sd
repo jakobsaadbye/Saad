@@ -1,0 +1,5 @@
+// expect-error: Undeclared identifier 'assertFailed'
+// The functions of the prelude that only the compiler calls are @private, e.g assertFailed of assert.sd
+main :: () {
+    assertFailed("", "x == 1");
+}

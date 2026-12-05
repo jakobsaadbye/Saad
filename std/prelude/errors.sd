@@ -84,6 +84,7 @@ panic :: (message: string) {
 
 // Adds a frame to the trace of the error that is being thrown. It is taken out of thrownError meanwhile, as the calls
 // here would see it and leave
+@private
 traceThrow :: (function: *u8, file: *u8, line: i64) {
     err := thrownError;
     if err == null { return; }
@@ -94,6 +95,7 @@ traceThrow :: (function: *u8, file: *u8, line: i64) {
 
 // Adds a function that returns an error as a value to its trace, e.g 'return 0, errors.make("empty");' where it is made, or
 // 'return 0, err;' where it is passed on, like a function that it is thrown through
+@private
 traceReturn :: (err: error, function: *u8, file: *u8, line: i64) {
     if err == null { return; }
     frame := TraceFrame{c.string{function}, c.string{file}, line};
@@ -105,22 +107,20 @@ traceReturn :: (err: error, function: *u8, file: *u8, line: i64) {
 }
 
 // For a division by zero
+@private
 panicDivisionByZero :: () {
     panic("Division by zero");
 }
 
 // For value() of an optional that is empty, see Optional in collections/optional.sd. The trace has the place of the call
+@private
 panicEmptyOptional :: () {
     panic("value() of an empty optional. Check hasValue() first, or use valueOr() or ??");
 }
 
-// For an assert whose condition is false. The trace has the place of the assert
-panicAssertion :: () {
-    panic("Assertion failed");
-}
-
 // For a pointer that is null when it is dereferenced, e.g user.manager of user.manager.name. The text is empty when the
 // compiler has none
+@private
 panicNullPointer :: (text: *u8) {
     if text[0] == 0 { panic("Null pointer dereference"); return; }
     buffer: [96]u8;
@@ -135,6 +135,7 @@ panicNullPointer :: (text: *u8) {
 
 // For 's as *Circle' of an interface whose value is of another type, or that is null. The table of the interface value
 // starts with the descriptor of the type of its value
+@private
 panicInterfaceCast :: (table: *void, named: *u8, wanted: *u8) {
     buffer: [256]u8;
     if table == null {
@@ -152,6 +153,7 @@ panicInterfaceCast :: (table: *void, named: *u8, wanted: *u8) {
 }
 
 // For an index outside of the elements of an array, a slice, a list or a string
+@private
 panicIndexOutOfBounds :: (index: i64, count: i64) {
     buffer: [96]u8;
     sprintf(buffer.data, "Index %lld is out of bounds, as there are %lld elements", index, count);
@@ -164,6 +166,7 @@ panicIndexOutOfBounds :: (index: i64, count: i64) {
 }
 
 // For a number cast to an enum that isn't one of its values, e.g 7 as Color
+@private
 panicEnumCast :: (value: i64, name: *u8) {
     buffer: [160]u8;
     sprintf(buffer.data, "%lld isn't a value of %s", value, name);
@@ -177,6 +180,7 @@ panicEnumCast :: (value: i64, name: *u8) {
 
 // For a switch on an enum that holds none of its values, e.g memory written by hand. The compiler gives a switch that handles
 // every value of an enum an else that calls this
+@private
 panicEnumSwitch :: (value: any) {
     number: i64 = 0;
     bytes := value.data as *u8;
@@ -193,6 +197,7 @@ panicEnumSwitch :: (value: any) {
 
 // For integer arithmetic whose result doesn't fit its type, e.g '2147483647 + 1 doesn't fit in i32'. The values are given in
 // 64 bits, and unsigned says how to read them. A function marked @noOverflowCheck wraps around instead
+@private
 panicOverflow :: (a: i64, b: i64, op: i64, unary: bool, unsigned: bool, type: *u8) {
     buffer: [200]u8;
     if unary {
@@ -236,6 +241,7 @@ reportUncaught :: () {
 }
 
 // For 'err as *QueryError' when neither the error nor its causes are one
+@private
 panicErrorCast :: (err: *Error, wanted: *u8) {
     buffer: [256]u8;
     if err == null {
@@ -255,6 +261,7 @@ panicErrorCast :: (err: *Error, wanted: *u8) {
 }
 
 // For a pointer into memory that checkedFree freed, e.g of an arena that was cleared after a request
+@private
 panicFreedMemory :: (text: *u8) {
     if text[0] == 0 { panic("Use of freed memory: the memory of an arena that was cleared or freed"); return; }
     buffer: [160]u8;
