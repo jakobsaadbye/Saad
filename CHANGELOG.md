@@ -4,6 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A big struct is also passed by reference when the caller takes the address of the local elsewhere, e.g
+  `b.bump(); b.sum();` with `bump :: method (b: *Big)`, or `p := &b`. What matters now is that the address is never
+  kept (stored outside the function's locals, returned, or given to a function that keeps it); the compiler then checks
+  that nothing changes the local between the argument copy and the call, or through another argument of the call
+  (`src/ir_args.c`, `tests/big_arguments.sd`)
 * A struct (or array) bigger than 16 bytes that a function only reads is passed by reference: the function reads it
   where the caller has it, without a copy. One that the function changes is copied once, on entry, instead of twice (by
   the caller and by the function). The compiler proves it on the IR of the whole program (`src/ir_args.c`): the function

@@ -81,7 +81,43 @@ Trio :: struct {
 }
 rotate :: (t: Trio) -> Trio { return Trio{a: t.b, b: t.c, c: t.a}; }
 
+// Locals whose address is taken, but not kept: they are still passed in place where nothing changes them during the
+// call, and copied where something can
+bump :: method (b: *Big, i: int) { b.x[i] += 1; }
+
+Holder :: struct { p: *Big; }
+writesThroughHolder :: (b: Big, h: *Holder) -> int {
+    h.p.x[6] = 7000;
+    return b.x[6];
+}
+
+// Its address in a struct that is given to the call
+addressInStruct :: () {
+    b: Big;
+    for i in 0..40 { b.x[i] = i; }
+    h := Holder{p: &b};
+    assert(writesThroughHolder(b, &h) == 6);
+    assert(b.x[6] == 7000);
+}
+
+addressTaken :: () {
+    b: Big;
+    for i in 0..40 { b.x[i] = i; }
+    b.bump(0);                 // Written through its address, which bump doesn't keep
+    assert(b.sum() == 781);    // In place
+
+    p := &b;                   // Its address in another local
+    p.x[1] = 100;
+    assert(b.sum() == 880);
+    assert(firstAndValue(b, setAndGive(p, 4, 6000)) == 4);   // A later argument changes it through p
+    assert(b.x[4] == 6000);
+    assert(changedMeanwhile(b, p) == 2);                     // Another argument changes it while the call runs
+    assert(b.x[2] == 4000);
+}
+
 main :: () {
+    addressTaken();
+    addressInStruct();
     b: Big;
     for i in 0..40 { b.x[i] = i; }
 

@@ -53,9 +53,13 @@ main :: () {
   derived from the parameter, returns it or stores it anywhere but its own local slots (e.g the data of a `for` over
   `b.x`), and only gives it to functions whose parameter is read only as well. A slice into the value, like `b.x` above,
   can be given to a function that only reads what the slice points to ("deep" read only).
-* **The caller** then passes the place of the value itself, when that is a local variable (or a temporary) whose address
-  the function never gives to anything but read only parameters, or a read only parameter of its own. Nothing can change
-  the value while the call runs, so reading it in place is the same as reading a copy.
+* **The caller** then passes the place of the value itself, when that is a read only parameter of its own, or a local
+  variable (or a temporary) whose address is never *kept*: it may be taken, e.g `b.bump()` with `bump :: method (b: *Big)`
+  or `p := &b`, as long as it is only stored in other locals and given to functions that don't keep it (they may write
+  through it). Then only what is given the address can change the value, so the caller checks that nothing between the
+  argument copy and the call writes it, and that no other argument of the call lets the function write it, e.g
+  `changed(b, &b)`. Reading it in place is then the same as reading a copy. A local whose address goes into a struct
+  that is given to a function that writes through it counts as kept, in the whole function.
 * **A parameter that is changed** is copied once, by the function, on entry. The caller passes its value without the
   argument copy when nothing between the copy and the call can change the value, e.g a later argument of the call.
 
