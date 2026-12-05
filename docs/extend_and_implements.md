@@ -40,8 +40,7 @@ scale  :: method (self: *Vector2, factor: f64) { self.x *= factor; self.y *= fac
 area   :: (w: f64, h: f64) -> f64 { return w * h; }                                // A function, as before
 ```
 
-* `name :: method (self: T, ...)` is a method of T, as now, with the receiver named `self` by convention. `saad fmt`
-  can name it so.
+* `name :: method (self: T, ...)` is a method of T, as now, with the receiver named `self` by convention.
 * So a method moves out of a type by adding `method` and `self` as its first parameter, and in by removing them. The
   body doesn't change, as it says `self` in both places. `* (...)` inside is `self: *T` outside.
 * A method that makes a type an interface takes `self: *T`, as interfaces call methods with a pointer.
@@ -157,8 +156,8 @@ is written.
    is a method with a mutable `self`.
 2. **`@static`** on a function inside a struct or `extend` block keeps it a function of the type, as functions inside
    structs are today.
-3. **`method` inside a type** stays accepted for a while, so code can be moved over, and `saad fmt` rewrites it (below).
-   Then it is an error inside a type, with a hint: `inside a type, a function is a method: remove 'method'`.
+3. **`method` inside a type** stays accepted for a while, so code can be moved over, by hand or with
+   `saad fmt --migrate` (below). Then it is an error inside a type, with a hint: `inside a type, a function is a method: remove 'method'`.
 4. **`extend Type { ... }` at the top of a file**, with `Type` maybe dotted (`raylib.Vector2`) and maybe generic
    (`Grid<T>`, `Grid<T: Printable>`). Its body is parsed like the body of a struct, without members, and its methods
    get `self` of the type.
@@ -200,8 +199,11 @@ is written.
 
 ### The tools
 
-1. **`saad fmt` moves code over:** it removes `method` inside types, adds `@static` to the functions inside types that
-   don't use `self` (today's static functions), and names the receiver of a top-level method `self` where it can.
+1. **`saad fmt --migrate <from> <to>`**, e.g `saad fmt --migrate 0.20 0.21`, moves code from one version of the
+   language to the next, only when asked: plain `saad fmt` formats and never changes what code says. From the version
+   before these changes it removes `method` inside types, and adds `@static` to the functions inside types that don't
+   use `self` (today's static functions). It is a pass of its own per pair of versions, so later changes of the language
+   can add theirs. It can run on a file or a folder, and shows what it changed.
 2. **The language server:**
    * completion lists a type's own methods, then those of the interfaces it implements, told apart, with the interface
      named;
@@ -223,7 +225,8 @@ is written.
 
 ## An order to do it in
 
-1. Implicit self, `*` and `@static` inside structs, with `method` still accepted, and `saad fmt` moving the code over.
+1. Implicit self, `*` and `@static` inside structs, with `method` still accepted, and `saad fmt --migrate` for moving
+   code over.
 2. `extend` blocks without `@implements`.
 3. Methods with bodies in interfaces, `@implements` on structs and `extend` blocks, and the check at the declaration.
 4. `Iterable` and `Sequence` in the prelude: the methods of slices move into them, and only implementers get them.
