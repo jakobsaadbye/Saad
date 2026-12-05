@@ -111,6 +111,7 @@ typedef enum TokenType {
     TOKEN_ENUMFLAGS    = 245,
     TOKEN_DEFAULT      = 246,
     TOKEN_OPERATOR     = 247,
+    TOKEN_EXTEND       = 248,
 
     TOKEN_STRUCT  = 180,
     TOKEN_ENUM    = 181,

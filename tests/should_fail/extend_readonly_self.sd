@@ -1,0 +1,11 @@
+// expect-error: Cannot assign to self.count in the non-mutating method Counter.reset
+
+Counter :: struct {
+    count: int;
+}
+
+extend Counter {
+    reset :: () { self.count = 0; }
+}
+
+main :: () {}

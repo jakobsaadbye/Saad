@@ -2972,7 +2972,7 @@ AstFunctionDefn *readonly_self_method(Typer *typer, AstExpr *expr) {
     if (ident == NULL) return NULL;
 
     AstFunctionDefn *func = typer->enclosing_function;
-    if (func && func->self_struct && !func->self_is_mutable && func->parameters.count > 0 && ((AstIdentifier **)func->parameters.items)[0] == ident) {
+    if (func && (func->self_struct || func->extend_of) && !func->self_is_mutable && func->parameters.count > 0 && ((AstIdentifier **)func->parameters.items)[0] == ident) {
         return func;
     }
     return NULL;
@@ -3042,15 +3042,15 @@ void report_readonly_self(Typer *typer, Ast *at, AstFunctionDefn *method, const 
     append_place_text(&sb, place);
     char *place_text = sb_to_string(&sb);
 
-    char *struct_name = method->self_struct->identifier->name;
+    char *struct_name = method->self_struct ? method->self_struct->identifier->name : method->extend_of->type_name;
     char *method_name = method->identifier->name;
     report_error_ast(typer->parser, LABEL_ERROR, at, "Cannot %s %s in the non-mutating method %s.%s", action, place_text, struct_name, method_name);
-    report_error_ast(typer->parser, LABEL_HINT, NULL, "self is read-only in a 'method'. Declare it as 'method *' to be able to change self e.g %s :: method * (...)", method_name);
+    report_error_ast(typer->parser, LABEL_HINT, NULL, "self is read-only in this method. Declare it with a '*' to be able to change self e.g %s :: * (...)", method_name);
 }
 
 // Returns true if calling the method can change its receiver
 bool method_can_change_receiver(AstFunctionDefn *method) {
-    if (method->self_struct) return method->self_is_mutable;
+    if (method->self_struct || method->extend_of) return method->self_is_mutable;
 
     AstIdentifier *receiver = method->receiver ? method->receiver : ((AstIdentifier **)method->parameters.items)[0];
     return receiver->type && receiver->type->kind == TYPE_POINTER;

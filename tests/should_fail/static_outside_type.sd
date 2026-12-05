@@ -1,4 +1,4 @@
-// expect-error: @static is for functions inside a struct or an extend block
+// expect-error: @static is for functions inside a struct
 @static
 zero :: () -> int { return 0; }
 

@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `extend Type { ... }` adds methods to a type declared elsewhere, with the syntax of methods inside a struct, e.g
+  `extend raylib.Vector2 { length :: () -> f32 { ... } }`. A generic type names its type parameters by position and can
+  require something of them, `extend Box<T: Show> { ... }`. `extend` is a keyword now (`tests/extend.sd`)
+
 * Inside a struct, a function is a method without `method`: `length :: () -> f64 { ... }`, and `scale :: * (f: f64)` is
   one that changes `self`. `@static` makes a function of the type, e.g `@static make :: (...) -> List<T>`, called as
   `List.make(...)`. `method` inside a struct still works. The standard library, the tests and the examples are written

@@ -118,6 +118,7 @@ char *token_type_to_str(TokenType token_type) {
         case TOKEN_CASE:                  return "case";
         case TOKEN_UNION:                 return "union";
         case TOKEN_INTERFACE:             return "interface";
+        case TOKEN_EXTEND:                return "extend";
         case TOKEN_NEWTYPE:               return "newtype";
         case TOKEN_ENUMFLAGS:             return "enumflags";
         case TOKEN_DEFAULT:               return "default";
@@ -482,6 +483,7 @@ static TokenType keyword_of(const char *word, int length) {
         KEYWORD("enum", TOKEN_ENUM);
         KEYWORD("extern", TOKEN_EXTERN);
         KEYWORD("enumflags", TOKEN_ENUMFLAGS);
+        KEYWORD("extend", TOKEN_EXTEND);
         break;
     case 'f':
         KEYWORD("f32", TOKEN_TYPE_F32);

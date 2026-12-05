@@ -486,11 +486,21 @@ typedef struct AstFunctionDefn {
     // as a method declared outside the struct with an implicit 'self' receiver e.g 'get :: method <K, V>(self: *Map<K, V>, key: K) -> V'
     AstStruct       *self_struct;     // The struct the method is declared inside. Set if the method has an implicit 'self'
     bool             self_is_mutable; // Declared as 'method *'. Otherwise 'self' is read-only
+    struct AstExtend *extend_of;      // The extend block the method is declared in, e.g 'extend Grid<T> { at :: (...) }'. It has an implicit 'self' too
 
     int              operator_token;    // An operator of its own e.g 'operator + :: (a: Vector2, b: Vector2) -> Vector2', the token of '+'. See docs/operators.md
     bool             no_overflow_check; // @noOverflowCheck: its integer arithmetic wraps around instead of throwing a Panic on overflow
     AstStruct       *static_struct;   // The struct a function constant is declared inside e.g 'make :: (capacity := 2) -> List<T>' in List :: struct <T> {...}
 } AstFunctionDefn;
+
+// An extend block, e.g 'extend raylib.Vector2 { length :: () -> f32 {...} }' or 'extend Grid<T: Printable> {...}'. Its methods
+// are methods declared outside of the type with 'self: *Type' as their first parameter, and its type parameters by position
+typedef struct AstExtend {
+    char        *type_name;          // e.g raylib.Vector2, or NULL for a type that is no name e.g int
+    DynamicArray type_params;        // Of AstIdentifier *, with their requirements
+    int          type_token_index;   // The first token of the type, to parse its type again for each method
+    Token        extend_token;
+} AstExtend;
 
 typedef struct AstArgument {
     Ast            head;

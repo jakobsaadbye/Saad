@@ -52,9 +52,6 @@ area   :: (w: f64, h: f64) -> f64 { return w * h; }                             
 extend raylib.Vector2 {
     length    :: () -> f32 { return math.sqrt(self.x * self.x + self.y * self.y); }
     normalize :: * () { n := self.length(); self.x /= n; self.y /= n; }
-
-    @static
-    up :: () -> raylib.Vector2 { return {0, -1}; }
 }
 
 extend Grid<T> {                                        // A generic type: its parameters, by position
@@ -64,14 +61,13 @@ extend Grid<T> {                                        // A generic type: its p
 extend Grid<T: Printable> { ... }                       // Only for Grids of a T that is Printable
 ```
 
-* `extend Type { ... }` adds methods to the type, with the syntax of methods inside a struct: implicit `self`, `*` and
-  `@static`.
+* `extend Type { ... }` adds methods to the type, with the syntax of methods inside a struct: implicit `self` and `*`.
 * After a generic type, the angle brackets name its own type parameters by position, each a new name, and can require
   something of them.
 * The methods are the type's methods: `v.normalize()` anywhere the block is part of the program. A name that the type
   already has is an error.
 * The blocks are registered with the methods of their file, so order and files don't matter.
-* Members can't be added: an `extend` block has methods, static functions and constants only.
+* An `extend` block has methods only: members, constants and `@static` functions are declared in the type itself.
 
 ## 3. Interfaces with methods, and @implements
 
@@ -223,7 +219,8 @@ is written.
 
 1. Implicit self, `*` and `@static` inside structs, with `method` still accepted. **Done**: the code of the
    repository is written that way (`tests/implicit_self.sd`).
-2. `extend` blocks without `@implements`.
+2. `extend` blocks without `@implements`. **Done** (`tests/extend.sd`): an extend block's methods are methods declared
+   outside the type, with `self: *Type` and the block's type parameters added by the parser.
 3. Methods with bodies in interfaces, `@implements` on structs and `extend` blocks, and the check at the declaration.
 4. `Iterable` and `Sequence` in the prelude: the methods of slices move into them, and only implementers get them.
 5. `@implements` between interfaces, and an interface as another.

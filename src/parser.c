@@ -107,6 +107,79 @@ Parser parser_init(Lexer *lexer) {
     return parser;
 }
 
+// An extend block at the top of a file, e.g 'extend raylib.Vector2 { length :: () -> f32 {...} }'. Its methods are added to the
+// statements of the file as methods declared outside of the type, with 'self' of the type
+static bool parse_extend(Parser *parser, AstFile *file) {
+    Token extend_token = peek_next_token(parser);
+    eat_token(parser);
+
+    AstExtend *extend = ast_allocate(parser, sizeof(AstExtend));
+    memset(extend, 0, sizeof(AstExtend));
+    extend->extend_token     = extend_token;
+    extend->type_params      = da_init(1, sizeof(AstIdentifier *));
+    extend->type_token_index = parser->current_token_index;
+
+    Token first = peek_next_token(parser);
+    if (first.type == TOKEN_LITERAL_IDENTIFIER) {
+        // A name, maybe dotted and maybe generic, e.g Grid<T: Printable>. The angle brackets name type parameters
+        char *name = first.as_value.value.identifier.name;
+        if (peek_token(parser, 1).type == '.') {
+            name = parse_dotted_name(parser);
+            if (!name) return false;
+        } else {
+            eat_token(parser);
+        }
+        extend->type_name = name;
+        if (peek_next_token(parser).type == '<') {
+            if (!parse_type_parameters(parser, &extend->type_params)) return false;
+        }
+    } else {
+        // A type that isn't a name, e.g int or string
+        Type *type = parse_type(parser);
+        if (!type) return false;
+        extend->type_name = (char *)type_to_str(type);
+    }
+
+    Token open = peek_next_token(parser);
+    if (open.type != '{') {
+        report_error_token(parser, LABEL_ERROR, open, "Expected a '{' after the type of the extend block, e.g extend Vector2 { ... }");
+        return false;
+    }
+    eat_token(parser);
+
+    parser->current_extend = extend;
+    while (true) {
+        Token next = peek_next_token(parser);
+        if (next.type == '}') { eat_token(parser); break; }
+        if (next.type == TOKEN_END) {
+            report_error_token(parser, LABEL_ERROR, open, "The extend block isn't closed with a '}'");
+            parser->current_extend = NULL;
+            return false;
+        }
+
+        Ast *stmt = parse_statement(parser);
+        if (!stmt) { parser->current_extend = NULL; return false; }
+
+        bool is_method = false;
+        if (stmt->kind == AST_DECLARATION) {
+            AstDeclaration *decl = (AstDeclaration *)stmt;
+            if ((decl->flags & DECLARATION_CONSTANT) && decl->values.count == 1) {
+                AstExpr *value = ((AstExpr **)decl->values.items)[0];
+                is_method = value->head.kind == AST_FUNCTION_DEFN && ((AstFunctionDefn *)value)->extend_of == extend;
+            }
+        }
+        if (!is_method) {
+            report_error_ast(parser, LABEL_ERROR, stmt, "An extend block has only methods, e.g length :: () -> f64 { ... }");
+            report_error_ast(parser, LABEL_HINT, NULL, "Members, constants and @static functions are declared in the type itself");
+            parser->current_extend = NULL;
+            return false;
+        }
+        da_append(&file->statements, stmt);
+    }
+    parser->current_extend = NULL;
+    return true;
+}
+
 // The name of a declaration with the namespace of the current file e.g "raylib.Color", or NULL if the file has no namespace
 char *qualified_name(Parser *parser, const char *name) {
     if (parser->current_file == NULL || parser->current_file->ns == NULL) return NULL;
@@ -784,6 +857,15 @@ AstFile *parse_file(Parser *parser, char *file_path) {
             continue;
         }
 
+        if (peek_next_token(parser).type == TOKEN_EXTEND) {
+            if (!parse_extend(parser, file)) {
+                parser->current_extend = NULL;
+                skip_failed_statement(parser, &state, true);
+                file->has_syntax_errors = true;
+            }
+            continue;
+        }
+
         Ast *stmt = parse_statement(parser);
         if (stmt && is_statement_of_a_function(stmt)) {
             report_error_ast(parser, LABEL_ERROR, stmt, "Syntax Error: Only declarations can be at the top of a file, e.g 'main :: () { ... }'. This must be inside a function");
@@ -1398,8 +1480,13 @@ Ast *parse_attributed_declaration(Parser *parser) {
 
     // @static: a function inside a type that belongs to the type instead of being a method. parse_function_defn takes it
     bool in_type = parser->current_scope && parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE;
+    if (is_static && parser->current_extend) {
+        report_error_token(parser, LABEL_ERROR, first, "An extend block has only methods, not @static functions");
+        report_error_ast(parser, LABEL_HINT, NULL, "Declare the function in the type itself, or as a function of the file");
+        return NULL;
+    }
     if (is_static && !in_type) {
-        report_error_token(parser, LABEL_ERROR, first, "@static is for functions inside a struct or an extend block, which are methods without it");
+        report_error_token(parser, LABEL_ERROR, first, "@static is for functions inside a struct, which are methods without it");
         return NULL;
     }
     parser->next_is_static = is_static;
@@ -2372,8 +2459,8 @@ bool starts_type_alias(Parser *parser, int lookahead) {
     Token token = peek_token(parser, lookahead);
 
     // Inside a type, (...) and * (...) are a method, also without a body, e.g of an interface: area :: () -> f64;
-    bool in_type = parser->current_scope && parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE &&
-                   !parser->inside_extern_block;
+    bool in_type = ((parser->current_scope && parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE) ||
+                    parser->current_extend) && !parser->inside_extern_block;
     if (in_type) {
         TokenType after = peek_token(parser, lookahead + 1).type;
         if (token.type == '(' || token.type == '<' || (token.type == '*' && (after == '(' || after == '<'))) return false;
@@ -3715,21 +3802,36 @@ AstFunctionCall *parse_function_call(Parser *parser, AstExpr *lhs) {
 // Turns a method declared inside a struct into the same as a method declared outside it, by giving it an implicit 'self' receiver and the type parameters of the struct
 // e.g 'get :: method (key: K) -> V' inside Map :: struct <K, V> {...} becomes 'get :: method <K, V>(self: *Map<K, V>, key: K) -> V'.
 // 'self' is always a pointer. In a 'method' (not 'method *') the typer makes sure that nothing is changed through it
+// The type of an extend block again, as a new copy, e.g raylib.Vector2 or int
+static Type *reparse_extend_type(Parser *parser, AstExtend *extend) {
+    int saved = parser->current_token_index;
+    parser->current_token_index = extend->type_token_index;
+    Type *type = parse_type(parser);
+    parser->current_token_index = saved;
+    return type;
+}
+
+static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const char *type_name, DynamicArray *type_params, AstExtend *extend);
+
 bool add_implicit_self(Parser *parser, AstFunctionDefn *method, AstStruct *self_struct) {
+    return add_self_parameter(parser, method, self_struct->identifier->name, &self_struct->type_params, NULL);
+}
+
+static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const char *type_name, DynamicArray *type_params, AstExtend *extend) {
     Token at = method->method_token;
 
     for (int i = 0; i < method->parameters.count; i++) {
         AstIdentifier *param = ((AstIdentifier **)method->parameters.items)[i];
         if (strcmp(param->name, "self") == 0) {
-            report_error_ast(parser, LABEL_ERROR, (Ast *)param, "'self' is reserved inside methods declared in a struct");
+            report_error_ast(parser, LABEL_ERROR, (Ast *)param, "'self' is reserved inside methods declared in a struct or an extend block");
             report_error_ast(parser, LABEL_HINT, NULL, "The method already gets 'self' as its receiver. Give the parameter another name");
             return false;
         }
     }
 
     // The type parameters of the struct become the type parameters of the method
-    for (int i = 0; i < self_struct->type_params.count; i++) {
-        AstIdentifier *struct_param = ((AstIdentifier **)self_struct->type_params.items)[i];
+    for (int i = 0; i < type_params->count; i++) {
+        AstIdentifier *struct_param = ((AstIdentifier **)type_params->items)[i];
 
         AstIdentifier *param = ast_allocate(parser, sizeof(AstIdentifier));
         memcpy(param, struct_param, sizeof(AstIdentifier));
@@ -3738,18 +3840,18 @@ bool add_implicit_self(Parser *parser, AstFunctionDefn *method, AstStruct *self_
 
     // The type of self e.g *Map<K, V>
     Type *struct_type = NULL;
-    if (self_struct->type_params.count > 0) {
+    if (type_params->count > 0) {
         TypeGenericInstance *instance = type_alloc(&parser->type_table, sizeof(TypeGenericInstance));
         instance->head.head.kind  = AST_TYPE;
         instance->head.head.file  = parser->current_file;
         instance->head.head.start = at.start;
         instance->head.head.end   = at.end;
         instance->head.kind       = TYPE_GENERIC_INSTANCE;
-        instance->head.name       = self_struct->identifier->name;
-        instance->type_args       = da_init(self_struct->type_params.count, sizeof(Type *));
+        instance->head.name       = (char *)type_name;
+        instance->type_args       = da_init(type_params->count, sizeof(Type *));
 
-        for (int i = 0; i < self_struct->type_params.count; i++) {
-            AstIdentifier *struct_param = ((AstIdentifier **)self_struct->type_params.items)[i];
+        for (int i = 0; i < type_params->count; i++) {
+            AstIdentifier *struct_param = ((AstIdentifier **)type_params->items)[i];
 
             Type *arg = type_alloc(&parser->type_table, sizeof(Type));
             arg->head.kind  = AST_TYPE;
@@ -3761,6 +3863,9 @@ bool add_implicit_self(Parser *parser, AstFunctionDefn *method, AstStruct *self_
             da_append(&instance->type_args, arg);
         }
         struct_type = (Type *)instance;
+    } else if (extend) {
+        struct_type = reparse_extend_type(parser, extend);
+        if (!struct_type) return false;
     } else {
         struct_type = type_alloc(&parser->type_table, sizeof(Type));
         struct_type->head.kind  = AST_TYPE;
@@ -3768,7 +3873,7 @@ bool add_implicit_self(Parser *parser, AstFunctionDefn *method, AstStruct *self_
         struct_type->head.start = at.start;
         struct_type->head.end   = at.end;
         struct_type->kind       = TYPE_NAME;
-        struct_type->name       = self_struct->identifier->name;
+        struct_type->name       = (char *)type_name;
     }
 
     TypePointer *self_type     = type_alloc(&parser->type_table, sizeof(TypePointer));
@@ -3822,7 +3927,7 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
 
     bool func_is_method  = false;
     bool self_is_mutable = false;
-    bool reparsing_method = parser->reparse_self_struct != NULL;
+    bool reparsing_method = parser->reparse_self_struct != NULL || parser->reparse_extend != NULL;
     if (next.type != TOKEN_METHOD && ((implicit && !is_static) || reparsing_method)) {
         func_is_method = true;
         func_defn->method_token = next;
@@ -3853,17 +3958,25 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
 
     // A method declared directly inside a struct gets an implicit 'self'
     AstStruct *self_struct = NULL;
+    AstExtend *extend      = NULL;
     if (func_is_method) {
-        if (parser->reparse_self_struct) {
+        if (parser->reparse_extend) {
+            extend = parser->reparse_extend;
+            parser->reparse_extend = NULL;
+        }
+        else if (parser->reparse_self_struct) {
             self_struct = parser->reparse_self_struct;
             parser->reparse_self_struct = NULL;
         }
         else if (parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE) {
             self_struct = parser->current_scope->belongs_to_struct;
         }
+        else if (implicit && parser->current_extend) {
+            extend = parser->current_extend;
+        }
     }
 
-    if (self_is_mutable && !self_struct) {
+    if (self_is_mutable && !self_struct && !extend) {
         report_error_token(parser, LABEL_ERROR, func_defn->method_token, "'method *' is only for methods declared inside a struct");
         report_error_ast(parser, LABEL_HINT, NULL, "A method declared outside a struct takes its receiver as the first parameter. Make it a pointer to be able to change it e.g method (p: *Point)");
         return NULL;
@@ -3874,6 +3987,20 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
     if (next.type == '<') {
         bool ok = parse_type_parameters(parser, &func_defn->type_params);
         if (!ok) return NULL;
+
+        if (extend) {
+            for (int i = 0; i < func_defn->type_params.count; i++) {
+                AstIdentifier *own = ((AstIdentifier **)func_defn->type_params.items)[i];
+                for (int j = 0; j < extend->type_params.count; j++) {
+                    AstIdentifier *of_type = ((AstIdentifier **)extend->type_params.items)[j];
+                    if (strcmp(own->name, of_type->name) == 0) {
+                        report_error_ast(parser, LABEL_ERROR, (Ast *)own, "Type parameter '%s' is already a type parameter of the extend block", own->name);
+                        report_error_ast(parser, LABEL_HINT, NULL, "A method of an extend block has the type parameters of the block. Give the method's own type parameter another name");
+                        return NULL;
+                    }
+                }
+            }
+        }
 
         if (self_struct) {
             for (int i = 0; i < func_defn->type_params.count; i++) {
@@ -3931,6 +4058,12 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
 
     if (self_struct) {
         ok = add_implicit_self(parser, func_defn, self_struct);
+        if (!ok) return NULL;
+    }
+    if (extend) {
+        func_defn->extend_of       = extend;
+        func_defn->self_is_mutable = self_is_mutable;
+        ok = add_self_parameter(parser, func_defn, extend->type_name, &extend->type_params, extend);
         if (!ok) return NULL;
     }
 
@@ -4038,6 +4171,7 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     parser->inside_extern_block     = false;
     parser->split_shift_right_token = 0;
     parser->reparse_self_struct     = generic->self_struct;
+    parser->reparse_extend          = generic->extend_of;
 
     // A syntax error in it was reported when the file was parsed, so it isn't reported again
     jmp_buf  on_syntax_error;
@@ -4053,6 +4187,7 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     diagnostics.muted -= 1;
     parser->syntax_error = saved_syntax_error;
     parser->reparse_self_struct     = NULL;
+    parser->reparse_extend          = NULL;
 
     parser->current_token_index     = saved_token_index;
     parser->current_scope           = saved_scope;
@@ -4759,7 +4894,8 @@ AstDeclaration *parse_declaration(Parser *parser) {
 
         eat_token(parser);
         // A function directly in a struct is a method, unless it is @static
-        parser->implicit_method = parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE &&
+        parser->implicit_method = ((parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE) ||
+                                   (parser->current_extend && parser->current_scope == parser->current_file->scope)) &&
                                   !parser->inside_extern_block;
         if (parser->implicit_method && !starts_function_defn(parser)) parser->implicit_method = false;   // Not a function, e.g Max :: 10
         bool ok = parse_expression_list(parser, &decl->values);

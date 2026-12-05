@@ -24,6 +24,8 @@ typedef struct Parser {
     bool reported_error;
 
     int split_shift_right_token; // Index + 1 of a '>>' token whose first '>' has been eaten as the end of a list of type arguments e.g List<List<int>>. 0 if none
+    AstExtend *current_extend;      // Set while parsing the body of an extend block
+    AstExtend *reparse_extend;      // Set when parsing an instance of a generic method of an extend block
     AstStruct *reparse_self_struct; // Set when parsing an instance of a generic method that was declared inside this struct
     bool       implicit_method;     // The value of a constant directly in a struct: a function there is a method, e.g length :: () -> f64
     bool       next_is_static;      // @static came before the declaration: a function of the type, not a method

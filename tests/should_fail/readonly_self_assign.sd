@@ -1,5 +1,5 @@
 // expect-error: Cannot assign to self.count in the non-mutating method Counter.reset
-// expect-error: Declare it as 'method *' to be able to change self
+// expect-error: Declare it with a '*' to be able to change self
 
 Counter :: struct {
     count: int;
