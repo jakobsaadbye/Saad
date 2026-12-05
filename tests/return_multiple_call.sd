@@ -23,8 +23,8 @@ forward :: () -> (Pair, int, bool) {
 
 Box :: struct {
     n: int;
-    split :: method () -> (int, int) { return self.n / 10, self.n % 10; }
-    parts :: method () -> (int, int) { return self.split(); }
+    split :: () -> (int, int) { return self.n / 10, self.n % 10; }
+    parts :: () -> (int, int) { return self.split(); }
 }
 
 main :: () {

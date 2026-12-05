@@ -3,8 +3,8 @@
 use fmt;
 
 Closer :: interface {
-    close :: method ();
-    reset :: method * ();
+    close :: ();
+    reset :: * ();
 }
 
 File :: struct {

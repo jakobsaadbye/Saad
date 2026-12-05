@@ -2,7 +2,7 @@
 
 Box :: struct <T> {
     value: T;
-    make :: <T>() -> Box<T> { return Box<T>{}; }
+    @static make :: <T>() -> Box<T> { return Box<T>{}; }
 }
 
 main :: () {

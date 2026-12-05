@@ -16,7 +16,7 @@ User :: struct {
     teamId:    ?i64;
 
     // A relation like the generator writes. In a query it is a join, so its body doesn't matter here
-    team :: method () -> (*Team, string) {
+    team :: () -> (*Team, string) {
         return null, "";
     }
 }
@@ -26,12 +26,12 @@ Team :: struct {
     name:    string;
     groupId: i64;
 
-    group :: method () -> (*Group, string) {
+    group :: () -> (*Group, string) {
         return null, "";
     }
 
     // The many end of users.team_id. In a query it is a subquery
-    members :: method () -> dbms.Query<User> {
+    members :: () -> dbms.Query<User> {
         q: dbms.Query<User>;
         return q;
     }
@@ -46,8 +46,8 @@ Group :: struct {
 Version :: struct {
     major: int;
 
-    after :: method (other: Version) -> bool { return self.major > other.major; }
-    startsWith :: method (prefix: string) -> bool { return false; }
+    after :: (other: Version) -> bool { return self.major > other.major; }
+    startsWith :: (prefix: string) -> bool { return false; }
 }
 
 Release :: struct {

@@ -11,12 +11,12 @@ SeriesPost :: struct {
     @Hidden dbLink: dbms.Link;
 
     // series_posts_post_id_fkey
-    post :: method () -> (*Post, error) {
+    post :: () -> (*Post, error) {
         return dbms.related<Post>(self.dbLink, "posts", "id", self.postId);
     }
 
     // series_posts_series_id_fkey
-    series :: method () -> (*Series, error) {
+    series :: () -> (*Series, error) {
         return dbms.related<Series>(self.dbLink, "series", "id", self.seriesId);
     }
 }

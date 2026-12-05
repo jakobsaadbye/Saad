@@ -14,12 +14,12 @@ Bookmark :: struct {
     @Hidden dbLink: dbms.Link;
 
     // bookmarks_post_id_fkey
-    post :: method () -> (*Post, error) {
+    post :: () -> (*Post, error) {
         return dbms.related<Post>(self.dbLink, "posts", "id", self.postId);
     }
 
     // bookmarks_reader_id_fkey
-    reader :: method () -> (*Reader, error) {
+    reader :: () -> (*Reader, error) {
         return dbms.related<Reader>(self.dbLink, "readers", "id", self.readerId);
     }
 }

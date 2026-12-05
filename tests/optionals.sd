@@ -10,7 +10,7 @@ User :: struct {
     address: ?Address;
     manager: *User;
 
-    greet :: method () -> string { return sprint("Hi %", self.name); }
+    greet :: () -> string { return sprint("Hi %", self.name); }
 }
 
 half :: (x: int) -> ?int {

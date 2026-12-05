@@ -13,7 +13,7 @@ zero :: (v: *Vec2) {
 Body :: struct {
     pos: Vec2;
 
-    recenter :: method () {
+    recenter :: () {
         zero(&self.pos);
     }
 }

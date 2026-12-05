@@ -27,25 +27,25 @@ import errors;
 Driver :: interface {
     // Runs the SQL with the arguments, the parameters $1, $2, ... A driver binds them its own way, e.g as text with
     // textParams, or by their type. On an error, the rows are null and the message is written to 'err'
-    execute :: method (sql: string, args: []any, err: *string) -> Rows;
-    close   :: method ();
+    execute :: (sql: string, args: []any, err: *string) -> Rows;
+    close   :: ();
 }
 
 // The rows a statement gives, e.g a PGresult of libpq. Values are text, as written by the database. free() gives
 // them back
 Rows :: interface {
-    count      :: method () -> i64;
-    columns    :: method () -> i64;
-    columnName :: method (column: i64) -> c.string;
+    count      :: () -> i64;
+    columns    :: () -> i64;
+    columnName :: (column: i64) -> c.string;
     // The text of a value, or a null c.string for NULL. It lives until free
-    value      :: method (row: i64, column: i64) -> c.string;
+    value      :: (row: i64, column: i64) -> c.string;
     // The text of a value that isn't NULL, with its length, so it isn't counted
-    text       :: method (row: i64, column: i64) -> string;
+    text       :: (row: i64, column: i64) -> string;
     // The integer of a value, and true when the database gives it as one, e.g SQLite. False makes dbms read its text
-    integer    :: method (row: i64, column: i64, value: *i64) -> bool;
+    integer    :: (row: i64, column: i64, value: *i64) -> bool;
     // The number of rows changed by INSERT, UPDATE or DELETE
-    affected   :: method () -> i64;
-    free       :: method ();
+    affected   :: () -> i64;
+    free       :: ();
 }
 
 // A connection to a database, made by a driver, e.g postgres.connect(...). The driver is null when it is closed

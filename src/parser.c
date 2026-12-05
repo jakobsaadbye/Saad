@@ -1218,6 +1218,10 @@ bool starts_function_defn_at(Parser *parser, int cursor) {
         cursor += 1;
         if (peek_token(parser, cursor).type == '*') cursor += 1; // method *
     }
+    else if (peek_token(parser, cursor).type == '*' && parser->implicit_method &&
+             (peek_token(parser, cursor + 1).type == '(' || peek_token(parser, cursor + 1).type == '<')) {
+        cursor += 1;   // * (...) in a type: a method that changes self
+    }
 
     if (peek_token(parser, cursor).type == '<') {
         // Type parameters of a generic function e.g max :: <T>(...)
@@ -1248,6 +1252,8 @@ bool starts_function_defn_at(Parser *parser, int cursor) {
             if (peek_token(parser, cursor).type == TOKEN_RIGHT_ARROW || peek_token(parser, cursor).type == '{') {
                 return true;
             }
+            // A method of an interface without a result, e.g close :: ();
+            if (parser->implicit_method && peek_token(parser, cursor).type == ';') return true;
 
             // A method of an interface without parameters or a result, e.g 'close :: method ();'. After 'method', the ()
             // can't be an expression in parentheses
@@ -1266,7 +1272,7 @@ bool starts_function_defn_at(Parser *parser, int cursor) {
 
 // The attributes of the language e.g @private and @deprecated("use add instead"). Any other attribute is the value of a struct
 // marked with @attribute e.g @json.Field(name: "id")
-static const char *known_attributes[] = { "private", "deprecated", "attribute", "embed", "threadLocal", "noOverflowCheck" };
+static const char *known_attributes[] = { "private", "deprecated", "attribute", "embed", "threadLocal", "noOverflowCheck", "static" };
 
 // Parses the attributes in front of a declaration and the declaration, and gives the attributes to the declared identifier
 Ast *parse_attributed_declaration(Parser *parser) {
@@ -1278,6 +1284,7 @@ Ast *parse_attributed_declaration(Parser *parser) {
     bool  is_embed = false;
     bool  is_thread_local = false;
     bool  no_overflow_check = false;
+    bool  is_static = false;
     char *deprecated_message = NULL;
     Token first_builtin = {0};
     DynamicArray custom = da_init(1, sizeof(AstStructLiteral *));
@@ -1331,6 +1338,13 @@ Ast *parse_attributed_declaration(Parser *parser) {
         if (strcmp(name, "attribute") == 0) {
             is_attribute = true;
         }
+        if (strcmp(name, "static") == 0) {
+            if (is_static) {
+                report_error_range(parser, at.start, name_token.end, "The attribute '@static' is given more than once");
+                return NULL;
+            }
+            is_static = true;
+        }
         if (strcmp(name, "embed") == 0) {
             is_embed = true;
         }
@@ -1382,8 +1396,22 @@ Ast *parse_attributed_declaration(Parser *parser) {
         return NULL;
     }
 
+    // @static: a function inside a type that belongs to the type instead of being a method. parse_function_defn takes it
+    bool in_type = parser->current_scope && parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE;
+    if (is_static && !in_type) {
+        report_error_token(parser, LABEL_ERROR, first, "@static is for functions inside a struct or an extend block, which are methods without it");
+        return NULL;
+    }
+    parser->next_is_static = is_static;
     Ast *stmt = parse_statement(parser);
+    bool static_unused = parser->next_is_static;
+    parser->next_is_static = false;
     if (!stmt) return NULL;
+    if (is_static && static_unused) {
+        report_error_token(parser, LABEL_ERROR, first, "@static is for functions, e.g @static zero :: () -> Vector2 { ... }");
+        return NULL;
+    }
+    if (is_static && stmt->kind == AST_DECLARATION) ((AstDeclaration *)stmt)->is_static = true;   // For an instance of a generic struct
 
     // The identifiers that get the attributes
     AstIdentifier *idents[16];
@@ -2342,6 +2370,14 @@ Type *parse_type(Parser *parser) {
 // A single name e.g 'Alias :: Point;' could also be a constant, so the typer decides what that is
 bool starts_type_alias(Parser *parser, int lookahead) {
     Token token = peek_token(parser, lookahead);
+
+    // Inside a type, (...) and * (...) are a method, also without a body, e.g of an interface: area :: () -> f64;
+    bool in_type = parser->current_scope && parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE &&
+                   !parser->inside_extern_block;
+    if (in_type) {
+        TokenType after = peek_token(parser, lookahead + 1).type;
+        if (token.type == '(' || token.type == '<' || (token.type == '*' && (after == '(' || after == '<'))) return false;
+    }
 
     if (is_primitive_type_token(token))                       return true;
     if (token.type == TOKEN_STRING || token.type == TOKEN_ANY) return true;
@@ -3777,9 +3813,31 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
 
     Token next = peek_next_token(parser);
 
+    // Directly in a struct, a function is a method without 'method', unless it is @static. The flags are of this function
+    // only, not of the lambdas in it
+    bool implicit  = parser->implicit_method;
+    bool is_static = parser->next_is_static;
+    parser->implicit_method = false;
+    parser->next_is_static  = false;
+
     bool func_is_method  = false;
     bool self_is_mutable = false;
-    if (next.type == TOKEN_METHOD) {
+    bool reparsing_method = parser->reparse_self_struct != NULL;
+    if (next.type != TOKEN_METHOD && ((implicit && !is_static) || reparsing_method)) {
+        func_is_method = true;
+        func_defn->method_token = next;
+        if (next.type == '*') {
+            self_is_mutable = true;   // * (...): a method that changes self
+            eat_token(parser);
+            next = peek_next_token(parser);
+        }
+    }
+    else if (next.type == TOKEN_METHOD) {
+        if (is_static) {
+            report_error_token(parser, LABEL_ERROR, next, "A @static function isn't a method");
+            report_error_ast(parser, LABEL_HINT, NULL, "Leave out 'method', or @static to make it a method");
+            return NULL;
+        }
         func_defn->method_token = next;
         func_is_method = true;
         eat_token(parser);
@@ -4070,7 +4128,9 @@ AstDeclaration *reparse_struct_constant(Parser *parser, AstDeclaration *generic_
     int skipped = parser->skipped_statements;
     AstDeclaration *volatile decl = NULL;
     if (setjmp(on_syntax_error) == 0) {
+        parser->next_is_static = generic_decl->is_static;   // The attribute is before the tokens that are parsed again
         decl = parse_declaration(parser);
+        parser->next_is_static = false;
     }
     if (parser->skipped_statements != skipped) decl = NULL;
     diagnostics.muted -= 1;
@@ -4698,7 +4758,13 @@ AstDeclaration *parse_declaration(Parser *parser) {
         decl->flags |= DECLARATION_CONSTANT;
 
         eat_token(parser);
+        // A function directly in a struct is a method, unless it is @static
+        parser->implicit_method = parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE &&
+                                  !parser->inside_extern_block;
+        if (parser->implicit_method && !starts_function_defn(parser)) parser->implicit_method = false;   // Not a function, e.g Max :: 10
         bool ok = parse_expression_list(parser, &decl->values);
+        parser->implicit_method = false;
+        parser->next_is_static  = false;
         if (!ok || !has_values(parser, decl)) return NULL;
 
         // Mark all the identifiers as constant

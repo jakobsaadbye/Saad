@@ -156,8 +156,7 @@ is written.
    is a method with a mutable `self`.
 2. **`@static`** on a function inside a struct or `extend` block keeps it a function of the type, as functions inside
    structs are today.
-3. **`method` inside a type** stays accepted for a while, so code can be moved over, by hand or with
-   `saad fmt --migrate` (below). Then it is an error inside a type, with a hint: `inside a type, a function is a method: remove 'method'`.
+3. **`method` inside a type** stays accepted for a while, so code can be moved over. Then it is an error inside a type, with a hint: `inside a type, a function is a method: remove 'method'`.
 4. **`extend Type { ... }` at the top of a file**, with `Type` maybe dotted (`raylib.Vector2`) and maybe generic
    (`Grid<T>`, `Grid<T: Printable>`). Its body is parsed like the body of a struct, without members, and its methods
    get `self` of the type.
@@ -199,18 +198,15 @@ is written.
 
 ### The tools
 
-1. **`saad fmt --migrate <from> <to>`**, e.g `saad fmt --migrate 0.20 0.21`, moves code from one version of the
-   language to the next, only when asked: plain `saad fmt` formats and never changes what code says. From the version
-   before these changes it removes `method` inside types, and adds `@static` to the functions inside types that don't
-   use `self` (today's static functions). It is a pass of its own per pair of versions, so later changes of the language
-   can add theirs. It can run on a file or a folder, and shows what it changed.
-2. **The language server:**
+1. **The language server:**
    * completion lists a type's own methods, then those of the interfaces it implements, told apart, with the interface
      named;
    * hover on a method says where it comes from, e.g `contains, of Iterable`;
    * go to definition goes into an `extend` block or an interface;
-   * the outline shows `extend` blocks under their type.
-3. **The docs:** `docs/interfaces.md`, `docs/collections.md` and the examples (`examples/10_methods.sd`,
+   * the outline shows `extend` blocks under their type;
+   * a quick fix in VS Code on a type with `@implements(...)` that is missing methods: it writes the missing required
+     methods of the interfaces into the struct or block, with their signatures and an empty body.
+2. **The docs:** `docs/interfaces.md`, `docs/collections.md` and the examples (`examples/10_methods.sd`,
    `examples/21_interfaces.sd`), and the tutorial gets a lesson on `extend`.
 
 ### Tests
@@ -225,13 +221,14 @@ is written.
 
 ## An order to do it in
 
-1. Implicit self, `*` and `@static` inside structs, with `method` still accepted, and `saad fmt --migrate` for moving
-   code over.
+1. Implicit self, `*` and `@static` inside structs, with `method` still accepted. **Done**: the code of the
+   repository is written that way (`tests/implicit_self.sd`).
 2. `extend` blocks without `@implements`.
 3. Methods with bodies in interfaces, `@implements` on structs and `extend` blocks, and the check at the declaration.
 4. `Iterable` and `Sequence` in the prelude: the methods of slices move into them, and only implementers get them.
 5. `@implements` between interfaces, and an interface as another.
-6. The language server, then `method` inside a type becomes an error.
+6. The language server, with the quick fix that implements the methods of an interface, then `method` inside a type
+   becomes an error.
 
 Each step works and can be merged on its own.
 

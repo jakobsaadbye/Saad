@@ -16,17 +16,17 @@ Comment :: struct {
     @Hidden dbLink: dbms.Link;
 
     // comments_post_id_fkey
-    post :: method () -> (*Post, error) {
+    post :: () -> (*Post, error) {
         return dbms.related<Post>(self.dbLink, "posts", "id", self.postId);
     }
 
     // comments_reader_id_fkey
-    reader :: method () -> (*Reader, error) {
+    reader :: () -> (*Reader, error) {
         return dbms.related<Reader>(self.dbLink, "readers", "id", self.readerId);
     }
 
     // reports_comment_id_fkey
-    reports :: method () -> dbms.Query<Report> {
+    reports :: () -> dbms.Query<Report> {
         return dbms.relatedRows<Report>(self.dbLink, "reports").where(row => row.commentId == self.id);
     }
 }

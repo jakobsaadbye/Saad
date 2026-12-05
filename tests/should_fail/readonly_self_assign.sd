@@ -4,7 +4,7 @@
 Counter :: struct {
     count: int;
 
-    reset :: method () {
+    reset :: () {
         self.count = 0;
     }
 }

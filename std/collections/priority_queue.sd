@@ -19,13 +19,13 @@ namespace collections;
 PriorityQueue :: struct <T> {
     items: [..]T;           // The heap: every value is no bigger than the two below it, at 2i + 1 and 2i + 2
 
-    push :: method * (value: T) {
+    push :: * (value: T) {
         self.items.add(value);
         self.siftUp(self.items.count - 1);
     }
 
     // Takes the smallest value out. The queue must not be empty
-    pop :: method * () -> T {
+    pop :: * () -> T {
         assert(self.items.count > 0);
         smallest := self.items[0];
         last := self.items.removeLast();
@@ -37,45 +37,45 @@ PriorityQueue :: struct <T> {
     }
 
     // The smallest value, or nothing when the queue is empty
-    tryPop :: method * () -> ?T {
+    tryPop :: * () -> ?T {
         if self.items.count == 0 { return null; }
         return self.pop();
     }
 
     // The smallest value, without taking it out. The queue must not be empty
-    peek :: method () -> T {
+    peek :: () -> T {
         assert(self.items.count > 0);
         return self.items[0];
     }
 
-    count :: method () -> i64 {
+    count :: () -> i64 {
         return self.items.count;
     }
 
-    isEmpty :: method () -> bool {
+    isEmpty :: () -> bool {
         return self.items.count == 0;
     }
 
-    reserve :: method * (capacity: i64) {
+    reserve :: * (capacity: i64) {
         self.items.reserve(capacity);
     }
 
     // Empty, and keeps its memory for more
-    clear :: method * () {
+    clear :: * () {
         self.items.clear();
     }
 
-    free :: method * () {
+    free :: * () {
         self.items.free();
     }
 
     // The values, in the order of the heap, not sorted. For 'for x in queue'
-    elements :: method () -> []T {
+    elements :: () -> []T {
         return self.items;
     }
 
     @private
-    siftUp :: method * (index: i64) {
+    siftUp :: * (index: i64) {
         i := index;
         while i > 0 {
             parent := (i - 1) / 2;
@@ -86,7 +86,7 @@ PriorityQueue :: struct <T> {
     }
 
     @private
-    siftDown :: method * (index: i64) {
+    siftDown :: * (index: i64) {
         i := index;
         count := self.items.count;
         for {

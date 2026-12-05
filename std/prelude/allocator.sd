@@ -33,11 +33,11 @@ use c;
 // for. align is a power of two, the alignment the block must have
 Allocator :: interface {
     // A new block of the size, or null when there is no memory
-    allocate   :: method * (size: i64, align: i64) -> *void;
+    allocate   :: * (size: i64, align: i64) -> *void;
     // The block with another size, keeping what fits of it. It can move, so the result is the block
-    resize     :: method * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void;
+    resize     :: * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void;
     // Gives back the block
-    deallocate :: method * (memory: *void, size: i64, align: i64);
+    deallocate :: * (memory: *void, size: i64, align: i64);
 }
 
 // The realloc of an allocator (null is the allocator of the thread): a new block when memory is null, none when
@@ -102,7 +102,7 @@ freeMemory :: (memory: *void, size: i64, allocator: Allocator = null, align: i64
 Heap :: struct {
     unused: u8;
 
-    allocate :: method * (size: i64, align: i64) -> *void {
+    allocate :: * (size: i64, align: i64) -> *void {
         if align <= 16 { return malloc(size); }
         raw := malloc(size + align + 8) as *u8;
         if raw == null { return null; }
@@ -113,12 +113,12 @@ Heap :: struct {
         return result;
     }
 
-    resize :: method * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
+    resize :: * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
         if align <= 16 { return realloc(memory, newSize); }
         return resizeByCopy(self, memory, oldSize, newSize, align);
     }
 
-    deallocate :: method * (memory: *void, size: i64, align: i64) {
+    deallocate :: * (memory: *void, size: i64, align: i64) {
         if align <= 16 { free(memory); return; }
         free(*((&(memory as *u8)[-8]) as **u8));
     }

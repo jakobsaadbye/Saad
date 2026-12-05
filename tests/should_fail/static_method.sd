@@ -1,0 +1,8 @@
+// expect-error: A @static function isn't a method
+Point :: struct {
+    x: int;
+    @static
+    bad :: method () -> int { return 0; }
+}
+
+main :: () {}

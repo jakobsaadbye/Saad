@@ -14,27 +14,27 @@ Reader :: struct {
     @Hidden dbLink: dbms.Link;
 
     // bookmarks_reader_id_fkey
-    bookmarks :: method () -> dbms.Query<Bookmark> {
+    bookmarks :: () -> dbms.Query<Bookmark> {
         return dbms.relatedRows<Bookmark>(self.dbLink, "bookmarks").where(row => row.readerId == self.id);
     }
 
     // comments_reader_id_fkey
-    comments :: method () -> dbms.Query<Comment> {
+    comments :: () -> dbms.Query<Comment> {
         return dbms.relatedRows<Comment>(self.dbLink, "comments").where(row => row.readerId == self.id);
     }
 
     // follows_reader_id_fkey
-    follows :: method () -> dbms.Query<Follow> {
+    follows :: () -> dbms.Query<Follow> {
         return dbms.relatedRows<Follow>(self.dbLink, "follows").where(row => row.readerId == self.id);
     }
 
     // likes_reader_id_fkey
-    likes :: method () -> dbms.Query<Like> {
+    likes :: () -> dbms.Query<Like> {
         return dbms.relatedRows<Like>(self.dbLink, "likes").where(row => row.readerId == self.id);
     }
 
     // reports_reader_id_fkey
-    reports :: method () -> dbms.Query<Report> {
+    reports :: () -> dbms.Query<Report> {
         return dbms.relatedRows<Report>(self.dbLink, "reports").where(row => row.readerId == self.id);
     }
 }

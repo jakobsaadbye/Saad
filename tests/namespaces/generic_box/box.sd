@@ -5,7 +5,7 @@ namespace generic_box;
 Box :: struct <T> {
     item: T;
 
-    get :: method () -> T { return self.item; }
-    set :: method * (item: T) { self.item = item; }
-    map :: method <U> (f: (T) -> U) -> Box<U> { return Box<U>{f(self.item)}; }
+    get :: () -> T { return self.item; }
+    set :: * (item: T) { self.item = item; }
+    map :: <U> (f: (T) -> U) -> Box<U> { return Box<U>{f(self.item)}; }
 }

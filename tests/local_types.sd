@@ -5,7 +5,7 @@ import json;
 first :: () -> string {
     P :: struct {
         x: int;
-        describe :: method () -> string { return fmt.sprint("x=%", self.x); }
+        describe :: () -> string { return fmt.sprint("x=%", self.x); }
     }
     return P{1}.describe();
 }
@@ -14,7 +14,7 @@ second :: () -> string {
     P :: struct {
         name:  string;
         count: int;
-        describe :: method () -> string { return fmt.sprint("% %", self.name, self.count); }
+        describe :: () -> string { return fmt.sprint("% %", self.name, self.count); }
     }
     return P{"b", 2}.describe();
 }

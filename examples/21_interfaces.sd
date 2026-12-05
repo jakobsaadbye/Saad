@@ -6,20 +6,20 @@
 use fmt;
 
 Shape :: interface {
-    area :: method () -> f64;
-    name :: method () -> string;
+    area :: () -> f64;
+    name :: () -> string;
 }
 
 Circle :: struct {
     radius: f64;
-    area :: method () -> f64 { return 3.14159 * self.radius * self.radius; }
-    name :: method () -> string { return "circle"; }
+    area :: () -> f64 { return 3.14159 * self.radius * self.radius; }
+    name :: () -> string { return "circle"; }
 }
 
 Square :: struct {
     side: f64;
-    area :: method () -> f64 { return self.side * self.side; }
-    name :: method () -> string { return "square"; }
+    area :: () -> f64 { return self.side * self.side; }
+    name :: () -> string { return "square"; }
 }
 
 describe :: (s: Shape) {

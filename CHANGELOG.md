@@ -4,6 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* Inside a struct, a function is a method without `method`: `length :: () -> f64 { ... }`, and `scale :: * (f: f64)` is
+  one that changes `self`. `@static` makes a function of the type, e.g `@static make :: (...) -> List<T>`, called as
+  `List.make(...)`. `method` inside a struct still works. The standard library, the tests and the examples are written
+  the new way (`docs/extend_and_implements.md`, `tests/implicit_self.sd`)
+
 * `Set<T>` in the prelude: `add`, `tryAdd`, `has`, `remove`, in the order the values were added, a literal
   `s: Set<int> = [1, 2]`, and `for x in s`. Lists, arrays and slices have `toSet()`, `toMap(x => key)` (the last element
   of a key wins) and `groupBy(x => key)` (a `Map<K, [..]T>`) (`docs/collections.md`, `tests/sets_and_maps_of_lists.sd`)

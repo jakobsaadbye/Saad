@@ -15,12 +15,12 @@ Report :: struct {
     @Hidden dbLink: dbms.Link;
 
     // reports_comment_id_fkey
-    comment :: method () -> (*Comment, error) {
+    comment :: () -> (*Comment, error) {
         return dbms.related<Comment>(self.dbLink, "comments", "id", self.commentId);
     }
 
     // reports_reader_id_fkey
-    reader :: method () -> (*Reader, error) {
+    reader :: () -> (*Reader, error) {
         return dbms.related<Reader>(self.dbLink, "readers", "id", self.readerId);
     }
 }

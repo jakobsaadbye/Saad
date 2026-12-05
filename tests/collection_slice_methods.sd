@@ -4,17 +4,17 @@
 Bag :: struct {
     items: [4]int;
 
-    elements :: method () -> []int { return self.items.toSlice(); }
-    sortAll  :: method () { self.sort(); }
-    hasThree :: method () -> bool { return self.contains(3); }
+    elements :: () -> []int { return self.items.toSlice(); }
+    sortAll  :: () { self.sort(); }
+    hasThree :: () -> bool { return self.contains(3); }
 }
 
 Box :: struct <T> {
     items: [..]T;
 
-    elements :: method () -> []T { return self.items.toSlice(); }
-    sortAll  :: method () { self.sort(reverse: true); }
-    largest  :: method () -> T { return self.sorted()[self.items.count - 1]; }
+    elements :: () -> []T { return self.items.toSlice(); }
+    sortAll  :: () { self.sort(reverse: true); }
+    largest  :: () -> T { return self.sorted()[self.items.count - 1]; }
 }
 
 sortThrough :: (bag: *Bag) { bag.sort(); }

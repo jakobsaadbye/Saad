@@ -25,6 +25,8 @@ typedef struct Parser {
 
     int split_shift_right_token; // Index + 1 of a '>>' token whose first '>' has been eaten as the end of a list of type arguments e.g List<List<int>>. 0 if none
     AstStruct *reparse_self_struct; // Set when parsing an instance of a generic method that was declared inside this struct
+    bool       implicit_method;     // The value of a constant directly in a struct: a function there is a method, e.g length :: () -> f64
+    bool       next_is_static;      // @static came before the declaration: a function of the type, not a method
 
     // The prelude in std/prelude is imported by every file without an import. Its files are in layers, and a file only
     // imports the layers below it (see docs/standard_library.md):

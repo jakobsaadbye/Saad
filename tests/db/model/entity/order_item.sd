@@ -11,7 +11,7 @@ OrderItem :: struct {
     @Hidden dbLink: dbms.Link;
 
     // order_items_order_id_fkey
-    order :: method () -> (*Order, error) {
+    order :: () -> (*Order, error) {
         return dbms.related<Order>(self.dbLink, "orders", "id", self.orderId);
     }
 }

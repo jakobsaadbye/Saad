@@ -3,7 +3,7 @@
 Grid :: struct {
     items: [4]int;
 
-    clear :: method () {
+    clear :: () {
         for *item in self.items {
             *item = 0;
         }

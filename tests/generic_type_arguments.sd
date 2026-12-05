@@ -25,14 +25,14 @@ Box :: struct <T> {
     value: T;
 
     // A method with a type parameter of its own, U, besides the T of the struct
-    convert :: method <U> (f: (T) -> U) -> Box<U> {
+    convert :: <U> (f: (T) -> U) -> Box<U> {
         result: Box<U>;
         result.value = f(self.value);
         return result;
     }
 
     // Given at the call: box.to<f64>()
-    to :: method <U> () -> U {
+    to :: <U> () -> U {
         return self.value as U;
     }
 }

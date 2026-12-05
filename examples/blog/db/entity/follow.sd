@@ -13,12 +13,12 @@ Follow :: struct {
     @Hidden dbLink: dbms.Link;
 
     // follows_author_id_fkey
-    author :: method () -> (*Author, error) {
+    author :: () -> (*Author, error) {
         return dbms.related<Author>(self.dbLink, "authors", "id", self.authorId);
     }
 
     // follows_reader_id_fkey
-    reader :: method () -> (*Reader, error) {
+    reader :: () -> (*Reader, error) {
         return dbms.related<Reader>(self.dbLink, "readers", "id", self.readerId);
     }
 }

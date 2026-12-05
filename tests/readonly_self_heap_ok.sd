@@ -7,12 +7,12 @@ Holder :: struct {
     items: [..]int;
 
     // self is only read-only one level deep. What the members point to can still be changed
-    bumpNode :: method () {
+    bumpNode :: () {
         self.node.value += 1;
     }
 
     // The elements of a dynamic array live outside the struct
-    doubleItems :: method () {
+    doubleItems :: () {
         for i in 0..self.items.count {
             self.items[i] *= 2;
         }

@@ -57,12 +57,12 @@ show :: (node: *ExprNode) -> string {
 // gives a value and an error
 Pet :: struct { name: string; age: int; }
 Pets :: struct {
-    where :: method (f: Expr<(Pet) -> bool>) -> Pets { return *self; }
-    count :: method () -> (int, string) { return 0, ""; }
+    where :: (f: Expr<(Pet) -> bool>) -> Pets { return *self; }
+    count :: () -> (int, string) { return 0, ""; }
 }
 Owner :: struct {
     name: string;
-    pets :: method () -> Pets { p: Pets; return p; }
+    pets :: () -> Pets { p: Pets; return p; }
 }
 owners :: (f: Expr<(Owner) -> bool>) -> string { return show(f.root); }
 ownerRows :: <U>(f: Expr<(Owner) -> U>) -> string { return show(f.root); }
@@ -73,7 +73,7 @@ PetCount :: struct {
     pets: int;
     note: string = "-";
 
-    describe :: method () -> string { return self.name; }
+    describe :: () -> string { return self.name; }
 }
 
 where :: (f: Expr<(User) -> bool>) -> string { return show(f.root); }

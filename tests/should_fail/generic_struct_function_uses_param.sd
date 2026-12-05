@@ -4,7 +4,7 @@
 Box :: struct <T> {
     item: T;
 
-    empty :: () -> Box<T> {
+    @static empty :: () -> Box<T> {
         b: Box<T>;
         return b;
     }

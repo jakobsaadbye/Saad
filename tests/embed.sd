@@ -7,8 +7,8 @@ Ast :: struct {
     kind: int;
     line: int;
 
-    describe :: method () -> string { return sprint("node % at line %", self.kind, self.line); }
-    moveTo   :: method * (line: int) { self.line = line; }
+    describe :: () -> string { return sprint("node % at line %", self.kind, self.line); }
+    moveTo   :: * (line: int) { self.line = line; }
 }
 
 // The embedded member is not the first, so a *Binary as an *Ast has an offset
@@ -24,7 +24,7 @@ setKind :: (node: *Ast, kind: int) { node.kind = kind; }
 
 Box :: struct <T> {
     value: T;
-    get :: method () -> T { return self.value; }
+    get :: () -> T { return self.value; }
 }
 
 Named :: struct {
@@ -36,11 +36,11 @@ Named :: struct {
 Deep :: struct {
     @embed named: Named;
     @embed node: Ast;
-    get :: method () -> int { return 100; }
+    get :: () -> int { return 100; }
 }
 
 // A pointer can be embedded too
-Counter :: struct { count: int; add :: method * () { self.count += 1; } }
+Counter :: struct { count: int; add :: * () { self.count += 1; } }
 Shared :: struct { @embed counter: *Counter; }
 
 main :: () {

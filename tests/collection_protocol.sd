@@ -7,7 +7,7 @@ Stack :: struct <T> {
     count:    i64;
     capacity: i64;
 
-    add :: method * (value: T) {
+    add :: * (value: T) {
         if self.count == self.capacity {
             self.reserve(self.capacity * 2 + 4);
         }
@@ -15,18 +15,18 @@ Stack :: struct <T> {
         self.count += 1;
     }
 
-    reserve :: method * (capacity: i64) {
+    reserve :: * (capacity: i64) {
         if capacity <= self.capacity { return; }
         self.data = realloc(self.data, (capacity * sizeof(T)) as int) as *T;
         self.capacity = capacity;
     }
 
-    indexRef :: method (i: i64) -> *T {
+    indexRef :: (i: i64) -> *T {
         assert(i >= 0 && i < self.count);
         return &self.data[i];
     }
 
-    elements :: method () -> []T {
+    elements :: () -> []T {
         result: []T;
         result.data  = self.data;
         result.count = self.count;
@@ -96,11 +96,11 @@ Pair :: struct {
 Scores :: struct {
     pairs: [..]Pair;
 
-    set :: method * (key: string, value: int) {
+    set :: * (key: string, value: int) {
         self.pairs.add(Pair{key, value});
     }
 
-    elements :: method () -> []Pair {
+    elements :: () -> []Pair {
         return self.pairs.elements();
     }
 }

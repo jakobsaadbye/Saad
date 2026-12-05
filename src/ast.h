@@ -294,6 +294,7 @@ typedef struct AstDeclaration {
     DeclarationFlags flags;
     int              values_token_index; // The first token of the values. Instances of generic structs parse the default values of their members again from here
     int              first_token_index;  // The first token of the declaration. Instances of generic structs parse their constants again from here
+    bool             is_static;          // @static: a function of the type inside a struct. Instances of generic structs parse it again as one
 } AstDeclaration;
 
 typedef enum AssignOp {

@@ -3,20 +3,20 @@
 use fmt;
 
 Shape :: interface {
-    area :: method () -> f64;
-    name :: method () -> string;
+    area :: () -> f64;
+    name :: () -> string;
 }
 
 Circle :: struct {
     radius: f64;
-    area :: method () -> f64 { return 3.0 * self.radius * self.radius; }
-    name :: method () -> string { return "circle"; }
+    area :: () -> f64 { return 3.0 * self.radius * self.radius; }
+    name :: () -> string { return "circle"; }
 }
 
 Square :: struct {
     side: f64;
-    area :: method () -> f64 { return self.side * self.side; }
-    name :: method () -> string { return "square"; }
+    area :: () -> f64 { return self.side * self.side; }
+    name :: () -> string { return "square"; }
 }
 
 // A method declared outside the struct counts too, when it takes a pointer
@@ -30,14 +30,14 @@ describe :: (s: Shape) -> string {
 
 // method * changes the value itself, as the interface points at it
 Counter :: interface {
-    bump  :: method * (by: int);
-    value :: method () -> int;
+    bump  :: * (by: int);
+    value :: () -> int;
 }
 
 Tally :: struct {
     n: int;
-    bump  :: method * (by: int) { self.n += by; }
-    value :: method () -> int { return self.n; }
+    bump  :: * (by: int) { self.n += by; }
+    value :: () -> int { return self.n; }
 }
 
 Holder :: struct { counter: Counter; }
@@ -84,12 +84,12 @@ totalArea :: <S: Shape>(shapes: []S) -> f64 {
 
 // A generic interface
 Source :: interface <T> {
-    next :: method * () -> ?T;
+    next :: * () -> ?T;
 }
 
 Countdown :: struct {
     from: int;
-    next :: method * () -> ?int {
+    next :: * () -> ?int {
         if self.from == 0 { return null; }
         self.from -= 1;
         return self.from + 1;
@@ -109,11 +109,11 @@ drain :: (source: Source<int>) -> [..]int {
 // The collection protocol: Iterable, Growable, Indexable and Keyed of the prelude
 Last3 :: struct {
     items: [..]int;
-    add :: method * (value: int) {
+    add :: * (value: int) {
         self.items.add(value);
         if self.items.count > 3 { self.items.removeAt(0); }
     }
-    elements :: method () -> []int { return self.items.elements(); }
+    elements :: () -> []int { return self.items.elements(); }
 }
 
 total :: (xs: Iterable<int>) -> int {

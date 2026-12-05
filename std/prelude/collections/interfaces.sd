@@ -26,20 +26,20 @@ namespace collections;
 
 // for x in c, and c where a []T is wanted
 Iterable :: interface <T> {
-    elements :: method () -> []T;
+    elements :: () -> []T;
 }
 
 // [a, b, c] where the collection is wanted
 Growable :: interface <T> {
-    add :: method * (value: T);
+    add :: * (value: T);
 }
 
 // c[k] and c[k] = v
 Indexable :: interface <K, V> {
-    indexRef :: method (key: K) -> *V;
+    indexRef :: (key: K) -> *V;
 }
 
 // [k1: v1, k2: v2] where the collection is wanted
 Keyed :: interface <K, V> {
-    set :: method * (key: K, value: V);
+    set :: * (key: K, value: V);
 }

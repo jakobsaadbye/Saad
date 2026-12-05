@@ -309,10 +309,10 @@ FileInfo :: struct {
     fileId:     u64;             // The number of the file on its volume, which no other file there has
     volumeId:   u64;             // The number of the volume (drive) it is on. Two paths are the same file when both ids are equal
 
-    isDirectory :: method () -> bool { return self.attributes.has(.directory); }
-    isSymlink   :: method () -> bool { return self.attributes.has(.symlink); }
-    isHidden    :: method () -> bool { return self.attributes.has(.hidden); }
-    isReadOnly  :: method () -> bool { return self.attributes.has(.readOnly); }
+    isDirectory :: () -> bool { return self.attributes.has(.directory); }
+    isSymlink   :: () -> bool { return self.attributes.has(.symlink); }
+    isHidden    :: () -> bool { return self.attributes.has(.hidden); }
+    isReadOnly  :: () -> bool { return self.attributes.has(.readOnly); }
 }
 
 // The attributes of a file or a folder. All of Windows' attributes, in the same order. Linux has .directory, .symlink,

@@ -35,46 +35,46 @@ Table :: struct <T> {
     relations: [..]Relation; // The foreign keys to one row of another table, for p.author().name in a query
 
     // A query of the rows, e.g users.query().orderBy(u => u.name).limit(10).all(). See query.sd
-    query :: method () -> Query<T> {
+    query :: () -> Query<T> {
         return queryOf<T>(self.context, self.info(self.keyColumn));
     }
 
     // The rows that the condition is true for, e.g users.where(u => u.age >= 18).all(). See query.sd
-    where :: method (condition: Expr<(T) -> bool>) -> Query<T> {
+    where :: (condition: Expr<(T) -> bool>) -> Query<T> {
         return self.query().where(condition);
     }
 
-    orderBy :: method <K> (by: Expr<(T) -> K>) -> Query<T> {
+    orderBy :: <K> (by: Expr<(T) -> K>) -> Query<T> {
         return self.query().orderBy(by);
     }
 
-    orderByDescending :: method <K> (by: Expr<(T) -> K>) -> Query<T> {
+    orderByDescending :: <K> (by: Expr<(T) -> K>) -> Query<T> {
         return self.query().orderByDescending(by);
     }
 
-    select :: method <U> (f: Expr<(T) -> U>) -> Query<U> {
+    select :: <U> (f: Expr<(T) -> U>) -> Query<U> {
         return self.query().select(f);
     }
 
     // Of a value of every row, e.g users.sum(u => u.age). See query.sd
-    sum :: method <K> (f: Expr<(T) -> K>) -> (K, error) {
+    sum :: <K> (f: Expr<(T) -> K>) -> (K, error) {
         return self.query().sum(f);
     }
 
-    min :: method <K> (f: Expr<(T) -> K>) -> (K, error) {
+    min :: <K> (f: Expr<(T) -> K>) -> (K, error) {
         return self.query().min(f);
     }
 
-    max :: method <K> (f: Expr<(T) -> K>) -> (K, error) {
+    max :: <K> (f: Expr<(T) -> K>) -> (K, error) {
         return self.query().max(f);
     }
 
-    average :: method <K> (f: Expr<(T) -> K>) -> (f64, error) {
+    average :: <K> (f: Expr<(T) -> K>) -> (f64, error) {
         return self.query().average(f);
     }
 
     // Every row
-    all :: method () -> ([..]T, error) {
+    all :: () -> ([..]T, error) {
         sql := fmt.sprint("SELECT * FROM %", qualifiedName(self.schema, self.name));
         rows, err := self.context.conn.query<T>(sql);
         sql.free();
@@ -86,7 +86,7 @@ Table :: struct <T> {
     }
 
     // The number of rows
-    count :: method () -> (i64, error) {
+    count :: () -> (i64, error) {
         sql := fmt.sprint("SELECT count(*) FROM %", qualifiedName(self.schema, self.name));
         n, _, err := self.context.conn.queryOne<i64>(sql);
         sql.free();
@@ -95,7 +95,7 @@ Table :: struct <T> {
 
     // A new row with the defaults of T, which is added when the context saves its changes. Set its members before
     // that. Then what the database made, e.g its id, is written into it. It is made with the allocator of the connection
-    create :: method () -> *T {
+    create :: () -> *T {
         empty: T;
         row := resizeMemory(self.context.conn.allocator, null, 0, sizeof(T)) as *T;
         *row = empty;
@@ -106,11 +106,11 @@ Table :: struct <T> {
     }
 
     // The table, as the context knows it
-    tableInfo :: method () -> TableInfo {
+    tableInfo :: () -> TableInfo {
         return self.info(self.keyColumn);
     }
 
-    info :: method (key: string) -> TableInfo {
+    info :: (key: string) -> TableInfo {
         return TableInfo{name: self.name, schema: self.schema, key: key, generated: self.generated, defaulted: self.defaulted, type: rowType<T>(), relations: self.relations};
     }
 }
@@ -121,7 +121,7 @@ KeyedTable :: struct <T, K> {
     key: string;            // The column of the key, e.g id
 
     // A new row, like create of Table, which is tracked after it is saved
-    create :: method () -> *T {
+    create :: () -> *T {
         empty: T;
         row := resizeMemory(self.context.conn.allocator, null, 0, sizeof(T)) as *T;
         *row = empty;
@@ -133,7 +133,7 @@ KeyedTable :: struct <T, K> {
 
     // Every row. They are tracked, so what is changed on them is saved by saveChanges, unless context.track is false.
     // Don't add to the list then, as its rows can move
-    all :: method () -> ([..]T, error) {
+    all :: () -> ([..]T, error) {
         rows, err := self.table.all();
         for i in 0..rows.count {
             self.context.trackRow(self.info(self.key), rows.indexRef(i));
@@ -143,7 +143,7 @@ KeyedTable :: struct <T, K> {
 
     // The row with the key, or null when there is none. It is made with the allocator of the connection, and tracked, so
     // what is changed on it is saved by saveChanges, unless context.track is false
-    get :: method (key: K) -> (*T, error) {
+    get :: (key: K) -> (*T, error) {
         sql := fmt.sprint("SELECT * FROM % WHERE % = $1", qualifiedName(self.schema, self.name), quoted(self.key));
         conn := self.context.conn;
         row, found, err := conn.queryOne<T>(sql, key);
@@ -160,13 +160,13 @@ KeyedTable :: struct <T, K> {
 
     // Writes the row to the row with its key when the context saves its changes: every column that isn't the key or
     // generated. It is read then, so it must still be there. A row that get or all gave doesn't need it, as it is tracked
-    update :: method (row: *T) {
+    update :: (row: *T) {
         none: any;
         self.context.record(.update, self.info(self.key), row, none);
     }
 
     // Removes the row with the key when the context saves its changes
-    delete :: method (key: K) {
+    delete :: (key: K) {
         copy := resizeMemory(self.context.conn.allocator, null, 0, sizeof(K)) as *K;
         *copy = key;
         boxed: any = key;

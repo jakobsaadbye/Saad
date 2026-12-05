@@ -18,17 +18,17 @@ User :: struct {
     @Hidden dbLink: dbms.Link;
 
     // users_referred_by_fkey
-    referredByRow :: method () -> (*User, error) {
+    referredByRow :: () -> (*User, error) {
         return dbms.related<User>(self.dbLink, "users", "id", self.referredBy);
     }
 
     // orders_user_id_fkey
-    orders :: method () -> dbms.Query<Order> {
+    orders :: () -> dbms.Query<Order> {
         return dbms.relatedRows<Order>(self.dbLink, "orders").where(row => row.userId == self.id);
     }
 
     // users_referred_by_fkey
-    usersByReferredBy :: method () -> dbms.Query<User> {
+    usersByReferredBy :: () -> dbms.Query<User> {
         return dbms.relatedRows<User>(self.dbLink, "users").where(row => row.referredBy == self.id);
     }
 }

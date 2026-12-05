@@ -30,7 +30,7 @@ notListed :: (request: *Request) {}
 
 Api :: struct {
     @Route(path: "/health")
-    health :: (request: *Request) {
+    @static health :: (request: *Request) {
         request.answer = "ok";
     }
 }

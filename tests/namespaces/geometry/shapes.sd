@@ -5,12 +5,12 @@ Vec2 :: struct {
     x: f64;
     y: f64;
 
-    length2 :: method () -> f64 {
+    length2 :: () -> f64 {
         return self.x * self.x + self.y * self.y;
     }
 
     @private
-    secret :: method () -> int { return 7; }
+    secret :: () -> int { return 7; }
 }
 
 Shape :: enum { circle, square }

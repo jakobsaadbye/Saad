@@ -9,17 +9,17 @@ Pair :: struct <A, B> {
     Empty :: Pair<A, B>{};
     Two   :: [Empty, Empty]; // Constants can use the other constants
 
-    of :: (first: A, second: B) -> Pair<A, B> {
+    @static of :: (first: A, second: B) -> Pair<A, B> {
         return Pair<A, B>{first, second};
     }
 
     // A method can use the constants of its own instance
-    swapped :: method () -> Pair<B, A> {
+    swapped :: () -> Pair<B, A> {
         return Pair<B, A>.of(self.second, self.first);
     }
 
     // A function with type parameters of its own
-    convert :: <C>(value: C) -> Pair<A, B> {
+    @static convert :: <C>(value: C) -> Pair<A, B> {
         return Pair<A, B>{value as A, value as B};
     }
 
@@ -30,7 +30,7 @@ Pair :: struct <A, B> {
 Box :: struct <T> {
     value: T;
 
-    make :: (value: T, times := 2) -> Box<T> {
+    @static make :: (value: T, times := 2) -> Box<T> {
         return Box<T>{value * times};
     }
 }

@@ -28,9 +28,9 @@ swap :: <A, B>(p: Pair<A, B>) -> Pair<B, A> {
 Stack :: struct <T> {
     items: [..]T;
 
-    push :: method * (item: T) { self.items.add(item); }
+    push :: * (item: T) { self.items.add(item); }
 
-    pop :: method * () -> T {
+    pop :: * () -> T {
         last := self.items[self.items.count - 1];
         self.items.count -= 1;
         return last;

@@ -3,7 +3,7 @@
 Counter :: struct {
     count: int;
 
-    add :: method * (self: int) {
+    add :: * (self: int) {
     }
 }
 

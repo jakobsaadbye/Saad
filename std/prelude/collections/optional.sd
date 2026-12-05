@@ -15,18 +15,18 @@ Optional :: struct <T> {
     item:    T;
     present: bool;
 
-    hasValue :: method () -> bool {
+    hasValue :: () -> bool {
         return self.present;
     }
 
     // The value. The program stops with an error when there is none, so check hasValue() first, or use valueOr or ??
-    value :: method () -> T {
+    value :: () -> T {
         if !self.present { panicEmptyOptional(); }
         return self.item;
     }
 
     // The value, or the fallback when there is none. The fallback is always computed, unlike with ??
-    valueOr :: method (fallback: T) -> T {
+    valueOr :: (fallback: T) -> T {
         if self.present {
             return self.item;
         }
