@@ -1,0 +1,70 @@
+// Lesson 30: A collection of your own
+//
+// A struct with elements() loops with 'for', prints, and is passed where a slice is wanted. With
+// @implements(Iterable<T>) it also gets the methods on slices that read, e.g contains, map, filter and reduce. With
+// @implements(Sequence<T>), as below, it gets those that reorder too, e.g sort, reverse and swap: a Sequence is an
+// Iterable. Iterable and Sequence are in the prelude, so they need no import.
+
+use fmt;
+
+// A ring buffer of at most 8 values: when it is full, adding one drops the oldest
+@implements(Sequence<T>)
+Ring :: struct <T> {
+    values: [8]T;
+    start:  int;
+    count:  int;
+    line:   [8]T;   // The values in order, from the oldest, for elements()
+
+    add :: * (value: T) {
+        if self.count < 8 {
+            self.values[(self.start + self.count) % 8] = value;
+            self.count += 1;
+        } else {
+            self.values[self.start] = value;
+            self.start = (self.start + 1) % 8;
+        }
+    }
+
+    // What Iterable and Sequence require: the values from the oldest. The slice is of 'line', a copy, so sort() would
+    // reorder the copy: sorted() is the one to use here
+    elements :: * () -> []T {
+        for i in 0..self.count {
+            self.line[i] = self.values[(self.start + i) % 8];
+        }
+        return self.line.toSlice().slice(0, self.count);
+    }
+}
+
+main :: () {
+    ring: Ring<int>;
+    for i in 1..11 {
+        ring.add(i * 7 % 10);
+    }
+
+    // Structural: for and print need only elements()
+    for x in ring {
+        fmt.print("% ", x, newline: false);
+    }
+    print("");
+
+    // From Iterable: the methods that read
+    print("contains 9: %", ring.contains(9));
+    print("doubled: %", ring.map(x => x * 2));
+    print("even: %", ring.filter(x => x % 2 == 0));
+    print("sum: %", ring.reduce(0, (sum, x) => sum + x));
+
+    // From Sequence: the methods that reorder
+    print("sorted: %", ring.sorted());
+    print("index of 9: %", ring.indexOf(9));
+
+    // As a value of the interfaces
+    total := sumOf(&ring);
+    print("total: %", total);
+}
+
+// Takes any Iterable<int>: a Ring<int>, a List<int>, ...
+sumOf :: (xs: Iterable<int>) -> int {
+    total := 0;
+    for x in xs { total += x; }
+    return total;
+}
