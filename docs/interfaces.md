@@ -4,8 +4,6 @@ An interface is a set of methods. Any type that has them is one, without saying 
 interface is a pointer to the value and the methods of its type, so code can work with any of them, and a library can
 add its own types that work with the code of others.
 
-`docs/traits.md` is a design of traits that was considered instead, and isn't planned.
-
 ```odin
 Shape :: interface {
     area :: method () -> f64;
