@@ -1,0 +1,11 @@
+// Used by tests/generic_methods_seen.sd: a generic struct with methods written inside it, which are seen wherever the
+// type is, also in a file that doesn't import this namespace
+namespace generic_box;
+
+Box :: struct <T> {
+    item: T;
+
+    get :: method () -> T { return self.item; }
+    set :: method * (item: T) { self.item = item; }
+    map :: method <U> (f: (T) -> U) -> Box<U> { return Box<U>{f(self.item)}; }
+}
