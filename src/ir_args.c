@@ -12,9 +12,10 @@
 //
 //   * The caller. A direct call of a function of the program passes the place of the value itself, without the
 //     argument copy, when
-//       - the parameter is read only, and the value is a local variable (or a temporary) whose address the caller
-//         never gives away, other than to read only parameters, or a read only parameter of the caller. Nothing can
-//         change it while the call runs.
+//       - the parameter is read only, and the value is a read only parameter of the caller, or a local variable (or a
+//         temporary) whose address is never kept: only stored in local slots, and given to parameters that don't keep
+//         it (they may write through it). Then only what is given the address can change it, so nothing between the
+//         argument copy and the call may write it, and no other argument of the call may let the callee write it.
 //       - or the callee copies the parameter on entry (it changes it), and nothing changes the value between the
 //         argument copy and the call, e.g a later argument of the call.
 //
@@ -25,7 +26,8 @@
 // its home slot) are only used to load, as the source of a memcpy, and as arguments of read only parameters of
 // direct calls. Stored into a local slot (e.g the data of a for loop), what is loaded back from it is derived too.
 // Anything else, e.g a store through it, returning it or storing it elsewhere, and the parameter isn't read only.
-// A parameter is 'deep read only' when the pointers loaded from what it points to are only read as well: it is
+// A parameter 'keeps not' when the same holds without the rule against writing through it: e.g a method on a *T that
+// changes it. A parameter is 'deep read only' when the pointers loaded from what it points to are only read as well: it is
 // needed for the slot of e.g a slice into the value that is passed to another function. Recursion is solved by
 // assuming every parameter read only, and taking it away from the ones that don't hold, until nothing changes.
 //
@@ -46,6 +48,7 @@ typedef struct ArgsFunction {
     IrInst    **home_copy;     // The memcpy of it
     bool       *shallow;       // The bytes it points to are never changed, and the pointer is never kept
     bool       *deep;          // And neither are the bytes of the pointers that are loaded from them
+    bool       *keeps_not;     // The pointer is never kept (stored, returned, ...), but what it points to may be written
     bool       *by_reference;  // The home slot is replaced by the pointer (it is shallow, with a home slot)
     bool        casts_to_pointer; // It makes pointers of integers, so it can't be reasoned about
     int        *slot_of;       // The slot_of of args_index, kept while the read only parameters are worked out
@@ -64,6 +67,11 @@ typedef struct ArgsPass {
     int            queue_count;
     int            asker;      // The function being looked at, or -1
     bool           settled;    // The read only parameters are worked out: what wasn't asked about isn't read only
+    // The local slots of a caller that big arguments are copied from (a bit each), see args_kept_slots
+    int            roots[64];
+    int            root_count;
+    int           *root_bit;   // Per slot: its bit, or -1
+    uint64_t       kept;       // The roots whose address is kept
     // Scratch of one function, sized by its vregs and slots
     IrInst       **def;
     int           *uses;
@@ -133,6 +141,13 @@ static ArgsFunction *args_callee(ArgsPass *p, IrCall *call) {
     return callee;
 }
 
+// What a pointer given to a parameter may have done to it
+typedef enum ArgsMode {
+    ARGS_SHALLOW,     // Only read, and never kept
+    ARGS_DEEP,        // Only read, and nothing loaded from it is written or kept
+    ARGS_KEEPS_NOT,   // Never kept, but what it points to may be written
+} ArgsMode;
+
 // The read only parameters of a function are worked out once they are asked about
 static void args_demand(ArgsPass *p, ArgsFunction *af) {
     int index = (int)(af - p->functions);
@@ -146,29 +161,36 @@ static void args_demand(ArgsPass *p, ArgsFunction *af) {
         // Assumed until it is shown not to hold. The pointers of the results are written to
         bool pointer = ir_vreg_type(f, f->params.items[i]) == IR_PTR;
         bool result = i < f->result_params;
-        af->shallow[i] = af->deep[i] = pointer && !result && i < ARGS_MAX_PARAMS;   // casts_to_pointer is found later
+        af->shallow[i] = af->deep[i] = af->keeps_not[i] = pointer && !result && i < ARGS_MAX_PARAMS;   // casts_to_pointer is found later
     }
     af->queued = true;
     p->worklist[p->queue_count++] = index;
 }
 
-// Whether a pointer can be given to parameter 'i' of a call: it isn't changed (deep: nor what is loaded from it)
-// and not kept. A parameter that is copied on entry doesn't change the bytes it is given either
-static bool args_param_reads_only(ArgsPass *p, IrCall *call, int i, bool deep) {
+// Whether a pointer can be given to parameter 'i' of a call, by what the mode asks (see ArgsMode). A parameter that
+// is copied on entry doesn't change or keep the bytes it is given
+static bool args_param_allows(ArgsPass *p, IrCall *call, int i, ArgsMode mode) {
     if (call->arg_is_vararg && call->arg_is_vararg[i]) return false;
     ArgsFunction *callee = args_callee(p, call);
     if (!callee) return false;
-    if (!deep && callee->home_slot[i] >= 0) return true;
+    if (mode != ARGS_DEEP && callee->home_slot[i] >= 0) return true;
     if (p->settled && !callee->needed) return false;
     args_demand(p, callee);
-    if (deep) return callee->deep[i];
-    return callee->shallow[i];
+    switch (mode) {
+    case ARGS_SHALLOW:   return callee->shallow[i];
+    case ARGS_DEEP:      return callee->deep[i];
+    case ARGS_KEEPS_NOT: return callee->keeps_not[i] || callee->shallow[i];
+    }
+    return false;
 }
 
 // The parameters of the function, of 'alive' (a bit each), that only read what they point to, and are never kept
-// (see the top of the file). They are worked out together: a vreg is derived from a set of parameters
-static uint64_t args_read_only_params(ArgsPass *p, ArgsFunction *af, bool deep, uint64_t alive) {
+// (see the top of the file), or with ARGS_KEEPS_NOT that are never kept. They are worked out together: a vreg is
+// derived from a set of parameters. A parameter with a home slot isn't asked about for ARGS_KEEPS_NOT
+static uint64_t args_read_only_params(ArgsPass *p, ArgsFunction *af, ArgsMode mode, uint64_t alive) {
     IrFunction *f = af->func;
+    bool deep = mode == ARGS_DEEP;
+    bool may_write = mode == ARGS_KEEPS_NOT;
     if (af->casts_to_pointer) return 0;
     int *slot_of = af->slot_of;
     uint8_t *used_before = af->used_before;
@@ -234,7 +256,7 @@ static uint64_t args_read_only_params(ArgsPass *p, ArgsFunction *af, bool deep, 
                     if (inst->addr.kind == IR_ADDR_SLOT) {
                         into = inst->addr.base;
                     } else if (inst->addr.kind == IR_ADDR_VREG) {
-                        FAIL(DERIVED(inst->addr.base));
+                        if (!may_write) FAIL(DERIVED(inst->addr.base));
                         into = slot_of[inst->addr.base];
                     }
                     if (into >= 0) FAIL(home_of[into]);
@@ -252,7 +274,7 @@ static uint64_t args_read_only_params(ArgsPass *p, ArgsFunction *af, bool deep, 
                     }
                     if (arrives) break;
                     int into = slot_of[inst->a];
-                    FAIL(DERIVED(inst->a));
+                    if (!may_write) FAIL(DERIVED(inst->a));
                     uint64_t copied = HOLDS_ADDRESS(inst->b) | (deep ? DERIVED(inst->b) : 0);
                     if (copied) {
                         if (into < 0) FAIL(copied);
@@ -264,7 +286,7 @@ static uint64_t args_read_only_params(ArgsPass *p, ArgsFunction *af, bool deep, 
                     break;
                 }
                 case IR_MEMSET:
-                    FAIL(DERIVED(inst->a));
+                    if (!may_write) FAIL(DERIVED(inst->a));
                     break;
                 case IR_CALL: {
                     IrCall *call = inst->call;
@@ -273,8 +295,8 @@ static uint64_t args_read_only_params(ArgsPass *p, ArgsFunction *af, bool deep, 
                         int arg = call->args[a];
                         uint64_t held = HOLDS_ADDRESS(arg);
                         uint64_t direct = DERIVED(arg) & ~held;
-                        if ((held & alive) && !args_param_reads_only(p, call, a, true)) FAIL(held);
-                        if ((direct & alive) && !args_param_reads_only(p, call, a, deep)) FAIL(direct);
+                        if ((held & alive) && !args_param_allows(p, call, a, ARGS_DEEP)) FAIL(held);
+                        if ((direct & alive) && !args_param_allows(p, call, a, mode)) FAIL(direct);
                     }
                     break;
                 }
@@ -321,7 +343,7 @@ static void args_find_escapes(ArgsPass *p, IrFunction *f) {
                 if (call->callee_kind == IR_CALLEE_VREG && p->slot_of[call->callee] >= 0) p->escapes[p->slot_of[call->callee]] = true;
                 for (int a = 0; a < call->arg_count; a++) {
                     int slot = p->slot_of[call->args[a]];
-                    if (slot >= 0 && !args_param_reads_only(p, call, a, false)) p->escapes[slot] = true;
+                    if (slot >= 0 && !args_param_allows(p, call, a, ARGS_SHALLOW)) p->escapes[slot] = true;
                 }
                 break;
             }
@@ -404,28 +426,6 @@ static ArgsRoot args_root(ArgsPass *p, ArgsFunction *af, int vreg, int *which) {
     return ROOT_UNKNOWN;
 }
 
-// Whether an instruction can change the bytes of the slot. Stores into vregs that aren't addresses in a slot can
-// change any slot whose address is given away, which 'escapes' answers for
-static bool args_may_write_slot(ArgsPass *p, IrInst *inst, int slot) {
-    switch (inst->op) {
-    case IR_STORE:
-        if (inst->addr.kind == IR_ADDR_SLOT) return inst->addr.base == slot;
-        if (inst->addr.kind == IR_ADDR_VREG) {
-            int into = p->slot_of[inst->addr.base];
-            return into >= 0 ? into == slot : p->escapes[slot];
-        }
-        return false;
-    case IR_MEMCPY: case IR_MEMSET: {
-        int into = p->slot_of[inst->a];
-        return into >= 0 ? into == slot : p->escapes[slot];
-    }
-    case IR_CALL:
-        return p->escapes[slot];
-    default:
-        return false;
-    }
-}
-
 // Whether an instruction can change memory other than the slots whose address isn't given away
 static bool args_may_write_memory(ArgsPass *p, IrInst *inst) {
     switch (inst->op) {
@@ -442,6 +442,157 @@ static bool args_may_write_memory(ArgsPass *p, IrInst *inst) {
     }
     case IR_CALL:
         return true;
+    default:
+        return false;
+    }
+}
+
+// The local slots of a caller that big arguments are copied from are its 'roots', a bit each (at most 64, the others
+// are taken as kept). Afterwards p->derived says which roots a vreg points into (through ptradd, copy, and pointers
+// stored in local slots and loaded again), and p->holds which roots' pointers a slot holds
+static void args_find_roots(ArgsPass *p, IrFunction *f) {
+    p->root_count = 0;
+    p->root_bit = realloc(p->root_bit, (f->slots.count + 1) * sizeof(int));
+    for (int i = 0; i < f->slots.count; i++) p->root_bit[i] = -1;
+    for (int b = 0; b < f->blocks.count; b++) {
+        IrBlock *block = f->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op != IR_MEMCPY || inst->imm <= BIG_ARGUMENT_SIZE || p->slot_of[inst->a] < 0) continue;
+            int slot = p->slot_of[inst->b];
+            if (slot < 0 || p->root_bit[slot] >= 0 || p->root_count >= ARGS_MAX_PARAMS) continue;
+            p->root_bit[slot] = p->root_count;
+            p->roots[p->root_count++] = slot;
+        }
+    }
+}
+
+// The roots whose pointers can be loaded through a pointer: those the slots it points into hold
+static uint64_t args_pointee_holds(ArgsPass *p, int vreg) {
+    if (vreg == IR_NO_VREG) return 0;
+    uint64_t bits = p->slot_of[vreg] >= 0 ? p->holds[p->slot_of[vreg]] : 0;
+    for (uint64_t d = p->derived[vreg]; d; d &= d - 1) bits |= p->holds[p->roots[__builtin_ctzll(d)]];
+    return bits;
+}
+
+// Which roots of the function have their address kept: stored anywhere but its local slots, returned, or given to a
+// parameter that may keep it. The address may be given to functions that write through it and don't keep it. With
+// it kept, anything could change the slot, else only what is given its address. It also asks about the functions
+// that are given a root, so it is run before the read only parameters are worked out too
+static uint64_t args_kept_slots(ArgsPass *p, IrFunction *f) {
+    uint64_t *derived = p->derived;
+    uint64_t *holds = p->holds;
+    memset(derived, 0, f->vreg_types.count * sizeof(uint64_t));
+    memset(holds, 0, f->slots.count * sizeof(uint64_t));
+    uint64_t kept = 0;
+    if (p->root_count == 0) return 0;
+
+    #define DERIVED(v) ((v) != IR_NO_VREG ? derived[v] : 0)
+    #define MARK(v, bits) do { uint64_t m_ = (bits); if ((derived[v] | m_) != derived[v]) { derived[v] |= m_; changed = true; } } while (0)
+    #define HOLD(s, bits) do { uint64_t m_ = (bits); if ((holds[s] | m_) != holds[s]) { holds[s] |= m_; changed = true; } } while (0)
+    // Stores into what a pointer points to: a local slot, or the roots it is derived from
+    #define HOLD_THROUGH(v, bits) do {                                                                         \
+            uint64_t b_ = (bits);                                                                              \
+            if (!b_) break;                                                                                    \
+            if (p->slot_of[v] >= 0) HOLD(p->slot_of[v], b_);                                                   \
+            else if (derived[v]) { for (uint64_t d_ = derived[v]; d_; d_ &= d_ - 1) HOLD(p->roots[__builtin_ctzll(d_)], b_); } \
+            else kept |= b_;                                                                                   \
+        } while (0)
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (int b = 0; b < f->blocks.count; b++) {
+            IrBlock *block = f->blocks.items[b];
+            for (int i = 0; i < block->insts.count; i++) {
+                IrInst *inst = &block->insts.items[i];
+                switch (inst->op) {
+                case IR_NOP: case IR_CONST: case IR_CONST_FLOAT: case IR_GLOBAL_ADDR: case IR_ICMP: case IR_MEMSET:
+                    break;
+                case IR_SLOT_ADDR:
+                    if (p->root_bit[inst->imm] >= 0) MARK(inst->dst, (uint64_t) 1 << p->root_bit[inst->imm]);
+                    break;
+                case IR_COPY:
+                    MARK(inst->dst, DERIVED(inst->a));
+                    break;
+                case IR_PTR_ADD:
+                    kept |= DERIVED(inst->b) | args_pointee_holds(p, inst->b);
+                    MARK(inst->dst, DERIVED(inst->a));
+                    break;
+                case IR_LOAD:
+                    if (inst->type != IR_PTR) break;
+                    if (inst->addr.kind == IR_ADDR_SLOT)      MARK(inst->dst, holds[inst->addr.base]);
+                    else if (inst->addr.kind == IR_ADDR_VREG) MARK(inst->dst, args_pointee_holds(p, inst->addr.base));
+                    break;
+                case IR_STORE: {
+                    kept |= args_pointee_holds(p, inst->a);   // The address of a slot that holds a root's pointer
+                    uint64_t stored = DERIVED(inst->a);
+                    if (!stored) break;
+                    if (inst->addr.kind == IR_ADDR_SLOT)      HOLD(inst->addr.base, stored);
+                    else if (inst->addr.kind == IR_ADDR_VREG) HOLD_THROUGH(inst->addr.base, stored);
+                    else                                      kept |= stored;
+                    break;
+                }
+                case IR_MEMCPY:
+                    HOLD_THROUGH(inst->a, args_pointee_holds(p, inst->b));
+                    break;
+                case IR_CALL: {
+                    IrCall *call = inst->call;
+                    if (call->callee_kind == IR_CALLEE_VREG) kept |= DERIVED(call->callee) | args_pointee_holds(p, call->callee);
+                    for (int a = 0; a < call->arg_count; a++) {
+                        int arg = call->args[a];
+                        uint64_t direct = DERIVED(arg), held = args_pointee_holds(p, arg);
+                        if (direct && !args_param_allows(p, call, a, ARGS_KEEPS_NOT)) kept |= direct;
+                        if (held && !args_param_allows(p, call, a, ARGS_DEEP)) kept |= held;
+                    }
+                    break;
+                }
+                default:
+                    for (int u = 0; u < ir_inst_use_count(inst); u++) {
+                        int use = ir_inst_use(inst, u);
+                        kept |= DERIVED(use) | args_pointee_holds(p, use);
+                    }
+                    break;
+                }
+            }
+            for (int u = 0; u < ir_term_use_count(&block->term); u++) {
+                int use = ir_term_use(&block->term, u);
+                if (block->term.kind == IR_TERM_RET) kept |= DERIVED(use) | args_pointee_holds(p, use);
+            }
+        }
+    }
+    #undef DERIVED
+    #undef MARK
+    #undef HOLD
+    #undef HOLD_THROUGH
+    return kept;
+}
+
+// Whether a call can change a root (a bit): it is given a pointer into it, or to what holds its pointers, that the
+// parameter may write through. 'skip' is an argument that isn't looked at, or -1
+static bool args_call_may_write_root(ArgsPass *p, IrInst *inst, uint64_t bit, int skip) {
+    IrCall *call = inst->call;
+    if (call->callee_kind == IR_CALLEE_VREG && ((p->derived[call->callee] | args_pointee_holds(p, call->callee)) & bit)) return true;
+    for (int a = 0; a < call->arg_count; a++) {
+        if (a == skip) continue;
+        int arg = call->args[a];
+        if ((p->derived[arg] & bit) && !args_param_allows(p, call, a, ARGS_SHALLOW)) return true;
+        if ((args_pointee_holds(p, arg) & bit) && !args_param_allows(p, call, a, ARGS_DEEP)) return true;
+    }
+    return false;
+}
+
+// Whether an instruction can change a root (a bit) that isn't kept, so only what is given its address can change it
+static bool args_may_write_root(ArgsPass *p, IrInst *inst, int slot, uint64_t bit) {
+    switch (inst->op) {
+    case IR_STORE:
+        if (inst->addr.kind == IR_ADDR_SLOT) return inst->addr.base == slot;
+        if (inst->addr.kind == IR_ADDR_VREG) return p->slot_of[inst->addr.base] == slot || (p->derived[inst->addr.base] & bit);
+        return false;
+    case IR_MEMCPY: case IR_MEMSET:
+        return p->slot_of[inst->a] == slot || (p->derived[inst->a] & bit);
+    case IR_CALL:
+        return args_call_may_write_root(p, inst, bit, -1);
     default:
         return false;
     }
@@ -505,10 +656,16 @@ static void args_skip_copies(ArgsPass *p, ArgsFunction *af) {
                 ArgsRoot root = args_root(p, af, source, &which);
                 bool read_in_place = callee->by_reference[a];
                 if (read_in_place && root == ROOT_UNKNOWN) continue;
-                if (root == ROOT_SLOT && p->escapes[which]) {
-                    if (read_in_place) continue;
-                    root = ROOT_UNKNOWN;
+                uint64_t bit = 0;   // The root of the slot
+                if (root == ROOT_SLOT) {
+                    if (p->root_bit[which] >= 0) bit = (uint64_t) 1 << p->root_bit[which];
+                    if (!bit || (p->kept & bit)) {
+                        if (read_in_place) continue;
+                        root = ROOT_UNKNOWN;
+                    }
                 }
+                // Read in place, the other arguments of the call mustn't change it while the call runs
+                if (root == ROOT_SLOT && read_in_place && args_call_may_write_root(p, inst, bit, a)) continue;
 
                 // Nothing between the copy and the call changes the value
                 bool unchanged = true;
@@ -518,8 +675,16 @@ static void args_skip_copies(ArgsPass *p, ArgsFunction *af) {
                     int to   = at == block ? k : at->insts.count;
                     for (int i = from; i < to && unchanged; i++) {
                         IrInst *between = &at->insts.items[i];
-                        if (root == ROOT_SLOT)         unchanged = !args_may_write_slot(p, between, which);
-                        else if (root == ROOT_UNKNOWN) unchanged = !args_may_write_memory(p, between);
+                        if (root == ROOT_SLOT) {
+                            unchanged = !args_may_write_root(p, between, which, bit);
+                        } else if (root == ROOT_UNKNOWN) {
+                            unchanged = !args_may_write_memory(p, between);
+                            // It may point into roots that aren't kept, through a pointer stored in a local slot
+                            for (uint64_t d = p->derived[source]; d && unchanged; d &= d - 1) {
+                                int r = __builtin_ctzll(d);
+                                unchanged = !args_may_write_root(p, between, p->roots[r], (uint64_t) 1 << r);
+                            }
+                        }
                     }
                 }
                 if (!unchanged) continue;
@@ -599,6 +764,7 @@ static void ir_pass_big_arguments(IrModule *module) {
         af->home_copy    = calloc(n + 1, sizeof(IrInst *));
         af->shallow      = calloc(n + 1, sizeof(bool));
         af->deep         = calloc(n + 1, sizeof(bool));
+        af->keeps_not    = calloc(n + 1, sizeof(bool));
         af->by_reference = calloc(n + 1, sizeof(bool));
         for (int i = 0; i < n; i++) af->home_slot[i] = -1;
         if (f->global >= 0 && f->global < module->globals.count) p->by_global[f->global] = af;
@@ -654,53 +820,35 @@ static void ir_pass_big_arguments(IrModule *module) {
         IrFunction *f = functions[fi].func;
         if (!f->copies_big_arguments) continue;
         args_index(p, f);
-        // Only the slots that big arguments are copied from: whether they escape is asked
-        bool *source = calloc(f->slots.count + 1, sizeof(bool));
-        bool any_source = false;
-        for (int b = 0; b < f->blocks.count; b++) {
-            IrBlock *block = f->blocks.items[b];
-            for (int i = 0; i < block->insts.count; i++) {
-                IrInst *inst = &block->insts.items[i];
-                if (inst->op != IR_MEMCPY || inst->imm <= BIG_ARGUMENT_SIZE || p->slot_of[inst->a] < 0) continue;
-                int slot = p->slot_of[inst->b];
-                if (slot >= 0) { source[slot] = true; any_source = true; }
-            }
-        }
-        for (int b = 0; b < f->blocks.count && any_source; b++) {
-            IrBlock *block = f->blocks.items[b];
-            for (int i = 0; i < block->insts.count; i++) {
-                IrInst *inst = &block->insts.items[i];
-                if (inst->op != IR_CALL) continue;
-                ArgsFunction *callee = args_callee(p, inst->call);
-                if (!callee || callee->needed) continue;
-                for (int a = callee->func->result_params; a < inst->call->arg_count; a++) {
-                    int slot = p->slot_of[inst->call->args[a]];
-                    if (slot >= 0 && source[slot]) { args_demand(p, callee); break; }
-                }
-            }
-        }
-        free(source);
+        args_find_roots(p, f);
+        args_kept_slots(p, f);   // Asks about the functions the roots are given to
     }
     while (p->queue_count > 0) {
         int fi = p->worklist[--p->queue_count];
         ArgsFunction *af = &functions[fi];
         af->queued = false;
         if (!af->slot_of) args_prepare(p, af);
-        uint64_t shallow = 0, deep = 0;
+        uint64_t shallow = 0, deep = 0, keeps_not = 0, homes = 0;
         for (int i = 0; i < af->param_count && i < ARGS_MAX_PARAMS; i++) {
-            if (af->shallow[i]) shallow |= (uint64_t) 1 << i;
-            if (af->deep[i])    deep    |= (uint64_t) 1 << i;
+            if (af->shallow[i])        shallow   |= (uint64_t) 1 << i;
+            if (af->deep[i])           deep      |= (uint64_t) 1 << i;
+            if (af->keeps_not[i])      keeps_not |= (uint64_t) 1 << i;
+            if (af->home_slot[i] >= 0) homes     |= (uint64_t) 1 << i;
         }
-        if (!shallow && !deep) continue;
+        if (!shallow && !deep && !keeps_not) continue;
         args_scratch(p, af->func);
         p->asker = fi;
-        uint64_t still_shallow = shallow ? args_read_only_params(p, af, false, shallow) : 0;
-        uint64_t still_deep    = (deep & still_shallow) ? args_read_only_params(p, af, true, deep & still_shallow) : 0;
+        uint64_t still_shallow = shallow ? args_read_only_params(p, af, ARGS_SHALLOW, shallow) : 0;
+        uint64_t still_deep    = (deep & still_shallow) ? args_read_only_params(p, af, ARGS_DEEP, deep & still_shallow) : 0;
+        // Read only is never kept either, so only the others are worked out
+        uint64_t ask_keeps_not = keeps_not & ~still_shallow & ~homes;
+        uint64_t still_keeps_not = (keeps_not & still_shallow) | (ask_keeps_not ? args_read_only_params(p, af, ARGS_KEEPS_NOT, ask_keeps_not) : 0);
         p->asker = -1;
-        if (still_shallow == shallow && still_deep == deep) continue;
+        if (still_shallow == shallow && still_deep == deep && still_keeps_not == keeps_not) continue;
         for (int i = 0; i < af->param_count && i < ARGS_MAX_PARAMS; i++) {
-            af->shallow[i] = (still_shallow >> i) & 1;
-            af->deep[i]    = (still_deep >> i) & 1;
+            af->shallow[i]   = (still_shallow >> i) & 1;
+            af->deep[i]      = (still_deep >> i) & 1;
+            af->keeps_not[i] = (still_keeps_not >> i) & 1;
         }
         for (int c = 0; c < af->askers.count; c++) {
             ArgsFunction *asker = &functions[af->askers.items[c]];
@@ -724,16 +872,19 @@ static void ir_pass_big_arguments(IrModule *module) {
         if (!af->func->copies_big_arguments) continue;
         args_index(p, af->func);
         args_find_escapes(p, af->func);
+        args_find_roots(p, af->func);
+        p->kept = args_kept_slots(p, af->func);
+        for (int r = 0; r < p->root_count; r++) p->escapes[p->roots[r]] = (p->kept >> r) & 1;
         args_skip_copies(p, af);
     }
 
     for (int fi = 0; fi < count; fi++) {
         ArgsFunction *af = &functions[fi];
-        free(af->home_slot); free(af->home_copy); free(af->shallow); free(af->deep); free(af->by_reference);
+        free(af->home_slot); free(af->home_copy); free(af->shallow); free(af->deep); free(af->keeps_not); free(af->by_reference);
         free(af->slot_of); free(af->used_before); free(af->first_read);
         free(af->askers.items);
     }
     free(functions); free(has_home); free(p->worklist);
     free(p->by_global);
-    free(p->def); free(p->uses); free(p->slot_of); free(p->derived); free(p->holds); free(p->home_of); free(p->escapes);
+    free(p->def); free(p->uses); free(p->slot_of); free(p->derived); free(p->holds); free(p->home_of); free(p->escapes); free(p->root_bit);
 }
