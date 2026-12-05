@@ -3,6 +3,7 @@ namespace collections;
 use c;
 
 // A growable array. [..]T is the same as List<T>
+@implements(Sequence<T>)
 List :: struct <T> {
     data:      *T;
     count:     i64;

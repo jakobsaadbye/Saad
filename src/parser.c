@@ -123,6 +123,7 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
     extend->file             = file;
     extend->type_params      = da_init(1, sizeof(AstIdentifier *));
     extend->type_token_index = parser->current_token_index;
+    { int *field = &extend->type_token_index; da_append(&parser->token_index_fields, field); }
 
     Token first = peek_next_token(parser);
     if (first.type == TOKEN_LITERAL_IDENTIFIER) {
@@ -1542,6 +1543,7 @@ Ast *parse_attributed_declaration(Parser *parser) {
         AstExtend *extend = parse_extend(parser, parser->current_file);
         if (!extend) return NULL;
         extend->implements_token_index = implements_index;
+        { int *field = &extend->implements_token_index; da_append(&parser->token_index_fields, field); }
         extend->implements_at          = implements_at;
         if (implements_index) da_append(&parser->implementing_extends, extend);
         return &parsed_extend_marker;
@@ -1564,6 +1566,7 @@ Ast *parse_attributed_declaration(Parser *parser) {
             return NULL;
         }
         ((AstStruct *)stmt)->implements_token_index = implements_index;
+        { int *field = &((AstStruct *)stmt)->implements_token_index; da_append(&parser->token_index_fields, field); }
         ((AstStruct *)stmt)->implements_at          = implements_at;
     }
 

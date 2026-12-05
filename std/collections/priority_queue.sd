@@ -16,6 +16,7 @@ namespace collections;
 // push and pop take O(log n), peek O(1). Values that are equal come back in no particular order. For the biggest first,
 // give the type an operator < that is the other way around. Its list keeps the allocator it got its first memory from,
 // e.g queue.items.allocator = &arena
+@implements(Iterable<T>)
 PriorityQueue :: struct <T> {
     items: [..]T;           // The heap: every value is no bigger than the two below it, at 2i + 1 and 2i + 2
 

@@ -10,6 +10,7 @@ Entry :: struct <K, V> {
 
 // A hash table. The entries are kept in the order they were added, so iterating a map always gives the same order.
 // ages := ["alice": 31, "bob": 27]; is a Map<string, int>
+@implements(Iterable<Entry<K, V>>)
 Map :: struct <K, V> {
     entries:   [..]Entry<K, V>; // In the order they were added
     slots:     [..]i64;         // Open addressing table. 0 is an empty slot, otherwise the index of an entry + 1. The count is a power of two

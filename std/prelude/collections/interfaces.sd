@@ -24,8 +24,16 @@ namespace collections;
 // The syntax of collections works on them too: for x in xs, xs[k], and the literals where one is wanted
 //
 
-// for x in c, and c where a []T is wanted
+// for x in c, and c where a []T is wanted. Looping is structural: any type with elements() loops, prints and is passed
+// where a []T is wanted. A struct with @implements(Iterable<T>) gets the methods on slices that only read, e.g contains,
+// map, filter, reduce, toSet
 Iterable :: interface <T> {
+    elements :: () -> []T;
+}
+
+// An Iterable whose positions mean something and can change. A struct with @implements(Sequence<T>) gets every method on
+// slices, also the ones that reorder, e.g sort, reverse, swap, indexOf. Slices, arrays and List are Sequences
+Sequence :: interface <T> {
     elements :: () -> []T;
 }
 

@@ -4,6 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A struct with `elements()` still loops and prints, but has the methods on slices only through `@implements`:
+  `@implements(Iterable<T>)` gives those that read (`contains`, `map`, `filter`, ...), `@implements(Sequence<T>)` also
+  those that reorder (`sort`, `reverse`, `swap`, ...). `List` is a `Sequence`; `Set`, `Map` and `PriorityQueue` are
+  `Iterable`s. A missing one says which interface has it, e.g `set.sort()`
+
 * A method of an interface can have a body, and `@implements(A, B)` before a struct or an `extend` block gives the type
   those methods, with its own winning. What the interfaces require is checked at the declaration
   (`tests/implements.sd`)

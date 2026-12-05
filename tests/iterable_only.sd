@@ -1,0 +1,25 @@
+// A struct with elements() loops without implementing anything, but gets the methods on slices only through @implements:
+// Iterable gives those that read, Sequence also those that reorder
+Bag :: struct {
+    items: [3]int;
+
+    elements :: () -> []int { return self.items.toSlice(); }
+}
+
+@implements(Iterable<int>)
+Readable :: struct {
+    items: [3]int;
+
+    elements :: () -> []int { return self.items.toSlice(); }
+}
+
+main :: () {
+    bag := Bag{[1, 2, 3]};
+    sum := 0;
+    for x in bag { sum += x; }
+    assert(sum == 6);
+    assert(bag.elements().contains(2));
+
+    r := Readable{[3, 1, 2]};
+    assert(r.contains(1) && r.map(x => x * 2)[0] == 6);
+}

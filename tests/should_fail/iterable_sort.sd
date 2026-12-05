@@ -1,0 +1,13 @@
+// expect-error: sort is a method of Sequence, which Readable doesn't implement
+
+@implements(Iterable<int>)
+Readable :: struct {
+    items: [3]int;
+
+    elements :: () -> []int { return self.items.toSlice(); }
+}
+
+main :: () {
+    r := Readable{[1, 2, 3]};
+    r.sort();
+}

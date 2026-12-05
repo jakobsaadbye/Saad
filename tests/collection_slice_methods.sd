@@ -1,6 +1,7 @@
-// The methods on slices work on a collection (a struct with elements()), on its elements: also through a pointer, and on
-// self in the collection's own methods, e.g self.sort() is sort(self.elements())
+// The methods on slices work on a collection that implements Sequence (or Iterable, for those that only read), on its
+// elements: also through a pointer, and on self in the collection's own methods, e.g self.sort() is sort(self.elements())
 
+@implements(Sequence<int>)
 Bag :: struct {
     items: [4]int;
 
@@ -9,6 +10,7 @@ Bag :: struct {
     hasThree :: () -> bool { return self.contains(3); }
 }
 
+@implements(Sequence<T>)
 Box :: struct <T> {
     items: [..]T;
 

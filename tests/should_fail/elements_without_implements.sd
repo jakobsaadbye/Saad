@@ -1,0 +1,13 @@
+// expect-error: 'map' is not a member of 'Bag'
+// expect-error: map is a method of Iterable
+
+Bag :: struct {
+    items: [3]int;
+
+    elements :: () -> []int { return self.items.toSlice(); }
+}
+
+main :: () {
+    bag := Bag{[1, 2, 3]};
+    bag.map(x => x);
+}

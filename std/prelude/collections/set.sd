@@ -10,6 +10,7 @@ namespace collections;
 //     primes: Set<int> = [2, 3, 5, 7];
 //     for p in primes { ... }
 //     present := points.toSet();               // Of a list, an array or a slice
+@implements(Iterable<T>)
 Set :: struct <T> {
     values:    [..]T;     // In the order they were added
     hashes:    [..]u64;   // Of each value
