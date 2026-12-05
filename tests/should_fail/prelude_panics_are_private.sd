@@ -1,0 +1,5 @@
+// expect-error: Undeclared identifier 'panicIndexOutOfBounds'
+// The panics of errors.sd that the compiler calls are @private
+main :: () {
+    panicIndexOutOfBounds(3, 2);
+}
