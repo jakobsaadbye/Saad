@@ -1,0 +1,80 @@
+// Set<T>, the hash of a struct made of its members, and toSet, toMap and groupBy of lists
+use fmt;
+
+Vector2i :: struct { x, y: int; }
+
+Kind :: enum { cat, dog }
+
+Pet :: struct {
+    name: string;
+    kind: Kind;
+    age:  int;
+}
+
+// A struct with a hash of its own keeps it
+Rounded :: struct {
+    value: f64;
+    hash :: method () -> u64 { return (self.value as i64).hash(); }
+}
+
+operator == :: (a: Rounded, b: Rounded) -> bool { return a.value as i64 == b.value as i64; }
+
+main :: () {
+    // A Set of structs, with the hash made of their members
+    seen: Set<Vector2i>;
+    assert(seen.isEmpty() && !seen.has({0, 0}));
+    seen.add({1, 2});
+    seen.add({3, 4});
+    seen.add({1, 2});                          // Already there
+    assert(seen.count == 2 && seen.has({1, 2}) && !seen.has({2, 1}));
+    assert(seen.tryAdd({5, 6}) && !seen.tryAdd({5, 6}));
+
+    // In the order they were added, and remove keeps the order of the others
+    assert(seen.remove({3, 4}) && !seen.remove({3, 4}));
+    order: [..]Vector2i;
+    for p in seen { order.add(p); }
+    assert(order.count == 2 && order[0] == Vector2i{1, 2} && order[1] == Vector2i{5, 6});
+
+    // Many values: the slots grow, and every value is found
+    numbers: Set<int>;
+    for i in 0..1000 { numbers.add(i * 7); }
+    assert(numbers.count == 1000 && numbers.has(6993) && !numbers.has(6994));
+
+    // A literal, strings, and a set where a slice is wanted
+    words: Set<string> = ["a", "b", "a", "c"];
+    assert(words.count == 3 && words.has("c"));
+    assert(words.contains("b") && words.elements().count == 3);
+
+    // toSet of a list, an array and a slice
+    points := [Vector2i{1, 1}, Vector2i{2, 2}, Vector2i{1, 1}];
+    present := points.toSet();
+    assert(present.count == 2 && present.has({2, 2}));
+    assert([3, 1, 3].toSet().count == 2);
+
+    // toMap: by a key of each, the last one with a key wins
+    pets := [Pet{"rex", .dog, 3}, Pet{"tom", .cat, 5}, Pet{"max", .dog, 1}, Pet{"rex", .dog, 9}];
+    byName := pets.toMap(p => p.name);
+    assert(byName.count == 3 && byName["tom"].age == 5 && byName["rex"].age == 9);
+
+    // groupBy: every element, in groups in the order they come
+    byKind := pets.groupBy(p => p.kind);
+    assert(byKind.count == 2 && byKind[.dog].count == 3 && byKind[.cat].count == 1);
+    assert(byKind[.dog][0].name == "rex" && byKind[.dog][1].name == "max");
+
+    // A struct key of a Map, and a key made of a nested struct, an enum and a string
+    Key :: struct { at: Vector2i; kind: Kind; label: string; }
+    cells: Map<Key, int>;
+    cells[Key{{1, 2}, .cat, "a"}] = 10;
+    cells[Key{{1, 2}, .dog, "a"}] = 20;
+    assert(cells[Key{{1, 2}, .cat, "a"}] == 10 && cells.count == 2 && !cells.has(Key{{1, 2}, .cat, "b"}));
+
+    // The hash of equal values is the same, also when the value isn't in a variable
+    a := Pet{"rex", .dog, 3};
+    assert(a.hash() == pets[0].hash() && a.hash() != pets[2].hash());
+
+    // A struct with its own hash and ==
+    rounded: Set<Rounded> = [Rounded{1.2}, Rounded{1.7}, Rounded{2.1}];
+    assert(rounded.count == 2);
+
+    print("sets and maps of lists ok");
+}

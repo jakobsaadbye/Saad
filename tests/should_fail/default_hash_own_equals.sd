@@ -1,0 +1,10 @@
+// expect-error: Type Name has no method 'hash', and has an operator == of its own
+// expect-error: Give Name a method hash that agrees with its ==
+Name :: struct { text: string; }
+
+operator == :: (a: Name, b: Name) -> bool { return a.text.toLower() == b.text.toLower(); }
+
+main :: () {
+    names: Set<Name>;
+    names.add(Name{"Ada"});
+}
