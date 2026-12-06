@@ -1,0 +1,61 @@
+// Lesson 29: extend and @implements
+//
+// extend adds methods to a type that is declared somewhere else, also a primitive or a type of another library.
+// An interface can have methods with a body: a type that says @implements(...) gets them, and is checked to have the
+// methods the interface requires. The type's own method of the same name wins.
+
+use fmt;
+
+Vector2 :: struct {
+    x, y: f64;
+}
+
+// Methods for Vector2, written as inside the struct: self is implicit, and * (...) is a method that changes self
+extend Vector2 {
+    lengthSquared :: () -> f64 { return self.x * self.x + self.y * self.y; }
+    scale :: * (factor: f64) { self.x *= factor; self.y *= factor; }
+}
+
+// Also for a primitive
+extend int {
+    isEven :: () -> bool { return *self % 2 == 0; }
+}
+
+// An interface with one required method, and two that it gives
+Describable :: interface {
+    name :: () -> string;
+
+    describe :: () -> string { return sprint("this is %", self.name()); }
+    shout :: () -> string { return sprint("%!", self.name()); }
+}
+
+@implements(Describable)
+Dog :: struct {
+    name :: () -> string { return "a dog"; }
+    shout :: () -> string { return "woof!"; }   // Its own wins over the one of Describable
+}
+
+// An extend block can implement an interface for a type, here Vector2
+@implements(Describable)
+extend Vector2 {
+    name :: () -> string { return sprint("(%, %)", self.x, self.y); }
+}
+
+main :: () {
+    v := Vector2{3, 4};
+    v.scale(2);
+    print("% has the length squared %", v.name(), v.lengthSquared());
+    print("% %", v.describe(), v.shout());
+
+    n := 10;
+    print("10 is even: %", n.isEven());
+
+    dog := Dog{};
+    print("% / %", dog.describe(), dog.shout());
+
+    // Values of an interface stay structural: anything with name() is a Describable
+    things: [..]Describable = [&dog, &v];
+    for thing in things {
+        print("%", thing.name());
+    }
+}

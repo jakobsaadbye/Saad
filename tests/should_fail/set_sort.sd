@@ -1,0 +1,7 @@
+// expect-error: 'sort' is not a member of 'Set<int>'
+// expect-error: sort is a method of Sequence, which Set doesn't implement
+
+main :: () {
+    s: Set<int> = [3, 1];
+    s.sort();
+}

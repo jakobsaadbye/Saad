@@ -3,6 +3,7 @@ namespace collections;
 use c;
 
 // A growable array. [..]T is the same as List<T>
+@implements(Sequence<T>)
 List :: struct <T> {
     data:      *T;
     count:     i64;
@@ -10,7 +11,7 @@ List :: struct <T> {
     allocator: Allocator; // Null until it has memory: then the allocator of the thread, which it keeps
 
     // An empty list with room for 'capacity' values, so that adding them doesn't need to allocate e.g List.make<int>(64)
-    make :: <U>(capacity: i64 = 4, allocator := currentAllocator()) -> List<U> {
+    @static make :: <U>(capacity: i64 = 4, allocator := currentAllocator()) -> List<U> {
         result: List<U>;
         result.allocator = allocator;
         result.reserve(capacity);
@@ -24,7 +25,7 @@ List :: struct <T> {
     //     grid[0][1] = true;                                       // only changes row 0
     //
     // The value itself isn't used after, so a list given as the value can be freed afterwards
-    filled :: <U>(count: i64, value: U, allocator := currentAllocator()) -> List<U> {
+    @static filled :: <U>(count: i64, value: U, allocator := currentAllocator()) -> List<U> {
         result: List<U>;
         result.allocator = allocator;
         result.reserve(count);
@@ -38,7 +39,7 @@ List :: struct <T> {
     }
 
     // Makes every value of the list the value, like filled
-    fill :: method * (value: T) {
+    fill :: * (value: T) {
         itemType := typeInfo<T>();
         ownMemory := itemType.isList();
         for i in 0..self.count {
@@ -48,7 +49,7 @@ List :: struct <T> {
     }
 
     // Adds a value at the end
-    add :: method * (value: T) {
+    add :: * (value: T) {
         if self.count == self.capacity {
             self.grow();
         }
@@ -57,7 +58,7 @@ List :: struct <T> {
     }
 
     // Adds a value at the index, moving the values from the index one place up
-    insertAt :: method * (index: i64, value: T) {
+    insertAt :: * (index: i64, value: T) {
         assert(index >= 0 && index <= self.count);
         if self.count == self.capacity {
             self.grow();
@@ -73,7 +74,7 @@ List :: struct <T> {
     }
 
     // Removes the value at the index and returns it. The values after it move one place down, so the order is kept
-    removeAt :: method * (index: i64) -> T {
+    removeAt :: * (index: i64) -> T {
         assert(index >= 0 && index < self.count);
         value := self.data[index];
 
@@ -87,7 +88,7 @@ List :: struct <T> {
     }
 
     // Removes the value at the index and returns it, by moving the last value into its place. Faster than removeAt(), but changes the order
-    swapRemoveAt :: method * (index: i64) -> T {
+    swapRemoveAt :: * (index: i64) -> T {
         assert(index >= 0 && index < self.count);
         value := self.data[index];
         self.data[index] = self.data[self.count - 1];
@@ -98,7 +99,7 @@ List :: struct <T> {
     // Removes the last value and returns it
     // Removes the values that remove is true for, keeping the order of the others, and gives how many it removed.
     // O(n), e.g xs.removeWhere(x => x < 0)
-    removeWhere :: method * (remove: (T) -> bool) -> i64 {
+    removeWhere :: * (remove: (T) -> bool) -> i64 {
         kept: i64 = 0;
         for i in 0..self.count {
             if remove(self.data[i]) { continue; }
@@ -110,24 +111,24 @@ List :: struct <T> {
         return removed;
     }
 
-    removeLast :: method * () -> T {
+    removeLast :: * () -> T {
         assert(self.count > 0);
         self.count -= 1;
         return self.data[self.count];
     }
 
-    first :: method () -> T {
+    first :: () -> T {
         assert(self.count > 0);
         return self.data[0];
     }
 
-    last :: method () -> T {
+    last :: () -> T {
         assert(self.count > 0);
         return self.data[self.count - 1];
     }
 
     // The first value, or empty if the list is, e.g xs.tryFirst() ?? 0
-    tryFirst :: method () -> ?T {
+    tryFirst :: () -> ?T {
         if self.count == 0 {
             return null;
         }
@@ -135,19 +136,19 @@ List :: struct <T> {
     }
 
     // The last value, or empty if the list is
-    tryLast :: method () -> ?T {
+    tryLast :: () -> ?T {
         if self.count == 0 {
             return null;
         }
         return self.data[self.count - 1];
     }
 
-    isEmpty :: method () -> bool {
+    isEmpty :: () -> bool {
         return self.count == 0;
     }
 
     // The index of the first value equal to 'value', or -1
-    indexOf :: method (value: T) -> i64 {
+    indexOf :: (value: T) -> i64 {
         for i in 0..self.count {
             if self.data[i] == value {
                 return i;
@@ -156,11 +157,11 @@ List :: struct <T> {
         return -1;
     }
 
-    contains :: method (value: T) -> bool {
+    contains :: (value: T) -> bool {
         return self.indexOf(value) != -1;
     }
 
-    reverse :: method * () {
+    reverse :: * () {
         i: i64 = 0;
         j := self.count - 1;
         while i < j {
@@ -173,7 +174,7 @@ List :: struct <T> {
     }
 
     // Makes room for 'capacity' values, so that adding them doesn't need to allocate
-    reserve :: method * (capacity: i64) {
+    reserve :: * (capacity: i64) {
         if capacity <= self.capacity {
             return;
         }
@@ -186,12 +187,12 @@ List :: struct <T> {
     }
 
     // Removes all the values, but keeps the memory
-    clear :: method * () {
+    clear :: * () {
         self.count = 0;
     }
 
     // Gives back the memory of the list. The list is empty afterwards
-    free :: method * () {
+    free :: * () {
         if self.data != null {
             resizeMemory(self.allocator, self.data, self.capacity * sizeof(T), 0);
         }
@@ -201,7 +202,7 @@ List :: struct <T> {
     }
 
     // A new list with the same values
-    copy :: method () -> List<T> {
+    copy :: () -> List<T> {
         result: List<T>;
         result.allocator = self.allocator;
         result.reserve(self.count);
@@ -212,19 +213,19 @@ List :: struct <T> {
     }
 
     // The collection protocol
-    indexRef :: method (index: i64) -> *T {
+    indexRef :: (index: i64) -> *T {
         items := self.elements(); // A slice, so an index outside of it throws, e.g "Index 5 is out of bounds, as there are 2 elements"
         return &items[index];
     }
 
-    elements :: method () -> []T {
+    elements :: () -> []T {
         result: []T;
         result.data  = self.data;
         result.count = self.count;
         return result;
     }
 
-    grow :: method * () {
+    grow :: * () {
         capacity := self.capacity * 2;
         if capacity < 4 {
             capacity = 4;

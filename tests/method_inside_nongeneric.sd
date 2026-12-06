@@ -20,15 +20,15 @@ Vec2 :: struct {
     x: int;
     y: int;
 
-    lengthSquared :: method () -> int {
+    lengthSquared :: () -> int {
         return self.x * self.x + self.y * self.y;
     }
 
-    added :: method (other: Vec2) -> Vec2 {
+    added :: (other: Vec2) -> Vec2 {
         return Vec2{self.x + other.x, self.y + other.y};
     }
 
-    scale :: method * (by: int) {
+    scale :: * (by: int) {
         self.x *= by;
         self.y *= by;
     }

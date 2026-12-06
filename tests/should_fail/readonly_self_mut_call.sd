@@ -3,11 +3,11 @@
 Counter :: struct {
     count: int;
 
-    clear :: method * () {
+    clear :: * () {
         self.count = 0;
     }
 
-    getAndClear :: method () -> int {
+    getAndClear :: () -> int {
         value := self.count;
         self.clear();
         return value;

@@ -9,11 +9,11 @@ WithMethods :: struct {
     a: int;
     b: u8;
 
-    sum :: method () -> int {
+    sum :: () -> int {
         return self.a + self.b;
     }
 
-    clear :: method * () {
+    clear :: * () {
         self.a = 0;
         self.b = 0;
     }
@@ -23,8 +23,8 @@ Pair :: struct <A, B> {
     first:  A;
     second: B;
 
-    swapValues :: method * () {}
-    firstOf    :: method () -> A { return self.first; }
+    swapValues :: * () {}
+    firstOf    :: () -> A { return self.first; }
 }
 
 main :: () {

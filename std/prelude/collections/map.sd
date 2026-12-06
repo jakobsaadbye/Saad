@@ -10,6 +10,7 @@ Entry :: struct <K, V> {
 
 // A hash table. The entries are kept in the order they were added, so iterating a map always gives the same order.
 // ages := ["alice": 31, "bob": 27]; is a Map<string, int>
+@implements(Iterable<Entry<K, V>>)
 Map :: struct <K, V> {
     entries:   [..]Entry<K, V>; // In the order they were added
     slots:     [..]i64;         // Open addressing table. 0 is an empty slot, otherwise the index of an entry + 1. The count is a power of two
@@ -17,7 +18,7 @@ Map :: struct <K, V> {
     allocator: Allocator;       // Null until it has memory: then the allocator of the thread, which it keeps
 
     // Adds the key with the value, or changes the value if the key is already there
-    set :: method * (key: K, value: V) {
+    set :: * (key: K, value: V) {
         hash := key.hash();
         slot := self.findSlot(key, hash);
         if slot != -1 {
@@ -28,7 +29,7 @@ Map :: struct <K, V> {
     }
 
     // The value of the key, or 'fallback' if the key is not there
-    get :: method (key: K, fallback: V) -> V {
+    get :: (key: K, fallback: V) -> V {
         index := self.indexOfKey(key);
         if index == -1 {
             return fallback;
@@ -37,7 +38,7 @@ Map :: struct <K, V> {
     }
 
     // The value of the key, or empty if the key is not there, e.g ages.tryGet("bob") ?? 0
-    tryGet :: method (key: K) -> ?V {
+    tryGet :: (key: K) -> ?V {
         index := self.indexOfKey(key);
         if index == -1 {
             return null;
@@ -45,12 +46,12 @@ Map :: struct <K, V> {
         return self.entries[index].value;
     }
 
-    has :: method (key: K) -> bool {
+    has :: (key: K) -> bool {
         return self.indexOfKey(key) != -1;
     }
 
     // Removes the key. Returns false if it was not there. The other entries keep their order
-    remove :: method * (key: K) -> bool {
+    remove :: * (key: K) -> bool {
         index := self.indexOfKey(key);
         if index == -1 {
             return false;
@@ -61,11 +62,11 @@ Map :: struct <K, V> {
         return true;
     }
 
-    isEmpty :: method () -> bool {
+    isEmpty :: () -> bool {
         return self.count == 0;
     }
 
-    keys :: method () -> [..]K {
+    keys :: () -> [..]K {
         result: [..]K;
         result.reserve(self.count);
         for entry in self.entries {
@@ -74,7 +75,7 @@ Map :: struct <K, V> {
         return result;
     }
 
-    values :: method () -> [..]V {
+    values :: () -> [..]V {
         result: [..]V;
         result.reserve(self.count);
         for entry in self.entries {
@@ -91,36 +92,36 @@ Map :: struct <K, V> {
 
     // Sorts the entries by their values with <, smallest first, or largest first when reverse is true, e.g
     // counts.sortByValue(reverse: true) for the most common words first. Only for values that have <
-    sortByValue :: method * (reverse: bool = false) {
+    sortByValue :: * (reverse: bool = false) {
         self.sortBy((a, b) => a.value < b.value, reverse);
     }
 
     // Sorts the entries by their keys with <, like sortByValue
-    sortByKey :: method * (reverse: bool = false) {
+    sortByKey :: * (reverse: bool = false) {
         self.sortBy((a, b) => a.key < b.key, reverse);
     }
 
     // Sorts the entries with less, which is true when a goes before b, e.g by a member of the values:
     // users.sortBy((a, b) => a.value.age < b.value.age)
-    sortBy :: method * (less: (Entry<K, V>, Entry<K, V>) -> bool, reverse: bool = false) {
+    sortBy :: * (less: (Entry<K, V>, Entry<K, V>) -> bool, reverse: bool = false) {
         self.entries.sortBy(less, reverse);
         self.rebuildSlots(self.slots.count);
     }
 
     // Reverses the order of the entries
-    reverse :: method * () {
+    reverse :: * () {
         self.entries.reverse();
         self.rebuildSlots(self.slots.count);
     }
 
     // Swaps the entries at the indexes i and j in the order of the map
-    swap :: method * (i: i64, j: i64) {
+    swap :: * (i: i64, j: i64) {
         self.entries.swap(i, j);
         self.rebuildSlots(self.slots.count);
     }
 
     // Makes room for 'count' entries, so that adding them doesn't need to allocate
-    reserve :: method * (count: i64) {
+    reserve :: * (count: i64) {
         capacity: i64 = 8;
         while capacity * 7 < count * 10 {
             capacity *= 2;
@@ -134,7 +135,7 @@ Map :: struct <K, V> {
     }
 
     // Removes all the entries, but keeps the memory
-    clear :: method * () {
+    clear :: * () {
         self.entries.clear();
         self.count = 0;
         for *slot in self.slots {
@@ -143,21 +144,21 @@ Map :: struct <K, V> {
     }
 
     // Gives back the memory of the map. The map is empty afterwards
-    free :: method * () {
+    free :: * () {
         self.entries.free();
         self.slots.free();
         self.count = 0;
     }
 
     // The collection protocol
-    index :: method (key: K) -> V {
+    index :: (key: K) -> V {
         index := self.indexOfKey(key);
         assert(index != -1); // The key is not in the map. Use get() or tryGet() for keys that might not be there
         return self.entries[index].value;
     }
 
     // m[key] = value adds the key if it is not there
-    indexRef :: method * (key: K) -> *V {
+    indexRef :: * (key: K) -> *V {
         index := self.indexOfKey(key);
         if index == -1 {
             empty: V;
@@ -166,12 +167,12 @@ Map :: struct <K, V> {
         return &self.entries[index].value;
     }
 
-    elements :: method () -> []Entry<K, V> {
+    elements :: () -> []Entry<K, V> {
         return self.entries.elements();
     }
 
     // The index of the entry with the key, or -1
-    indexOfKey :: method (key: K) -> i64 {
+    indexOfKey :: (key: K) -> i64 {
         slot := self.findSlot(key, key.hash());
         if slot == -1 {
             return -1;
@@ -180,7 +181,7 @@ Map :: struct <K, V> {
     }
 
     // The slot of the key, or -1 if the key is not there
-    findSlot :: method (key: K, hash: u64) -> i64 {
+    findSlot :: (key: K, hash: u64) -> i64 {
         if self.slots.count == 0 {
             return -1;
         }
@@ -197,7 +198,7 @@ Map :: struct <K, V> {
         return -1;
     }
 
-    addEntry :: method * (key: K, value: V, hash: u64) -> i64 {
+    addEntry :: * (key: K, value: V, hash: u64) -> i64 {
         if (self.count + 1) * 10 > self.slots.count * 7 {
             capacity := self.slots.count * 2;
             if capacity < 8 {
@@ -214,7 +215,7 @@ Map :: struct <K, V> {
         return self.entries.count - 1;
     }
 
-    placeEntry :: method * (index: i64) {
+    placeEntry :: * (index: i64) {
         mask := (self.slots.count - 1) as u64;
         slot := (self.entries[index].hash & mask) as i64;
         while self.slots[slot] != 0 {
@@ -224,7 +225,7 @@ Map :: struct <K, V> {
     }
 
     // Puts every entry in a slot again, in a table of 'capacity' slots
-    rebuildSlots :: method * (capacity: i64) {
+    rebuildSlots :: * (capacity: i64) {
         if self.allocator == null { self.allocator = currentAllocator(); }
         self.slots.allocator = self.allocator;
         self.slots.clear();
@@ -236,34 +237,4 @@ Map :: struct <K, V> {
             self.placeEntry(i);
         }
     }
-}
-
-//
-// A map of a list, an array or a slice: methods on slices, which the slice methods of std/prelude/slices.sd can't be, as
-// that file is below the collections
-//
-
-// A map of the elements by a key of each, e.g byId := users.toMap(u => u.id), so byId[42] is the user with the id 42.
-// When two elements have the same key, the last one is kept. groupBy keeps all of them
-toMap :: method <T, K>(elements: []T, key: (T) -> K, allocator: Allocator = null) -> Map<K, T> {
-    result: Map<K, T>;
-    result.allocator = allocator;
-    result.reserve(elements.count);
-    for element in elements {
-        result.set(key(element), element);
-    }
-    return result;
-}
-
-// The elements in groups by a key of each, e.g byCity := users.groupBy(u => u.city): a map of each key to a list of the
-// elements with it, in the order they come
-groupBy :: method <T, K>(elements: []T, key: (T) -> K, allocator: Allocator = null) -> Map<K, [..]T> {
-    result: Map<K, [..]T>;
-    result.allocator = allocator;
-    for element in elements {
-        group := result.indexRef(key(element));   // An empty list the first time
-        if group.allocator == null { group.allocator = result.allocator; }
-        group.add(element);
-    }
-    return result;
 }

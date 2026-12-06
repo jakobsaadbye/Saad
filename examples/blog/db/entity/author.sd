@@ -14,17 +14,17 @@ Author :: struct {
     @Hidden dbLink: dbms.Link;
 
     // follows_author_id_fkey
-    follows :: method () -> dbms.Query<Follow> {
+    follows :: () -> dbms.Query<Follow> {
         return dbms.relatedRows<Follow>(self.dbLink, "follows").where(row => row.authorId == self.id);
     }
 
     // posts_author_id_fkey
-    posts :: method () -> dbms.Query<Post> {
+    posts :: () -> dbms.Query<Post> {
         return dbms.relatedRows<Post>(self.dbLink, "posts").where(row => row.authorId == self.id);
     }
 
     // series_author_id_fkey
-    series :: method () -> dbms.Query<Series> {
+    series :: () -> dbms.Query<Series> {
         return dbms.relatedRows<Series>(self.dbLink, "series").where(row => row.authorId == self.id);
     }
 }

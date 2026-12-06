@@ -10,6 +10,7 @@ namespace collections;
 //     primes: Set<int> = [2, 3, 5, 7];
 //     for p in primes { ... }
 //     present := points.toSet();               // Of a list, an array or a slice
+@implements(Iterable<T>)
 Set :: struct <T> {
     values:    [..]T;     // In the order they were added
     hashes:    [..]u64;   // Of each value
@@ -18,12 +19,12 @@ Set :: struct <T> {
     allocator: Allocator; // Null until it has memory: then the allocator of the thread, which it keeps
 
     // Adds the value, unless it is there already
-    add :: method * (value: T) {
+    add :: * (value: T) {
         self.tryAdd(value);
     }
 
     // Adds the value, and gives true when it wasn't there before, e.g if seen.tryAdd(p) { ...the first time... }
-    tryAdd :: method * (value: T) -> bool {
+    tryAdd :: * (value: T) -> bool {
         hash := value.hash();
         if self.findSlot(value, hash) != -1 { return false; }
         if (self.count + 1) * 10 > self.slots.count * 7 {
@@ -39,16 +40,16 @@ Set :: struct <T> {
         return true;
     }
 
-    contains :: method (value: T) -> bool {
+    contains :: (value: T) -> bool {
         return self.has(value);
     }
 
-    has :: method (value: T) -> bool {
+    has :: (value: T) -> bool {
         return self.findSlot(value, value.hash()) != -1;
     }
 
     // Removes the value. Returns false if it was not there. The other values keep their order
-    remove :: method * (value: T) -> bool {
+    remove :: * (value: T) -> bool {
         slot := self.findSlot(value, value.hash());
         if slot == -1 { return false; }
         index := self.slots[slot] - 1;
@@ -59,12 +60,12 @@ Set :: struct <T> {
         return true;
     }
 
-    isEmpty :: method () -> bool {
+    isEmpty :: () -> bool {
         return self.count == 0;
     }
 
     // Makes room for 'count' values, so that adding them doesn't need to allocate
-    reserve :: method * (count: i64) {
+    reserve :: * (count: i64) {
         capacity: i64 = 8;
         while capacity * 7 < count * 10 {
             capacity *= 2;
@@ -78,7 +79,7 @@ Set :: struct <T> {
     }
 
     // Removes all the values, but keeps the memory
-    clear :: method * () {
+    clear :: * () {
         self.values.clear();
         self.hashes.clear();
         self.count = 0;
@@ -88,7 +89,7 @@ Set :: struct <T> {
     }
 
     // Gives back the memory of the set. The set is empty afterwards
-    free :: method * () {
+    free :: * () {
         self.values.free();
         self.hashes.free();
         self.slots.free();
@@ -96,12 +97,12 @@ Set :: struct <T> {
     }
 
     // The collection protocol: for x in set, print, and a set where a []T is wanted
-    elements :: method () -> []T {
+    elements :: () -> []T {
         return self.values.elements();
     }
 
     // The slot of the value, or -1 if it is not there
-    findSlot :: method (value: T, hash: u64) -> i64 {
+    findSlot :: (value: T, hash: u64) -> i64 {
         if self.slots.count == 0 {
             return -1;
         }
@@ -117,7 +118,7 @@ Set :: struct <T> {
         return -1;
     }
 
-    placeValue :: method * (index: i64) {
+    placeValue :: * (index: i64) {
         mask := (self.slots.count - 1) as u64;
         slot := (self.hashes[index] & mask) as i64;
         while self.slots[slot] != 0 {
@@ -127,7 +128,7 @@ Set :: struct <T> {
     }
 
     // Puts every value in a slot again, in a table of 'capacity' slots
-    rebuildSlots :: method * (capacity: i64) {
+    rebuildSlots :: * (capacity: i64) {
         self.keepAllocator();
         self.slots.clear();
         self.slots.reserve(capacity);
@@ -140,27 +141,10 @@ Set :: struct <T> {
     }
 
     // The allocator of the set's first memory, which all of its lists use
-    keepAllocator :: method * () {
+    keepAllocator :: * () {
         if self.allocator == null { self.allocator = currentAllocator(); }
         self.values.allocator = self.allocator;
         self.hashes.allocator = self.allocator;
         self.slots.allocator  = self.allocator;
     }
-}
-
-//
-// A set of a list, an array or a slice: methods on slices, which the slice methods of std/prelude/slices.sd can't be, as
-// that file is below the collections
-//
-
-// A set of the elements: each one once, in the order they first come, e.g present := points.toSet(), so present.has(p)
-// is fast. The elements have a method hash, and a struct has one made of its members (collections/set.sd)
-toSet :: method <T>(elements: []T, allocator: Allocator = null) -> Set<T> {
-    result: Set<T>;
-    result.allocator = allocator;
-    result.reserve(elements.count);
-    for element in elements {
-        result.add(element);
-    }
-    return result;
 }

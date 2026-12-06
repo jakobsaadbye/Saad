@@ -42,40 +42,40 @@ Time :: struct {
     offset:      i32;  // Of the zone it is shown in, in seconds east of UTC, e.g 3600 for +01:00
 
     // The parts of the date and the clock, in the zone of the time
-    year :: method () -> int {
+    year :: () -> int {
         y, _, _ := civilFromDays(self.days());
         return y as int;
     }
-    month :: method () -> int {    // 1 to 12
+    month :: () -> int {    // 1 to 12
         _, m, _ := civilFromDays(self.days());
         return m as int;
     }
-    day :: method () -> int {      // 1 to 31
+    day :: () -> int {      // 1 to 31
         _, _, d := civilFromDays(self.days());
         return d as int;
     }
-    hour   :: method () -> int { return (self.secondOfDay() / 3600) as int; }
-    minute :: method () -> int { return (self.secondOfDay() % 3600 / 60) as int; }
-    second :: method () -> int { return (self.secondOfDay() % 60) as int; }
-    nanosecond :: method () -> int { return self.nanoseconds as int; }
+    hour   :: () -> int { return (self.secondOfDay() / 3600) as int; }
+    minute :: () -> int { return (self.secondOfDay() % 3600 / 60) as int; }
+    second :: () -> int { return (self.secondOfDay() % 60) as int; }
+    nanosecond :: () -> int { return self.nanoseconds as int; }
 
-    weekday :: method () -> Weekday {
+    weekday :: () -> Weekday {
         // January 1, 1970 was a thursday
         return ((self.days() % 7 + 11) % 7) as Weekday;
     }
 
     // The day of the year, 1 to 366
-    yearDay :: method () -> int {
+    yearDay :: () -> int {
         y, _, _ := civilFromDays(self.days());
         return (self.days() - daysFromCivil(y, 1, 1) + 1) as int;
     }
 
     // Seconds since January 1, 1970 UTC
-    unix :: method () -> i64 { return self.seconds; }
-    unixMilli :: method () -> i64 { return self.seconds * 1000 + (self.nanoseconds / 1000000) as i64; }
+    unix :: () -> i64 { return self.seconds; }
+    unixMilli :: () -> i64 { return self.seconds * 1000 + (self.nanoseconds / 1000000) as i64; }
 
     // The time after the duration, which can be negative
-    add :: method (d: Duration) -> Time {
+    add :: (d: Duration) -> Time {
         total := self.nanoseconds as i64 + d % Second;
         t := *self;
         t.seconds = self.seconds + d / Second + floorDiv(total, Second);
@@ -84,13 +84,13 @@ Time :: struct {
     }
 
     // The duration from u to the time, e.g end.sub(start)
-    sub :: method (u: Time) -> Duration {
+    sub :: (u: Time) -> Duration {
         return (self.seconds - u.seconds) * Second + (self.nanoseconds - u.nanoseconds) as i64;
     }
 
     // The date that many years, months and days later, at the same clock, e.g t.addDate(0, 1, 0) for a month later.
     // Like Go, October 31 and a month is December 1, as November 31 is
-    addDate :: method (years: int, months: int, days: int) -> Time {
+    addDate :: (years: int, months: int, days: int) -> Time {
         y, m, d := civilFromDays(self.days());
         t := date(y as int + years, m as int + months, d as int + days, 0, 0, 0, 0, self.offset as int);
         t.seconds += self.secondOfDay();
@@ -98,36 +98,36 @@ Time :: struct {
         return t;
     }
 
-    before :: method (u: Time) -> bool { return self.compare(u) < 0; }
-    after  :: method (u: Time) -> bool { return self.compare(u) > 0; }
+    before :: (u: Time) -> bool { return self.compare(u) < 0; }
+    after  :: (u: Time) -> bool { return self.compare(u) > 0; }
     // The same instant, also in different zones. == also compares the zones
-    equal  :: method (u: Time) -> bool { return self.compare(u) == 0; }
+    equal  :: (u: Time) -> bool { return self.compare(u) == 0; }
 
     // -1 when the time is before u, 0 when it is the same instant, and 1 when it is after
-    compare :: method (u: Time) -> int {
+    compare :: (u: Time) -> int {
         if self.seconds != u.seconds { if self.seconds < u.seconds { return -1; } return 1; }
         if self.nanoseconds != u.nanoseconds { if self.nanoseconds < u.nanoseconds { return -1; } return 1; }
         return 0;
     }
 
-    isZero :: method () -> bool { return self.seconds == 0 && self.nanoseconds == 0; }
+    isZero :: () -> bool { return self.seconds == 0 && self.nanoseconds == 0; }
 
     // The same instant, shown in UTC
-    utc :: method () -> Time {
+    utc :: () -> Time {
         t := *self;
         t.offset = 0;
         return t;
     }
 
     // The same instant, shown in the zone that many seconds east of UTC, e.g t.inOffset(2 * 3600) for +02:00
-    inOffset :: method (seconds: int) -> Time {
+    inOffset :: (seconds: int) -> Time {
         t := *self;
         t.offset = seconds as i32;
         return t;
     }
 
     // The start of the day of the time, in its zone
-    startOfDay :: method () -> Time {
+    startOfDay :: () -> Time {
         t := *self;
         t.seconds = self.seconds - self.secondOfDay();
         t.nanoseconds = 0;
@@ -144,7 +144,7 @@ Time :: struct {
     //     -07:00 -0700 -07  the offset    Z07:00 Z0700 Z07          Z for UTC, or the offset
     //
     // e.g t.format("2006-01-02 15:04") or t.format(time.RFC3339). The text is allocated with malloc
-    format :: method (layout: string) -> string {
+    format :: (layout: string) -> string {
         y, mo, d := civilFromDays(self.days());
         out: Text;
         i := 0;
@@ -193,16 +193,16 @@ Time :: struct {
     }
 
     // The time as RFC 3339 text, with the fraction of a second when there is one, e.g 2026-11-02T10:15:00.5+01:00
-    toString :: method () -> string {
+    toString :: () -> string {
         return self.format("2006-01-02T15:04:05.999999999Z07:00");
     }
 
     // Days since January 1, 1970, in the zone of the time
-    days :: method () -> i64 {
+    days :: () -> i64 {
         return floorDiv(self.seconds + self.offset as i64, 86400);
     }
 
-    secondOfDay :: method () -> i64 {
+    secondOfDay :: () -> i64 {
         return floorMod(self.seconds + self.offset as i64, 86400);
     }
 }
@@ -426,12 +426,12 @@ hour12 :: (hour: int) -> i64 {
 Text :: struct {
     bytes: [..]u8;
 
-    add :: method * (s: string) {
+    add :: * (s: string) {
         for c in s { self.bytes.add(c as u8); }
     }
 
     // At least width digits, with zeros in front
-    number :: method * (value: i64, width: int) {
+    number :: * (value: i64, width: int) {
         v := value;
         if v < 0 {
             self.bytes.add('-');
@@ -450,7 +450,7 @@ Text :: struct {
 
     // A fraction of a second with that many digits. With trim, the zeros at its end are left out, and the dot too when
     // nothing is left
-    fraction :: method * (nanoseconds: i32, digits: int, trim: bool) {
+    fraction :: * (nanoseconds: i32, digits: int, trim: bool) {
         n := digits;
         if n > 9 { n = 9; }
         value := nanoseconds as i64;
@@ -467,7 +467,7 @@ Text :: struct {
     }
 
     // The fraction of a unit, e.g .5 of 1500 ms, without zeros at its end
-    decimals :: method * (rest: i64, unit: i64) {
+    decimals :: * (rest: i64, unit: i64) {
         if rest == 0 { return; }
         digits := 0;
         size := unit;
@@ -485,7 +485,7 @@ Text :: struct {
     }
 
     // An offset as +01:00, +0100 or +01, or Z for UTC
-    zone :: method * (offset: i32, z: bool, colon: bool, minutes: bool) {
+    zone :: * (offset: i32, z: bool, colon: bool, minutes: bool) {
         if z && offset == 0 {
             self.bytes.add('Z');
             return;
@@ -504,7 +504,7 @@ Text :: struct {
         }
     }
 
-    toString :: method () -> string {
+    toString :: () -> string {
         s: string;
         s.data = mem.allocate(self.bytes.count + 1) as *u8;
         for b, i in self.bytes { s.data[i] = b; }
@@ -519,7 +519,7 @@ Reader :: struct {
     text: string;
     at:   int;
 
-    eat :: method * (c: u8) -> bool {
+    eat :: * (c: u8) -> bool {
         if self.at < self.text.len as int && self.text[self.at] == c {
             self.at += 1;
             return true;
@@ -528,7 +528,7 @@ Reader :: struct {
     }
 
     // A number of exactly that many digits, or -1
-    digits :: method * (count: int) -> i64 {
+    digits :: * (count: int) -> i64 {
         value: i64 = 0;
         for i in 0..count {
             if self.at >= self.text.len as int { return -1; }

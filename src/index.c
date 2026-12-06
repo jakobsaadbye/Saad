@@ -199,6 +199,7 @@ static char *signature_of(AstFunctionDefn *func) {
     for (int i = 0; i < func->parameters.count; i++) {
         AstIdentifier *param = ((AstIdentifier **)func->parameters.items)[i];
         if (i > 0) sb_append(&sb, ", ");
+        if (i == 0 && func->is_given_method) { sb_append(&sb, "self: *Self"); continue; }   // Of each type that implements it
         sb_append(&sb, "%s", parameter_text(param));
     }
     sb_append(&sb, ")");
@@ -285,6 +286,8 @@ int index_identifier(AstIdentifier *ident) {
     }
     AstFunctionDefn *func = function_of(ident);
     if (func && func->is_method && func->receiver_struct) owner = func->receiver_struct->identifier;
+    // A method of an interface with a body is the interface's, whichever type it was made for
+    if (func && func->is_given_method && func->self_struct) owner = func->self_struct->identifier;
     if (owner) {
         int container = index_identifier(owner);
         ((IndexSymbol *)program_index.symbols.items)[id].container = container;
@@ -486,6 +489,8 @@ static void index_struct_declarations(AstIdentifier *struct_ident, AstStruct *no
     for (int i = 0; i < methods.count; i++) {
         AstIdentifier *method = ((AstIdentifier **)methods.items)[i];
         int id = index_identifier(method);
+        AstFunctionDefn *func = function_of(method);
+        if (func && func->is_given_method) continue;   // Of the interface that gives it (index_identifier)
         if (id >= 0) ((IndexSymbol *)program_index.symbols.items)[id].container = owner;
         index_parameters(method);
     }

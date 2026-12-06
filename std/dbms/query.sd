@@ -41,7 +41,7 @@ Query :: struct <T> {
     failure:    string;         // A mistake in making the query, given by all, first, count and exists
 
     // Only the rows that the condition is true for. More conditions are joined with AND
-    where :: method (condition: Expr<(T) -> bool>) -> Query<T> {
+    where :: (condition: Expr<(T) -> bool>) -> Query<T> {
         q := self.copy();
         if q.selection != null && q.failure == "" {
             q.failure = "where after select isn't supported. Put the where before the select";
@@ -51,28 +51,28 @@ Query :: struct <T> {
     }
 
     // Sorted by the value, from the smallest. A second orderBy sorts the rows that the first one finds equal
-    orderBy :: method <K> (by: Expr<(T) -> K>) -> Query<T> {
+    orderBy :: <K> (by: Expr<(T) -> K>) -> Query<T> {
         q := self.copy();
         q.orderings.add(Ordering{by.root, false});
         return q;
     }
 
     // Sorted by the value, from the largest
-    orderByDescending :: method <K> (by: Expr<(T) -> K>) -> Query<T> {
+    orderByDescending :: <K> (by: Expr<(T) -> K>) -> Query<T> {
         q := self.copy();
         q.orderings.add(Ordering{by.root, true});
         return q;
     }
 
     // At most n rows
-    limit :: method (n: i64) -> Query<T> {
+    limit :: (n: i64) -> Query<T> {
         q := self.copy();
         q.take = n;
         return q;
     }
 
     // Without the first n rows
-    offset :: method (n: i64) -> Query<T> {
+    offset :: (n: i64) -> Query<T> {
         q := self.copy();
         q.skip = n;
         return q;
@@ -81,7 +81,7 @@ Query :: struct <T> {
     // Rows of only some columns, or values made of them, e.g u => {name: u.name, nextYear: u.age + 1}, which gives a
     // [..]struct { name: string; nextYear: int; }, u => Summary{name: u.name, ...}, which gives a [..]Summary, or
     // u => u.name, which gives a [..]string. They aren't tracked. A field of a struct that isn't given keeps its default
-    select :: method <U> (f: Expr<(T) -> U>) -> Query<U> {
+    select :: <U> (f: Expr<(T) -> U>) -> Query<U> {
         q: Query<U>;
         q.context    = self.context;
         q.table      = self.table;
@@ -103,7 +103,7 @@ Query :: struct <T> {
 
     // The rows. When the table has a key and nothing is selected, they are tracked like the rows of all of the table.
     // Don't add to the list then, as its rows can move
-    all :: method () -> ([..]T, error) {
+    all :: () -> ([..]T, error) {
         rows, err := self.fetch();
         if err == null && self.isTracked() {
             for i in 0..rows.count {
@@ -115,7 +115,7 @@ Query :: struct <T> {
 
     // The first row, or null when there are none. It is made with the allocator of the connection, and tracked like the
     // rows of all
-    first :: method () -> (*T, error) {
+    first :: () -> (*T, error) {
         q := self.limit(1);
         rows, err := q.fetch();
         if err != null || rows.count == 0 {
@@ -132,7 +132,7 @@ Query :: struct <T> {
     }
 
     // The rows, without tracking them
-    fetch :: method () -> ([..]T, error) {
+    fetch :: () -> ([..]T, error) {
         none: [..]T;
         sql, args, err := self.toSql();
         if err != null { return none, err; }
@@ -160,7 +160,7 @@ Query :: struct <T> {
     }
 
     // The number of rows
-    count :: method () -> (i64, error) {
+    count :: () -> (i64, error) {
         sql, args, err := self.toSql();
         if err != null { return 0, err; }
         counting := fmt.sprint("SELECT count(*) FROM (%) AS rows", sql);
@@ -171,28 +171,28 @@ Query :: struct <T> {
     }
 
     // The sum of a value of the rows, e.g db.posts.sum(p => p.views). 0 when there are no rows
-    sum :: method <K> (f: Expr<(T) -> K>) -> (K, error) {
+    sum :: <K> (f: Expr<(T) -> K>) -> (K, error) {
         return self.aggregate<K>("coalesce(sum(\"value\"), 0)", f);
     }
 
     // The smallest of a value of the rows, e.g db.posts.min(p => p.createdAt). The zero value when there are no rows
-    min :: method <K> (f: Expr<(T) -> K>) -> (K, error) {
+    min :: <K> (f: Expr<(T) -> K>) -> (K, error) {
         return self.aggregate<K>("min(\"value\")", f);
     }
 
     // The largest of a value of the rows. The zero value when there are no rows
-    max :: method <K> (f: Expr<(T) -> K>) -> (K, error) {
+    max :: <K> (f: Expr<(T) -> K>) -> (K, error) {
         return self.aggregate<K>("max(\"value\")", f);
     }
 
     // The average of a value of the rows, e.g db.posts.average(p => p.views). 0 when there are no rows
-    average :: method <K> (f: Expr<(T) -> K>) -> (f64, error) {
+    average :: <K> (f: Expr<(T) -> K>) -> (f64, error) {
         return self.aggregate<f64>("coalesce(avg(\"value\"), 0)::double precision", f);
     }
 
     // An aggregate of SQL over the values that f gives of the rows, which are the column "value"
     @private
-    aggregate :: method <V, K> (of: string, f: Expr<(T) -> K>) -> (V, error) {
+    aggregate :: <V, K> (of: string, f: Expr<(T) -> K>) -> (V, error) {
         values := self.select(f);
         values.single = true;
         sql, args, err := values.toSql();
@@ -208,7 +208,7 @@ Query :: struct <T> {
     }
 
     // True when there is a row
-    exists :: method () -> (bool, error) {
+    exists :: () -> (bool, error) {
         sql, args, err := self.toSql();
         if err != null { return false, err; }
         asking := fmt.sprint("SELECT EXISTS (%)", sql);
@@ -219,7 +219,7 @@ Query :: struct <T> {
     }
 
     // The SQL of the query, and its parameters
-    toSql :: method () -> (string, [..]any, error) {
+    toSql :: () -> (string, [..]any, error) {
         sql, args, err, joins := self.sqlWith(false);
         if err == "" && joins > 0 {
             // A relation is joined or a subquery made, so the columns are written with their table, e.g t0."title"
@@ -234,7 +234,7 @@ Query :: struct <T> {
     }
 
     // The SQL, the parameters, the error and the number of joins. 'qualified' writes the columns as t0."title"
-    sqlWith :: method (qualified: bool) -> (string, [..]any, string, int) {
+    sqlWith :: (qualified: bool) -> (string, [..]any, string, int) {
         aliases := 0;
         w: SqlWriter;
         w.table     = self.table;
@@ -303,14 +303,14 @@ Query :: struct <T> {
         return sql.toString(), w.args, "", aliases;
     }
 
-    copy :: method () -> Query<T> {
+    copy :: () -> Query<T> {
         q := *self;
         q.conditions = copyList(self.conditions);
         q.orderings  = copyList(self.orderings);
         return q;
     }
 
-    isTracked :: method () -> bool {
+    isTracked :: () -> bool {
         return self.selection == null && self.table.key != "" && self.context.track;
     }
 }
@@ -378,7 +378,7 @@ SqlWriter :: struct {
     qualified: bool;           // The columns are written with their table, e.g t0."title", as there are joins
     err:       string;
 
-    write :: method * (node: *ExprNode) {
+    write :: * (node: *ExprNode) {
         if self.err != "" { return; }
         switch node.kind {
             case .parameter {
@@ -415,7 +415,7 @@ SqlWriter :: struct {
         }
     }
 
-    writeMember :: method * (node: *ExprNode) {
+    writeMember :: * (node: *ExprNode) {
         // The length of a text column, e.g u.name.len
         if node.left.kind == .member && node.name == "len" && isText(node.left) {
             self.sb.addString("length(");
@@ -451,7 +451,7 @@ SqlWriter :: struct {
 
     // The row of a parameter: of the lambda of a subquery, or of a query around it, or the rows of the query
     @private
-    rowOf :: method * (parameter: string) -> Row {
+    rowOf :: * (parameter: string) -> Row {
         if self.outer != null && parameter != self.parameter {
             return self.outer.rowOf(parameter);
         }
@@ -460,7 +460,7 @@ SqlWriter :: struct {
 
     // The row of a relation to one row, e.g of p.author() or c.post().author(). Its join is added the first time
     @private
-    rowOfCall :: method * (call: *ExprNode) -> (Row, bool) {
+    rowOfCall :: * (call: *ExprNode) -> (Row, bool) {
         none: Row;
         if call.args.count != 0 {
             self.fail(fmt.sprint("% of a query is a relation, which has no arguments", call.name));
@@ -507,7 +507,7 @@ SqlWriter :: struct {
     }
 
     // If the call is of a relation to the rows that refer to a row, e.g a.posts(), maybe narrowed, e.g a.posts().where(...)
-    isManyRelation :: method * (call: *ExprNode) -> bool {
+    isManyRelation :: * (call: *ExprNode) -> bool {
         node := call;
         while node != null && node.kind == .call && isQueryStep(node.name) { node = node.left; }
         if node == null || node.kind != .call || node.args.count != 0 { return false; }
@@ -531,7 +531,7 @@ SqlWriter :: struct {
     }
 
     // The table of the row of a chain of relations to one row, without joining it, e.g authors of p.author()
-    oneRelationTable :: method * (call: *ExprNode) -> (TableInfo, bool) {
+    oneRelationTable :: * (call: *ExprNode) -> (TableInfo, bool) {
         none: TableInfo;
         table := self.table;
         if call.left.kind == .parameter {
@@ -550,7 +550,7 @@ SqlWriter :: struct {
 
     // A subquery of the rows of a relation: 'node' is the call that gives a value of them, e.g count() of
     // a.posts().where(p => ...).count(). For first(), 'member' is the column of the first row that is the value
-    writeSubquery :: method * (node: *ExprNode, member: string) {
+    writeSubquery :: * (node: *ExprNode, member: string) {
         // The steps from the relation, e.g where and orderBy, and the relation, e.g posts of a.posts()
         steps: [..]*ExprNode;
         relationCall := node.left;
@@ -653,12 +653,12 @@ SqlWriter :: struct {
         rest.free();
     }
 
-    newAlias :: method * () -> string {
+    newAlias :: * () -> string {
         *self.aliases += 1;
         return fmt.sprint("t%", *self.aliases);
     }
 
-    tableOf :: method * (relation: Relation, name: string) -> (TableInfo, bool) {
+    tableOf :: * (relation: Relation, name: string) -> (TableInfo, bool) {
         other, known := self.context.tableNamed(relation.table);
         if !known {
             self.fail(fmt.sprint("The table % of the relation % isn't known. database.open registers the tables", relation.table, name));
@@ -666,7 +666,7 @@ SqlWriter :: struct {
         return other, known;
     }
 
-    writeBinary :: method * (node: *ExprNode) {
+    writeBinary :: * (node: *ExprNode) {
         // == null and != null are IS NULL and IS NOT NULL
         if node.op == "==" || node.op == "!=" {
             other: *ExprNode = null;
@@ -702,7 +702,7 @@ SqlWriter :: struct {
         self.sb.addChar(')');
     }
 
-    writeCall :: method * (node: *ExprNode) {
+    writeCall :: * (node: *ExprNode) {
         // A value of the rows of a relation, e.g a.posts().count() or a.posts().sum(p => p.views)
         if node.left != null && isAggregate(node.name) && self.isManyRelation(node.left) {
             self.writeSubquery(node, "");
@@ -759,7 +759,7 @@ SqlWriter :: struct {
         self.failCall(node);
     }
 
-    failCall :: method * (node: *ExprNode) {
+    failCall :: * (node: *ExprNode) {
         if partType(node.left) != null && !isText(node.left) && !partType(node.left).is<time.Time>() {
             self.fail(fmt.sprint("The method % of a % can't be made into SQL. Only methods of texts and times can: startsWith(s), endsWith(s), indexOf(s), toLower(), toUpper(), and after(t), before(t) and equal(t)", node.name, partType(node.left).name));
             return;
@@ -767,7 +767,7 @@ SqlWriter :: struct {
         self.fail(fmt.sprint("The method % can't be made into SQL. These can: startsWith(s), endsWith(s), indexOf(s), toLower(), toUpper(), and after(t), before(t) and equal(t) of times", node.name));
     }
 
-    fail :: method * (message: string) {
+    fail :: * (message: string) {
         if self.err == "" { self.err = message; }
     }
 }

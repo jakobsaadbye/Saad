@@ -3,7 +3,7 @@ Map :: struct <K, V> {
     values: [..]V;
     count:  int;
 
-    get :: method (key: K, fallback: V) -> V {
+    get :: (key: K, fallback: V) -> V {
         for i in 0..self.keys.count {
             if self.keys[i] == key {
                 return self.values[i];
@@ -12,11 +12,11 @@ Map :: struct <K, V> {
         return fallback;
     }
 
-    has :: method (key: K) -> bool {
+    has :: (key: K) -> bool {
         return self.indexOf(key) != -1;
     }
 
-    indexOf :: method (key: K) -> int {
+    indexOf :: (key: K) -> int {
         for i in 0..self.keys.count {
             if self.keys[i] == key {
                 return i;
@@ -25,7 +25,7 @@ Map :: struct <K, V> {
         return -1;
     }
 
-    set :: method * (key: K, value: V) {
+    set :: * (key: K, value: V) {
         index := self.indexOf(key);
         if index != -1 {
             self.values[index] = value;

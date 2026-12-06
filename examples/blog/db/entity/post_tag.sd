@@ -10,7 +10,7 @@ PostTag :: struct {
     @Hidden dbLink: dbms.Link;
 
     // post_tags_post_id_fkey
-    post :: method () -> (*Post, error) {
+    post :: () -> (*Post, error) {
         return dbms.related<Post>(self.dbLink, "posts", "id", self.postId);
     }
 }

@@ -2,7 +2,7 @@
 // expect-error: Cannot change Squares[...], as Squares only has an 'index' method to read it
 
 Squares :: struct {
-    index :: method (i: int) -> int {
+    index :: (i: int) -> int {
         return i * i;
     }
 }

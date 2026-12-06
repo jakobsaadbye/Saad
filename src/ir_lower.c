@@ -1121,6 +1121,14 @@ static Value convert_aggregate(Lowerer *L, Value value, Type *to, Ast *site) {
         return make_interface_value(L, value, (TypeStruct *) to, site);
     }
 
+    // A value of an interface as one it implements: the same value and table, as the methods of the wanted interface are
+    // the first of the table (is_sub_interface)
+    if (is_interface_type(to) && is_interface_type(from)) {
+        value = value_to_place(L, value);
+        value.type = to;
+        return value;
+    }
+
     if (is_optional_type(to) && !is_optional_type(from)) {
         return wrap_in_optional(L, value, to, site);
     }

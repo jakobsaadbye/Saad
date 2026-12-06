@@ -8,7 +8,7 @@ Vec2 :: struct {
 Body :: struct {
     pos: Vec2;
 
-    nudge :: method () {
+    nudge :: () {
         self.pos.x += 1;
     }
 }

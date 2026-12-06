@@ -3,14 +3,14 @@
 
 Counter :: struct {
     count: int;
-    add :: method * () { self.count += 1; }
+    add :: * () { self.count += 1; }
 }
 
 Holder :: struct {
     counter: *Counter;
 
     // Not 'method *', but it may change the counter it points to
-    bump :: method () {
+    bump :: () {
         self.counter.add();
     }
 }

@@ -24,7 +24,11 @@ typedef struct Parser {
     bool reported_error;
 
     int split_shift_right_token; // Index + 1 of a '>>' token whose first '>' has been eaten as the end of a list of type arguments e.g List<List<int>>. 0 if none
+    AstExtend *current_extend;      // Set while parsing the body of an extend block
+    AstExtend *reparse_extend;      // Set when parsing an instance of a generic method of an extend block
     AstStruct *reparse_self_struct; // Set when parsing an instance of a generic method that was declared inside this struct
+    bool       implicit_method;     // The value of a constant directly in a struct: a function there is a method, e.g length :: () -> f64
+    bool       next_is_static;      // @static came before the declaration: a function of the type, not a method
 
     // The prelude in std/prelude is imported by every file without an import. Its files are in layers, and a file only
     // imports the layers below it (see docs/standard_library.md):
@@ -58,6 +62,7 @@ typedef struct Parser {
     DynamicArray namespaces; // of *Namespace. All the namespaces found in the project and the standard library
     DynamicArray thread_locals; // of *AstIdentifier. The global variables with @threadLocal, laid out in the block of each thread
     DynamicArray operators;            // of *AstFunctionDefn. The operators of the program, e.g operator + :: (a: Vector2, b: Vector2) -> Vector2
+    DynamicArray implementing_extends; // of *AstExtend. The extend blocks with @implements(...)
     DynamicArray attributed_functions; // of *AstIdentifier. The functions with attribute values, e.g @Route("/posts"). See attributedFunctions()
     char *builtin_string_file_path;
 
@@ -95,6 +100,9 @@ TypeStruct     *generate_struct_type_with_data_and_count(Parser *parser, Type *t
 TypeStruct     *generate_struct_for_slice(Parser *parser, Type *type_data);
 AstFunctionDefn *reparse_generic_function(Parser *parser, AstFunctionDefn *generic, AstBlock *scope);
 AstFunctionDefn *reparse_short_lambda(Parser *parser, AstFunctionDefn *lambda, AstBlock *scope);
+bool            is_collections_file(Parser *parser, const char *file_path);
+bool            reparse_type_list(Parser *parser, int token_index, AstBlock *scope, AstFile *file, DynamicArray *types);
+Type           *reparse_extend_target(Parser *parser, AstExtend *extend, AstBlock *scope);
 bool            reparse_default_values(Parser *parser, AstDeclaration *generic_decl, AstBlock *scope, DynamicArray *values);
 AstDeclaration *reparse_struct_constant(Parser *parser, AstDeclaration *generic_decl, AstBlock *scope);
 TypeStruct     *generate_empty_struct_type(Parser *parser, char *name);

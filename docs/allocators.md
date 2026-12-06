@@ -19,9 +19,9 @@ allocators of the namespace can use all of the prelude. A new allocator goes in 
 
 ```odin
 Allocator :: interface {
-    allocate   :: method * (size: i64, align: i64) -> *void;                          // null when there is no memory
-    resize     :: method * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void;   // can move it
-    deallocate :: method * (memory: *void, size: i64, align: i64);
+    allocate   :: * (size: i64, align: i64) -> *void;                          // null when there is no memory
+    resize     :: * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void;   // can move it
+    deallocate :: * (memory: *void, size: i64, align: i64);
 }
 ```
 
@@ -83,7 +83,7 @@ Pool :: struct {
     chunks:    *Chunk;         // The chunks, newest first
     inUse:     i64;
 
-    allocate :: method * (size: i64, align: i64) -> *void {
+    allocate :: * (size: i64, align: i64) -> *void {
         if size > self.blockSize || align > 8 { panic("A pool was asked for a block bigger than its blockSize"); }
         self.inUse += 1;
         if self.freeList != null {                       // a block that was given back
@@ -96,19 +96,19 @@ Pool :: struct {
     }
 
     // A block can't grow: it is blockSize bytes
-    resize :: method * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
+    resize :: * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
         if newSize > self.blockSize { panic("A block of a pool can't grow over the blockSize of the pool"); }
         return memory;
     }
 
-    deallocate :: method * (memory: *void, size: i64, align: i64) {
+    deallocate :: * (memory: *void, size: i64, align: i64) {
         block := memory as *FreeBlock;                   // the block holds the next free one
         block.next = self.freeList;
         self.freeList = block;
         self.inUse -= 1;
     }
 
-    free :: method * () { ... }                          // gives back all the chunks to inner
+    free :: * () { ... }                          // gives back all the chunks to inner
 }
 ```
 
@@ -121,15 +121,15 @@ Counting :: struct {
     inner: Allocator;
     bytes: i64;
 
-    allocate :: method * (size: i64, align: i64) -> *void {
+    allocate :: * (size: i64, align: i64) -> *void {
         self.bytes += size;
         return resizeMemory(self.inner, null, 0, size, align);
     }
-    resize :: method * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
+    resize :: * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
         self.bytes += newSize - oldSize;
         return resizeMemory(self.inner, memory, oldSize, newSize, align);
     }
-    deallocate :: method * (memory: *void, size: i64, align: i64) {
+    deallocate :: * (memory: *void, size: i64, align: i64) {
         self.bytes -= size;
         resizeMemory(self.inner, memory, size, 0, align);
     }

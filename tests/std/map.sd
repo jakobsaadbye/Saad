@@ -5,7 +5,7 @@ Point :: struct {
     y: int;
 
     // A struct can be a key once it has a hash method. == compares the members
-    hash :: method () -> u64 {
+    hash :: () -> u64 {
         return hashCombine(self.x.hash(), self.y.hash());
     }
 }

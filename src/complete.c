@@ -203,6 +203,9 @@ static Type *value_type_of(Type *type) {
 
 // The member of a value of the type, e.g a field or a method
 int find_embedded_path(Typer *typer, TypeStruct *type, const char *name, AstIdentifier **path, Ast *site); // typer.c
+DynamicArray *implemented_interfaces(Typer *typer, TypeStruct *holder, Type *self_type); // typer.c
+bool implements_collection_interface(Typer *typer, TypeStruct *type, const char *name); // typer.c
+const char *interface_giving(Typer *typer, const char *name); // typer.c
 
 static AstIdentifier *member_of(Typer *typer, Type *type, const char *name) {
     type = value_type_of(type);
@@ -294,6 +297,14 @@ static Type *struct_of_unchecked_type(AstBlock *scope, Type *type) {
     return named->type;   // A value or a pointer has the same members
 }
 
+// If the struct implements the interface of the prelude, e.g Iterable, through @implements. Of a generic struct that
+// isn't an instance, e.g List<T> written in the text, its @implements is enough
+static bool struct_implements(Typer *typer, TypeStruct *type, const char *name) {
+    AstStruct *node = type->node;
+    if (node->type_params.count > 0) return node->implements_token_index != 0;
+    return implements_collection_interface(typer, type, name);
+}
+
 // The type of the elements of a slice, a fixed array or a collection (a struct with elements()), e.g the int of List<int>,
 // for the methods on slices, which they all have. NULL for other types
 static Type *element_type_of(Typer *typer, Type *type) {
@@ -302,8 +313,7 @@ static Type *element_type_of(Typer *typer, Type *type) {
     if (type->kind == TYPE_ARRAY) return ((TypeArray *)type)->elem_type;
     if (type->kind != TYPE_STRUCT || is_optional_type(type)) return NULL;
     AstStruct *node = ((TypeStruct *)type)->node;
-    bool is_collection = get_struct_method(node, "elements") || (node->generic_struct && get_struct_method(node->generic_struct, "elements"));
-    if (!is_collection) return NULL;
+    if (!struct_implements(typer, (TypeStruct *)type, "Iterable")) return NULL;
     AstIdentifier *elements = get_struct_method(node, "elements");
     if (elements && elements->type && elements->type->kind == TYPE_FUNCTION) {
         Segment call = { .call = true };
@@ -572,6 +582,30 @@ static void add_embedded_members(TypeStruct *type, DynamicArray *seen, int depth
     }
 }
 
+// The methods with a body of the interfaces that the type implements, e.g greet of Named, after its own: the doc says
+// which interface gives it
+static void add_given_methods(Typer *typer, TypeStruct *holder, Type *self_type, DynamicArray *seen) {
+    if (holder->node->type_params.count > 0) return;
+    DynamicArray *interfaces = implemented_interfaces(typer, holder, self_type);
+    for (int i = 0; i < interfaces->count; i++) {
+        TypeStruct *iface = ((TypeStruct **)interfaces->items)[i];
+        AstStruct  *node  = iface->node->generic_struct ? iface->node->generic_struct : iface->node;
+        for (int j = 0; j < node->inside_methods.count; j++) {
+            AstDeclaration *decl = ((AstDeclaration **)node->inside_methods.items)[j];
+            if (decl->values.count != 1) continue;
+            AstExpr *value = ((AstExpr **)decl->values.items)[0];
+            if (value->head.kind != AST_FUNCTION_DEFN || !((AstFunctionDefn *)value)->is_given_method) continue;
+            AstIdentifier *ident = ((AstIdentifier **)decl->idents.items)[0];
+            if (already_added(seen, ident->name)) continue;
+            StringBuilder sb = sb_init(64);
+            sb_append(&sb, "A method of %s, which %s implements", node->identifier->name, type_to_str(self_type));
+            item_doc_prefix = sb_to_string(&sb);
+            add_identifier(ident);
+            item_doc_prefix = NULL;
+        }
+    }
+}
+
 static void add_members(Typer *typer, Type *type) {
     DynamicArray seen = da_init(32, sizeof(char *));
     type = value_type_of(type);
@@ -591,14 +625,19 @@ static void add_members(Typer *typer, Type *type) {
 
         // A collection, e.g a List, has the methods on slices too, e.g xs.filter(f), which work on its elements(). The doc
         // says so, as they aren't methods of the collection itself
+        add_given_methods(typer, (TypeStruct *)type, type, &seen);
         if (element_type_of(typer, type)) {
+            bool sequence = struct_implements(typer, (TypeStruct *)type, "Sequence");
             for (int i = 0; i < typer->slice_methods.count; i++) {
                 AstFunctionDefn *method = ((AstFunctionDefn **)typer->slice_methods.items)[i];
-                if (method->identifier && !already_added(&seen, method->identifier->name)) {
-                    item_doc_prefix = "A method of slices: it works on the elements of the collection, the slice its elements() gives";
-                    add_identifier(method->identifier);
-                    item_doc_prefix = NULL;
-                }
+                if (!method->identifier || already_added(&seen, method->identifier->name)) continue;
+                const char *owner = interface_giving(typer, method->identifier->name);
+                if (owner == NULL || (strcmp(owner, "Sequence") == 0 && !sequence)) continue;
+                item_doc_prefix = strcmp(owner, "Sequence") == 0
+                    ? "A method of Sequence, which the collection implements: it works on the slice its elements() gives"
+                    : "A method of Iterable, which the collection implements: it works on the slice its elements() gives";
+                add_identifier(method->identifier);
+                item_doc_prefix = NULL;
             }
         }
     }
@@ -617,6 +656,7 @@ static void add_members(Typer *typer, Type *type) {
     if (holder && holder->node) {
         add_scope_identifiers(holder->node->members, &seen);
         add_scope_identifiers(holder->node->methods, &seen);
+        add_given_methods(typer, holder, type, &seen);
     }
 }
 
@@ -751,7 +791,7 @@ static void add_attributes(AstFile *file, AstBlock *scope, int offset) {
 }
 
 static const char *keywords[] = {
-    "if", "else", "for", "while", "in", "switch", "case", "return", "defer", "try", "catch", "throw", "break", "continue", "struct", "union", "interface", "enum", "enumflags", "newtype", "default", "operator",
+    "if", "else", "for", "while", "in", "switch", "case", "return", "defer", "try", "catch", "throw", "break", "continue", "struct", "union", "interface", "extend", "enum", "enumflags", "newtype", "default", "operator",
     "method", "import", "use", "namespace", "extern", "as", "new", "typeof", "sizeof", "true", "false", "null",
     "int", "uint", "float", "bool", "string", "any", "void", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64",
 };

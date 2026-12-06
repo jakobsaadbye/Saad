@@ -1,0 +1,18 @@
+// extend []T adds methods to slices and fixed arrays, in user space. The methods of Iterable and Sequence
+// come to slices the same way, in std/prelude/slices.sd
+extend []T {
+    second :: () -> T { return self[1]; }
+    copyFirst :: () { self[0] = self[1]; }
+    firstAs :: <U>(f: (T) -> U) -> U { return f(self[0]); }
+}
+
+main :: () {
+    xs := [5, 6, 7];
+    xs.copyFirst();
+    assert(xs[0] == 6 && xs.second() == 6 && xs.firstAs(x => x * 10) == 60);
+
+    list: [..]int = [3, 1, 2];
+    assert(list.elements().second() == 1);   // A List has the methods of the interfaces it implements, not every method of slices
+    list.sort();
+    assert(list[0] == 1 && list.contains(3) && list.toSet().has(2));
+}

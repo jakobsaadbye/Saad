@@ -13,12 +13,12 @@ Series :: struct {
     @Hidden dbLink: dbms.Link;
 
     // series_author_id_fkey
-    author :: method () -> (*Author, error) {
+    author :: () -> (*Author, error) {
         return dbms.related<Author>(self.dbLink, "authors", "id", self.authorId);
     }
 
     // series_posts_series_id_fkey
-    seriesPosts :: method () -> dbms.Query<SeriesPost> {
+    seriesPosts :: () -> dbms.Query<SeriesPost> {
         return dbms.relatedRows<SeriesPost>(self.dbLink, "series_posts").where(row => row.seriesId == self.id);
     }
 }

@@ -7,7 +7,7 @@ Stack :: struct <T> {
     allocator: Allocator;
 
     // Its own type parameter, U, and a default argument
-    withCapacity :: <U>(capacity: i64 = 4, allocator := currentAllocator()) -> Stack<U> {
+    @static withCapacity :: <U>(capacity: i64 = 4, allocator := currentAllocator()) -> Stack<U> {
         result: Stack<U>;
         result.allocator = allocator;
         result.reserve(capacity);
@@ -15,12 +15,12 @@ Stack :: struct <T> {
     }
 
     // Without type parameters at all
-    describe :: () -> string { return "a stack"; }
+    @static describe :: () -> string { return "a stack"; }
 
     // A function that uses T is still one of each instance: Stack<int>.zero()
-    zero :: () -> T { x: T; return x; }
+    @static zero :: () -> T { x: T; return x; }
 
-    reserve :: method * (capacity: i64) {
+    reserve :: * (capacity: i64) {
         if capacity <= self.capacity { return; }
         self.items    = resizeMemory(self.allocator, self.items, self.capacity * sizeof(T), capacity * sizeof(T)) as *T;
         self.capacity = capacity;

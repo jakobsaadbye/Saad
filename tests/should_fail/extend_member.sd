@@ -1,0 +1,11 @@
+// expect-error: An extend block has only methods
+
+Counter :: struct {
+    count: int;
+}
+
+extend Counter {
+    extra: int;
+}
+
+main :: () {}

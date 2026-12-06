@@ -106,8 +106,8 @@ set :: method <K, V>(m: *Map<K, V>, key: K, value: V) {...}
 
 // Declared inside the struct
 Map :: struct <K, V> {
-    get :: method (key: K) -> V {...}            // read-only self
-    put :: method * (key: K, value: V) {...}     // mutable self
+    get :: (key: K) -> V {...}            // read-only self
+    put :: * (key: K, value: V) {...}     // mutable self
 }
 ```
 

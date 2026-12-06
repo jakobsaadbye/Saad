@@ -14,7 +14,7 @@ Pet :: struct {
 // A struct with a hash of its own keeps it
 Rounded :: struct {
     value: f64;
-    hash :: method () -> u64 { return (self.value as i64).hash(); }
+    hash :: () -> u64 { return (self.value as i64).hash(); }
 }
 
 operator == :: (a: Rounded, b: Rounded) -> bool { return a.value as i64 == b.value as i64; }

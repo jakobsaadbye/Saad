@@ -11,7 +11,7 @@ Category :: struct {
     @Hidden dbLink: dbms.Link;
 
     // posts_category_id_fkey
-    posts :: method () -> dbms.Query<Post> {
+    posts :: () -> dbms.Query<Post> {
         return dbms.relatedRows<Post>(self.dbLink, "posts").where(row => row.categoryId == self.id);
     }
 }

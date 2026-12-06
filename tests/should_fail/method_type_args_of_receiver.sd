@@ -3,7 +3,7 @@
 
 Box :: struct <T> {
     value: T;
-    first :: method () -> T { return self.value; }
+    first :: () -> T { return self.value; }
 }
 
 main :: () {

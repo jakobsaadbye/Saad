@@ -80,6 +80,7 @@ typedef enum AstKind {
     AST_LITERAL,
     AST_OPTIONAL_CHAIN, // a?.b and a?.m(), made by the typer
     AST_OPTIONAL_VALUE, // The value inside the optional of an AST_OPTIONAL_CHAIN
+    AST_EXTEND,         // An extend block. Its methods are statements of the file, the block itself isn't one
 } AstKind;
 
 typedef enum OperatorType {     // Here so that operators with the same symbols still can have different enumerations f.x unary minus and binary minus
@@ -294,6 +295,7 @@ typedef struct AstDeclaration {
     DeclarationFlags flags;
     int              values_token_index; // The first token of the values. Instances of generic structs parse the default values of their members again from here
     int              first_token_index;  // The first token of the declaration. Instances of generic structs parse their constants again from here
+    bool             is_static;          // @static: a function of the type inside a struct. Instances of generic structs parse it again as one
 } AstDeclaration;
 
 typedef enum AssignOp {
@@ -387,6 +389,10 @@ typedef struct AstStruct {
     bool           is_interface;     // Shape :: interface { area :: method () -> f64; }. Its members are the hidden '$value' and '$table' (*void): the
                                      // value and the methods of its type. Its methods have no bodies. See docs/interfaces.md
                                      // that is held. The other members are the variants, which all start at the same offset
+    int            implements_token_index; // The first type of @implements(...) before it, or 0
+    Token          implements_at;
+    DynamicArray   implemented;            // of *TypeStruct. The interfaces it implements, resolved, with those of extend blocks
+    bool           implemented_known;
 } AstStruct;
 
 typedef struct AstEnum {
@@ -445,6 +451,7 @@ typedef struct AstFunctionDefn {
     bool            is_expression_tree;  // A short lambda given for an Expr<F>. It is only checked, and can use the variables around it.
                                          // head.replacement is the expression that makes the Expr<F>, which the backend lowers instead
     bool            is_extern;
+    bool            is_given_method;     // A method of an interface with a body: given to the types that @implements it, with self: *Self
     bool            is_interface_method; // A method of an interface, without a body. A call of it goes through the table of the interface value
     char           *extern_library; // The library of an extern function, e.g "kernel32.dll". NULL for the C runtime
     bool            is_variadic;
@@ -485,11 +492,26 @@ typedef struct AstFunctionDefn {
     // as a method declared outside the struct with an implicit 'self' receiver e.g 'get :: method <K, V>(self: *Map<K, V>, key: K) -> V'
     AstStruct       *self_struct;     // The struct the method is declared inside. Set if the method has an implicit 'self'
     bool             self_is_mutable; // Declared as 'method *'. Otherwise 'self' is read-only
+    struct AstExtend *extend_of;      // The extend block the method is declared in, e.g 'extend Grid<T> { at :: (...) }'. It has an implicit 'self' too
 
     int              operator_token;    // An operator of its own e.g 'operator + :: (a: Vector2, b: Vector2) -> Vector2', the token of '+'. See docs/operators.md
     bool             no_overflow_check; // @noOverflowCheck: its integer arithmetic wraps around instead of throwing a Panic on overflow
     AstStruct       *static_struct;   // The struct a function constant is declared inside e.g 'make :: (capacity := 2) -> List<T>' in List :: struct <T> {...}
 } AstFunctionDefn;
+
+// An extend block, e.g 'extend raylib.Vector2 { length :: () -> f32 {...} }' or 'extend Grid<T: Printable> {...}'. Its methods
+// are methods declared outside of the type with 'self: *Type' as their first parameter, and its type parameters by position
+typedef struct AstExtend {
+    Ast          head;               // From 'extend' to the '}' of the block
+    char        *type_name;          // e.g raylib.Vector2, or NULL for a type that is no name e.g int
+    DynamicArray type_params;        // Of AstIdentifier *, with their requirements
+    int          type_token_index;   // The first token of the type, to parse its type again for each method
+    Token        extend_token;
+    bool         is_slice;           // extend []T { ... }: methods of slices, with self a []T by value
+    int          implements_token_index; // The first type of @implements(...) before it, or 0
+    Token        implements_at;
+    AstFile     *file;
+} AstExtend;
 
 typedef struct AstArgument {
     Ast            head;

@@ -495,8 +495,8 @@ static void format_lines(Formatter *f) {
             if (f->bracket_count < line_bracket_count) line_bracket_count = f->bracket_count;
         }
 
-        // The * of method * (x: int), or of []*int, keeps the space after it, if it had one
-        bool after_bracket = (e->type == '*' || e->type == '&') && prev && (prev->type == ']' || prev->type == TOKEN_METHOD);
+        // The * of method * (x: int), of scale :: * (x: int) in a type, or of []*int, keeps the space after it, if it had one
+        bool after_bracket = (e->type == '*' || e->type == '&') && prev && (prev->type == ']' || prev->type == TOKEN_METHOD || prev->type == TOKEN_DOUBLE_COLON);
         prev_keep  = after_bracket;
         prev_unary = !after_bracket && ((is_ambiguous_operator(e->type) && !binary) || e->type == '!' || e->type == '~' || e->type == '?');
         if (e->type == TOKEN_STRUCT || e->type == TOKEN_UNION) struct_pending = true;

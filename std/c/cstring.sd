@@ -13,12 +13,12 @@ string :: struct {
     data: *u8;
 
     // If it points nowhere, e.g a getenv of a variable that isn't set
-    isNull :: method () -> bool {
+    isNull :: () -> bool {
         return self.data == null;
     }
 
     // The number of bytes before the 0. 0 for a null
-    length :: method () -> int {
+    length :: () -> int {
         if self.data == null { return 0; }
         n := 0;
         while self.data[n] != 0 { n += 1; }
@@ -26,7 +26,7 @@ string :: struct {
     }
 
     // A string of the same bytes, without a copy, so it is there as long as the c.string is. Empty for a null
-    toString :: method () -> string {
+    toString :: () -> string {
         result: string;
         result.data = self.data;
         result.len  = self.length();
@@ -34,7 +34,7 @@ string :: struct {
     }
 
     // Gives back its memory, e.g of toCString, which comes from the heap
-    free :: method () {
+    free :: () {
         if self.data != null { c.free(self.data); }
     }
 }

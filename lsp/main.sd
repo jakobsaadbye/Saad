@@ -757,6 +757,11 @@ hover :: (m: rpc.Message) {
     signature := signatureOf(p, sym);
     if sym.attributes != "" { signature = fmt.sprint("%\n%", sym.attributes, signature); }
     text := fmt.sprint("```saad\n%\n```", signature);
+    // A method of an interface with a body, e.g greet of Named, which the types that implement Named get
+    owner := p.symbol(sym.container);
+    if sym.kind == "method" && owner != null && owner.kind == "interface" && signature.indexOf("self: *Self") >= 0 {
+        text = fmt.sprint("%\n\n%, of %: the types that implement % have it", text, sym.name, owner.name, owner.name);
+    }
     if sym.doc != "" {
         text = fmt.sprint("%\n\n%", text, sym.doc);
     }
@@ -1263,13 +1268,13 @@ isName :: (text: string) -> bool {
     return !Keywords.contains(text);
 }
 
-Keywords :: ["if", "else", "for", "while", "in", "switch", "case", "return", "defer", "try", "catch", "throw", "break", "continue", "struct", "union", "interface", "enum", "enumflags", "newtype", "default", "operator",
+Keywords :: ["if", "else", "for", "while", "in", "switch", "case", "return", "defer", "try", "catch", "throw", "break", "continue", "struct", "union", "interface", "extend", "enum", "enumflags", "newtype", "default", "operator",
     "method", "import", "use", "namespace", "extern", "as", "new", "typeof", "sizeof", "true", "false",
     "null", "self", "int", "uint", "float", "bool", "string", "any", "void", "u8", "u16", "u32", "u64", "i8", "i16",
     "i32", "i64", "f32", "f64"];
 
 //
-// Code actions: the missing cases of a switch
+// Code actions: the missing cases of a switch, and the missing methods of an @implements(...)
 //
 
 // For the error "The switch doesn't handle .closed, .locked of Status", the cases .closed and .locked are added before
@@ -1286,6 +1291,21 @@ codeActions :: (m: rpc.Message) {
     for d in 0..diagnostics.length() {
         diagnostic := diagnostics.at(d);
         message := diagnostic.get("message").asString();
+        if message.indexOf(" doesn't implement ") >= 0 {
+            signatures := missingMethods(diagnostic);
+            start := diagnostic.get("range").get("start");
+            edit, ok := missingMethodsEdit(key, path, start.get("line").asNumber() as int, start.get("character").asNumber() as int, signatures);
+            if !ok {
+                continue;
+            }
+            if count > 0 { sb.addChar(','); }
+            count += 1;
+            title := "Implement the missing method";
+            if signatures.count > 1 { title = "Implement the missing methods"; }
+            sb.add("{\"title\":%,\"kind\":\"quickfix\",\"isPreferred\":true,\"diagnostics\":[%],\"edit\":{\"changes\":{%:[%]}}}",
+                json.encode(title), json.encode(diagnostic), json.encode(uri), edit);
+            continue;
+        }
         prefix := "The switch doesn't handle ";
         if !message.startsWith(prefix) {
             continue;
@@ -1309,6 +1329,64 @@ codeActions :: (m: rpc.Message) {
     }
     sb.addChar(']');
     rpc.respond(m.id, sb.toString());
+}
+
+// The signatures of the required methods that a type with @implements(...) is missing: the notes of the compiler's error,
+// e.g "Iterable requires elements :: () -> []T"
+missingMethods :: (diagnostic: json.Value) -> [..]string {
+    signatures: [..]string;
+    related := diagnostic.get("relatedInformation");
+    for r in 0..related.length() {
+        message := related.at(r).get("message").asString();
+        at := message.indexOf(" requires ");
+        if at > 0 {
+            signatures.add(message.slice(at + " requires ".len as int, message.len as int));
+        }
+    }
+    return signatures;
+}
+
+// The edit that writes the methods, with an empty body, before the '}' of the struct or extend block whose @implements
+// starts at the position (UTF-16). ok is false when there are none, or the block isn't found
+missingMethodsEdit :: (key: string, path: string, line: int, utf16: int, signatures: [..]string) -> string, bool {
+    text := textOf(key, path);
+    if signatures.count == 0 || line < 0 || line >= text.lines.count {
+        return "", false;
+    }
+    at := text.lines[line] + source.toByte(text.line(line), utf16);
+    open := -1;
+    for i in at..text.text.len {
+        if text.text[i] == '{' { open = i as int; break; }
+        if text.text[i] == ';' { break; }
+    }
+    if open < 0 {
+        return "", false;
+    }
+    close := matchingBrace(text.text, open);
+    if close < 0 {
+        return "", false;
+    }
+    closeLine := lineOf(text, close);
+    lineStart := text.lines[closeLine];
+    indent := text.text.slice(lineStart as int, lineStart as int + leadingSpaces(text.line(closeLine)));
+    onItsOwnLine := text.text.slice(lineStart as int, close).len == leadingSpaces(text.line(closeLine));
+
+    insert := fmt.newStringBuilder(128);
+    if !onItsOwnLine {
+        insert.addChar('\n');
+    }
+    for signature in signatures {
+        insert.add("%    % {\n%    }\n", indent, signature, indent);
+    }
+    if !onItsOwnLine {
+        insert.addString(indent);
+    }
+    character := 0;
+    if !onItsOwnLine {
+        character = source.toUtf16(text.line(closeLine), close - lineStart as int);
+    }
+    return fmt.sprint("{\"range\":{\"start\":{\"line\":%,\"character\":%},\"end\":{\"line\":%,\"character\":%}},\"newText\":%}",
+        closeLine, character, closeLine, character, json.encode(insert.toString())), true;
 }
 
 // The edit that adds the cases to the switch whose value starts at the position (UTF-16). ok is false when the switch

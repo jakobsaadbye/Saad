@@ -8,26 +8,26 @@ Body :: struct {
     speed: int;
 
     // Reading self and copying out of it is fine in a non-mutating method. The copies can be changed freely
-    nextPos :: method () -> Vec2 {
+    nextPos :: () -> Vec2 {
         copy := self.pos;
         copy.x += self.speed;
         copy.y += self.speed;
         return copy;
     }
 
-    moved :: method (by: int) -> Body {
+    moved :: (by: int) -> Body {
         copy := *self;
         copy.pos.x += by;
         return copy;
     }
 
     // Calling other non-mutating methods on self is fine
-    distanceMoved :: method () -> int {
+    distanceMoved :: () -> int {
         next := self.nextPos();
         return (next.x - self.pos.x) + (next.y - self.pos.y);
     }
 
-    step :: method * () {
+    step :: * () {
         self.pos = self.nextPos();
     }
 }

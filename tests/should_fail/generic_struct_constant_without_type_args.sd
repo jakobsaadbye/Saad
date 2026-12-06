@@ -3,7 +3,7 @@
 
 Box :: struct <T> {
     value: T;
-    make :: () -> Box<T> { return Box<T>{}; }
+    @static make :: () -> Box<T> { return Box<T>{}; }
 }
 
 main :: () {

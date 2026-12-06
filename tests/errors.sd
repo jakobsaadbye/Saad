@@ -62,7 +62,7 @@ Link :: struct {
     value: int;
     next:  *Link;
 
-    nextValue :: method () -> int { return self.next.value; }
+    nextValue :: () -> int { return self.next.value; }
 }
 
 divide :: (a: int, b: int) -> int {

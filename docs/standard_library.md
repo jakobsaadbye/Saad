@@ -9,7 +9,7 @@ std/
     thread_blocks.sd  The blocks of the @threadLocal globals of each thread
     collections/    the namespace collections: List<T> ([..]T, list.sd), Map<K, V> (map.sd), Set<T> (set.sd), Optional<T> (optional.sd),
                     the hashes of keys (hash.sd) and the collection interfaces (Iterable<T>, ..., interfaces.sd)
-    slices.sd       Methods on slices, arrays and lists: sort, reverse, indexOf, contains, ...
+    slices.sd       Slices are Sequences, so they have sort, reverse, indexOf, contains, ... (collections/interfaces.sd)
     expression_trees.sd  Expr<F> and ExprNode: a lambda as the tree of what it does (see docs/expression_trees.md)
     string.sd       The methods of string (slice, split, indexOf, free, ...) and of char (isDigit, isLetter, isSpace,
                     toUpper, toLower, digitValue, ...)
@@ -731,8 +731,9 @@ token := base64.encode(bytes, url: true);       // - and _ in place of + and /, 
 
 ## Methods on slices (prelude)
 
-Slices, fixed arrays and lists have these methods without an import. They are generic methods on `[]T` in
-`std/prelude/slices.sd`, so any library can add methods like them.
+Slices, fixed arrays and lists have these methods without an import. They are the methods of `Iterable` and
+`Sequence` (`std/prelude/collections/interfaces.sd`), which slices implement in `std/prelude/slices.sd`. Any library
+can add methods to slices the same way, with `extend []T { ... }`.
 
 ```odin
 xs := [3, 1, 2];

@@ -6,7 +6,7 @@ Vec2 :: struct {
     y: f64;
 
     @private
-    secret :: method () -> int { return 7; }
+    secret :: () -> int { return 7; }
 }
 
 @private

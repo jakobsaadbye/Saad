@@ -9,7 +9,7 @@ Animal :: struct {
     name: string;
     legs: int;
 
-    describe :: method () -> string { return sprint("% has % legs", self.name, self.legs); }
+    describe :: () -> string { return sprint("% has % legs", self.name, self.legs); }
 }
 
 Dog :: struct {

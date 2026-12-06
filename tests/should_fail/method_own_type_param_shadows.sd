@@ -2,7 +2,7 @@
 
 Box :: struct <T> {
     value: T;
-    convert :: method <T> (f: (x: T) -> T) -> T { return f(self.value); }
+    convert :: <T> (f: (x: T) -> T) -> T { return f(self.value); }
 }
 
 main :: () {

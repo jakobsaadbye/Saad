@@ -584,6 +584,7 @@ static AstFile *take_parsed_file(Parser *main, ParseJob *job) {
     for (int i = 0; i < parsed->thread_locals.count; i++)        _da_append(&main->thread_locals, &((AstIdentifier **)parsed->thread_locals.items)[i]);
     for (int i = 0; i < parsed->attributed_functions.count; i++) _da_append(&main->attributed_functions, &((AstIdentifier **)parsed->attributed_functions.items)[i]);
     for (int i = 0; i < parsed->operators.count; i++)            _da_append(&main->operators, &((AstFunctionDefn **)parsed->operators.items)[i]);
+    for (int i = 0; i < parsed->implementing_extends.count; i++) _da_append(&main->implementing_extends, &((AstExtend **)parsed->implementing_extends.items)[i]);
     for (int i = 0; i < parsed->poisoned_names.count; i++) {
         if (main->poisoned_names.capacity == 0) main->poisoned_names = da_init(16, sizeof(char *));
         _da_append(&main->poisoned_names, &((char **)parsed->poisoned_names.items)[i]);

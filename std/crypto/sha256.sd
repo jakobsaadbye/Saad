@@ -27,14 +27,14 @@ Digest :: struct {
     bytes: [32]u8;
 
     // As lowercase hexadecimal, e.g 2cf24dba...
-    hex :: method () -> string { return crypto.hex(self.bytes); }
+    hex :: () -> string { return crypto.hex(self.bytes); }
 
     // The bytes, as a string to write or to encode, e.g base64.encode(digest.toString(), url: true). It points into the
     // digest, so it lives as long as it
-    toString :: method * () -> string { return text(&self.bytes[0], 32); }
+    toString :: * () -> string { return text(&self.bytes[0], 32); }
 
     // If it is the same digest, in constant time
-    equals :: method (other: Digest) -> bool { return crypto.equal(self.bytes, other.bytes); }
+    equals :: (other: Digest) -> bool { return crypto.equal(self.bytes, other.bytes); }
 }
 
 // The digest of the data

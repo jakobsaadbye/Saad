@@ -5,7 +5,7 @@
 Counter :: struct {
     count: int;
 
-    get :: method () -> int {
+    get :: () -> int {
         return count;
     }
 }

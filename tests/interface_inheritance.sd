@@ -1,0 +1,56 @@
+// @implements between interfaces: an interface that implements another requires what it requires, gives its methods too,
+// the more specific one winning, and is it where one is wanted, e.g a Sequence is an Iterable
+use fmt;
+
+Named :: interface {
+    name :: () -> string;
+
+    greet :: () -> string { return sprint("hi %", self.name()); }
+    wave :: () -> string { return sprint("wave %", self.name()); }
+}
+
+@implements(Named)
+Titled :: interface {
+    name :: () -> string;
+    title :: () -> string;
+
+    greet :: () -> string { return sprint("hello % %", self.title(), self.name()); }
+}
+
+@implements(Titled)
+Person :: struct {
+    name :: () -> string { return "ada"; }
+    title :: () -> string { return "dr"; }
+}
+
+@implements(Sequence<int>)
+Digits :: struct {
+    items: [3]int;
+
+    elements :: () -> []int { return self.items.toSlice(); }
+}
+
+nameOf :: (n: Named) -> string { return n.name(); }
+total :: (xs: Iterable<int>) -> int {
+    sum := 0;
+    for x in xs { sum += x; }
+    return sum;
+}
+
+main :: () {
+    p := Person{};
+    assert(p.greet() == "hello dr ada");   // Of Titled, which is more specific than Named
+    assert(p.wave() == "wave ada");        // Of Named, through Titled
+    assert(nameOf(&p) == "ada");
+
+    t: Titled = &p;
+    n: Named = t;                          // A Titled is a Named
+    assert(n.name() == "ada");
+
+    d := Digits{[3, 1, 2]};
+    d.sort();
+    assert(d.items[0] == 1 && d.contains(2));
+    s: Sequence<int> = &d;
+    assert(total(s) == 6);                 // A Sequence is an Iterable
+    print("ok");
+}

@@ -6,7 +6,7 @@ List :: struct <T> {
     elements: [..]T;
     count:    int;
 
-    push :: method * (value: T) {
+    push :: * (value: T) {
         self.elements.add(value);
         self.count += 1;
     }

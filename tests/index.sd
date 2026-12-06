@@ -15,7 +15,7 @@ Shape :: union {
 Circle :: struct {
     radius: f32 = 1.0;
 
-    area :: method () -> f32 {
+    area :: () -> f32 {
         return 3.0 * self.radius * self.radius;
     }
 }

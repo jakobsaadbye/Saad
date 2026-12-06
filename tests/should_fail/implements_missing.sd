@@ -1,0 +1,14 @@
+// expect-error: Bag doesn't implement Countable
+// expect-error: it has no method 'count'
+
+Countable :: interface {
+    count :: () -> int;
+    twice :: () -> int { return self.count() * 2; }
+}
+
+@implements(Countable)
+Bag :: struct {
+    n: int;
+}
+
+main :: () {}

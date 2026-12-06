@@ -24,22 +24,366 @@ namespace collections;
 // The syntax of collections works on them too: for x in xs, xs[k], and the literals where one is wanted
 //
 
-// for x in c, and c where a []T is wanted
+// for x in c, and c where a []T is wanted. Looping is structural: any type with elements() loops, prints and is passed
+// where a []T is wanted. A struct with @implements(Iterable<T>) gets the methods on slices that only read, e.g contains,
+// map, filter, reduce, toSet
 Iterable :: interface <T> {
-    elements :: method () -> []T;
+    elements :: () -> []T;
+
+    // A new List with a copy of the elements, which can grow, e.g [3, 1, 2].toList(), or a part of a list as a list of its
+    // own, list.slice(1, 3).toList(). It gets its memory from the allocator, null is the allocator of the thread
+    toList :: (allocator: Allocator = null) -> [..]T {
+        elements := self.elements();
+        result: [..]T;
+        result.allocator = allocator;
+        result.reserve(elements.count);
+        for element in elements {
+            result.add(element);
+        }
+        return result;
+    }
+
+    // The elements as a slice: a view of them, not a copy, e.g of a fixed array or a List. A change through the slice is a
+    // change of the array or the list. A list's slice is good until the list grows, which can move its elements
+    toSlice :: () -> []T {
+        elements := self.elements();
+        return elements;
+    }
+
+    contains :: (value: T) -> bool {
+        elements := self.elements();
+        return elements.indexOf(value) != -1;
+    }
+
+    // A list of f of each element, e.g [1, 2, 3].map(double) is [2, 4, 6]
+    map :: <U>(f: (T) -> U, allocator: Allocator = null) -> [..]U {
+        elements := self.elements();
+        result: [..]U;
+        result.allocator = allocator;
+        result.reserve(elements.count);
+        for element in elements {
+            result.add(f(element));
+        }
+        return result;
+    }
+
+    // A list of the elements that keep is true for, in the same order
+    filter :: (keep: (T) -> bool, allocator: Allocator = null) -> [..]T {
+        elements := self.elements();
+        result: [..]T;
+        result.allocator = allocator;
+        for element in elements {
+            if keep(element) {
+                result.add(element);
+            }
+        }
+        return result;
+    }
+
+    // Combines the elements into one value, starting from start, e.g [1, 2, 3].reduce(0, add) is add(add(add(0, 1), 2), 3)
+    reduce :: <Acc>(start: Acc, f: (Acc, T) -> Acc) -> Acc {
+        elements := self.elements();
+        result := start;
+        for element in elements {
+            result = f(result, element);
+        }
+        return result;
+    }
+
+    // The first element that match is true for, or empty when there is none
+    find :: (match: (T) -> bool) -> ?T {
+        elements := self.elements();
+        for element in elements {
+            if match(element) {
+                return element;
+            }
+        }
+        return null;
+    }
+
+    unique :: (allocator: Allocator = null) -> [..]T {
+        elements := self.elements();
+        result: [..]T;
+        result.allocator = allocator;
+        for element in elements {
+            if !result.contains(element) {
+                result.add(element);
+            }
+        }
+        return result;
+    }
+
+    // True if match is true for at least one element
+    some :: (match: (T) -> bool) -> bool {
+        elements := self.elements();
+        return elements.findIndex(match) != -1;
+    }
+
+    // True if match is true for every element, also when there are none
+    every :: (match: (T) -> bool) -> bool {
+        elements := self.elements();
+        for element in elements {
+            if !match(element) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The number of elements that match is true for
+    countWhere :: (match: (T) -> bool) -> int {
+        elements := self.elements();
+        n := 0;
+        for element in elements {
+            if match(element) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    // A set of the elements: each one once, in the order they first come, e.g present := points.toSet(), so present.has(p)
+    // is fast. The elements have a method hash, and a struct has one made of its members (collections/set.sd)
+    toSet :: (allocator: Allocator = null) -> Set<T> {
+        elements := self.elements();
+        result: Set<T>;
+        result.allocator = allocator;
+        result.reserve(elements.count);
+        for element in elements {
+            result.add(element);
+        }
+        return result;
+    }
+
+    // A map of the elements by a key of each, e.g byId := users.toMap(u => u.id), so byId[42] is the user with the id 42.
+    // When two elements have the same key, the last one is kept. groupBy keeps all of them
+    toMap :: <K>(key: (T) -> K, allocator: Allocator = null) -> Map<K, T> {
+        elements := self.elements();
+        result: Map<K, T>;
+        result.allocator = allocator;
+        result.reserve(elements.count);
+        for element in elements {
+            result.set(key(element), element);
+        }
+        return result;
+    }
+
+    // The elements in groups by a key of each, e.g byCity := users.groupBy(u => u.city): a map of each key to a list of the
+    // elements with it, in the order they come
+    groupBy :: <K>(key: (T) -> K, allocator: Allocator = null) -> Map<K, [..]T> {
+        elements := self.elements();
+        result: Map<K, [..]T>;
+        result.allocator = allocator;
+        for element in elements {
+            group := result.indexRef(key(element));   // An empty list the first time
+            if group.allocator == null { group.allocator = result.allocator; }
+            group.add(element);
+        }
+        return result;
+    }
+}
+
+// An Iterable whose positions mean something and can change. A struct with @implements(Sequence<T>) gets every method on
+// slices, also the ones that reorder, e.g sort, reverse, swap, indexOf. Slices, arrays and List are Sequences. A Sequence
+// is an Iterable, also as a value
+@implements(Iterable<T>)
+Sequence :: interface <T> {
+    elements :: () -> []T;
+
+    // Sorts the elements in place from smallest to largest with <, or from largest to smallest when reverse is true,
+    // e.g scores.sort(reverse: true)
+    sort :: (reverse: bool = false) {
+        elements := self.elements();
+        quickSort(elements, 0, elements.count - 1);
+        if reverse {
+            elements.reverse();
+        }
+    }
+
+    // A sorted copy of the elements, from smallest to largest with <, or from largest to smallest when reverse is true.
+    // The elements themselves don't change, e.g [3, 1, 2].sorted() is [1, 2, 3] and [3, 1, 2].sorted(reverse: true) is
+    // [3, 2, 1]. The list gets its memory from the allocator, null is the heap
+    sorted :: (reverse: bool = false, allocator: Allocator = null) -> [..]T {
+        elements := self.elements();
+        result := elements.toList(allocator);
+        result.sort(reverse);
+        return result;
+    }
+
+    // Sorts the elements in place with less, which is true when a goes before b, e.g for structs by a member:
+    //
+    //     users.sortBy((a, b) => a.age < b.age);
+    //     users.sortBy((a, b) => a.name < b.name, reverse: true);
+    //
+    sortBy :: (less: (T, T) -> bool, reverse: bool = false) {
+        elements := self.elements();
+        quickSortBy(elements, less, 0, elements.count - 1);
+        if reverse {
+            elements.reverse();
+        }
+    }
+
+    isSorted :: () -> bool {
+        elements := self.elements();
+        for i in 1..elements.count {
+            if elements[i] < elements[i - 1] {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    reverse :: () {
+        elements := self.elements();
+        i := 0;
+        j := elements.count - 1;
+        while i < j {
+            elements.swap(i, j);
+            i += 1;
+            j -= 1;
+        }
+    }
+
+    // The elements from `from` up to `to` (not with it), or to the end when to is -1, without a copy: like slice of a string,
+    // e.g args.slice(1) for the arguments after the name of the program
+    slice :: (from: i64, to: i64 = -1) -> []T {
+        elements := self.elements();
+        end := to;
+        if end == -1 { end = elements.count; }
+        assert(from >= 0 && from <= end && end <= elements.count);
+        result: []T;
+        result.data = &elements.data[from];
+        result.count = end - from;
+        return result;
+    }
+
+    // The index of the first element that is == value, or -1
+    indexOf :: (value: T) -> int {
+        elements := self.elements();
+        for element, i in elements {
+            if element == value {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    swap :: (i: i64, j: i64) {
+        elements := self.elements();
+        tmp := elements[i];
+        elements[i] = elements[j];
+        elements[j] = tmp;
+    }
+
+    // The index of the first element that match is true for, or -1
+    findIndex :: (match: (T) -> bool) -> int {
+        elements := self.elements();
+        for element, i in elements {
+            if match(element) {
+                return i;
+            }
+        }
+        return -1;
+    }
 }
 
 // [a, b, c] where the collection is wanted
 Growable :: interface <T> {
-    add :: method * (value: T);
+    add :: * (value: T);
 }
 
 // c[k] and c[k] = v
 Indexable :: interface <K, V> {
-    indexRef :: method (key: K) -> *V;
+    indexRef :: (key: K) -> *V;
 }
 
 // [k1: v1, k2: v2] where the collection is wanted
 Keyed :: interface <K, V> {
-    set :: method * (key: K, value: V);
+    set :: * (key: K, value: V);
+}
+
+// quickSort with a function instead of <. It is a copy, so sort() doesn't pay for a call per comparison
+@private
+quickSortBy :: <T>(elements: []T, less: (T, T) -> bool, lo: i64, hi: i64) {
+    while hi - lo > 16 {
+        mid := lo + (hi - lo) / 2;
+        if less(elements[mid], elements[lo]) { elements.swap(mid, lo); }
+        if less(elements[hi], elements[lo])  { elements.swap(hi, lo); }
+        if less(elements[hi], elements[mid]) { elements.swap(hi, mid); }
+        pivot := elements[mid];
+
+        i := lo;
+        j := hi;
+        while i <= j {
+            while less(elements[i], pivot) { i += 1; }
+            while less(pivot, elements[j]) { j -= 1; }
+            if i <= j {
+                elements.swap(i, j);
+                i += 1;
+                j -= 1;
+            }
+        }
+
+        if j - lo < hi - i {
+            quickSortBy(elements, less, lo, j);
+            lo = i;
+        } else {
+            quickSortBy(elements, less, i, hi);
+            hi = j;
+        }
+    }
+
+    for i in lo + 1..hi + 1 {
+        value := elements[i];
+        j := i;
+        while j > lo && less(value, elements[j - 1]) {
+            elements[j] = elements[j - 1];
+            j -= 1;
+        }
+        elements[j] = value;
+    }
+}
+
+// Sorts elements[lo] to elements[hi]. Quicksort for big ranges, insertion sort for small ones
+@private
+quickSort :: <T>(elements: []T, lo: i64, hi: i64) {
+    while hi - lo > 16 {
+        // The median of three as the pivot, so sorted input isn't the worst case
+        mid := lo + (hi - lo) / 2;
+        if elements[mid] < elements[lo] { elements.swap(mid, lo); }
+        if elements[hi] < elements[lo]  { elements.swap(hi, lo); }
+        if elements[hi] < elements[mid] { elements.swap(hi, mid); }
+        pivot := elements[mid];
+
+        i := lo;
+        j := hi;
+        while i <= j {
+            while elements[i] < pivot { i += 1; }
+            while pivot < elements[j] { j -= 1; }
+            if i <= j {
+                elements.swap(i, j);
+                i += 1;
+                j -= 1;
+            }
+        }
+
+        // Recurse into the smaller half and loop on the bigger one, so the depth stays small
+        if j - lo < hi - i {
+            quickSort(elements, lo, j);
+            lo = i;
+        } else {
+            quickSort(elements, i, hi);
+            hi = j;
+        }
+    }
+
+    for i in lo + 1..hi + 1 {
+        value := elements[i];
+        j := i;
+        while j > lo && value < elements[j - 1] {
+            elements[j] = elements[j - 1];
+            j -= 1;
+        }
+        elements[j] = value;
+    }
 }

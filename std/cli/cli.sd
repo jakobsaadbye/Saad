@@ -243,7 +243,7 @@ OptionInfo :: struct {
     given:  bool;
 
     // Reads the text into the member of the options
-    set :: method * (options: any, text: string) -> string {
+    set :: * (options: any, text: string) -> string {
         place := options.memberAt(self.member);
         if self.isList                  { place = place.add(); }
         else if place.type.isOptional() { place = place.setOptional(); }
@@ -253,12 +253,12 @@ OptionInfo :: struct {
     }
 
     // How it is written, e.g --bots or the name of a positional value
-    title :: method () -> string {
+    title :: () -> string {
         if self.arg.positional { return fmt.sprint("<%>", self.long); }
         return fmt.sprint("--%", self.long);
     }
 
-    example :: method () -> string {
+    example :: () -> string {
         return fmt.sprint("--% %", self.long, placeholderOf(self.value));
     }
 }

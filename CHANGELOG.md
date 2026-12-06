@@ -4,6 +4,36 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* The methods on slices are written in `Iterable` and `Sequence` (`collections/interfaces.sd`), no longer in the
+  compiler's list: slices get them with `@implements(Sequence<T>) extend []T` in `std/prelude/slices.sd`. `extend []T
+  { ... }` adds methods to slices in any library. `toSet`, `toMap` and `groupBy` are methods of `Iterable` now
+
+* `method` inside a type is an error now, with a hint: inside a type a function is a method
+* The language server: completion lists the methods that interfaces give a type, hover names the interface, and in
+  VS Code the quick fix "Implement the missing methods" writes the methods an `@implements(...)` requires
+
+* `@implements(...)` before an interface: it requires what those require, gives their methods too (its own win), and
+  its values are values of them, e.g a `Sequence<int>` where an `Iterable<int>` is wanted
+  (`tests/interface_inheritance.sd`)
+
+* A struct with `elements()` still loops and prints, but has the methods on slices only through `@implements`:
+  `@implements(Iterable<T>)` gives those that read (`contains`, `map`, `filter`, ...), `@implements(Sequence<T>)` also
+  those that reorder (`sort`, `reverse`, `swap`, ...). `List` is a `Sequence`; `Set`, `Map` and `PriorityQueue` are
+  `Iterable`s. A missing one says which interface has it, e.g `set.sort()`
+
+* A method of an interface can have a body, and `@implements(A, B)` before a struct or an `extend` block gives the type
+  those methods, with its own winning. What the interfaces require is checked at the declaration
+  (`tests/implements.sd`)
+
+* `extend Type { ... }` adds methods to a type declared elsewhere, with the syntax of methods inside a struct, e.g
+  `extend raylib.Vector2 { length :: () -> f32 { ... } }`. A generic type names its type parameters by position and can
+  require something of them, `extend Box<T: Show> { ... }`. `extend` is a keyword now (`tests/extend.sd`)
+
+* Inside a struct, a function is a method without `method`: `length :: () -> f64 { ... }`, and `scale :: * (f: f64)` is
+  one that changes `self`. `@static` makes a function of the type, e.g `@static make :: (...) -> List<T>`, called as
+  `List.make(...)`. `method` inside a struct still works. The standard library, the tests and the examples are written
+  the new way (`docs/extend_and_implements.md`, `tests/implicit_self.sd`)
+
 * `Set<T>` in the prelude: `add`, `tryAdd`, `has`, `remove`, in the order the values were added, a literal
   `s: Set<int> = [1, 2]`, and `for x in s`. Lists, arrays and slices have `toSet()`, `toMap(x => key)` (the last element
   of a key wins) and `groupBy(x => key)` (a `Map<K, [..]T>`) (`docs/collections.md`, `tests/sets_and_maps_of_lists.sd`)

@@ -19,37 +19,37 @@ Post :: struct {
     @Hidden dbLink: dbms.Link;
 
     // posts_author_id_fkey
-    author :: method () -> (*Author, error) {
+    author :: () -> (*Author, error) {
         return dbms.related<Author>(self.dbLink, "authors", "id", self.authorId);
     }
 
     // posts_category_id_fkey
-    category :: method () -> (*Category, error) {
+    category :: () -> (*Category, error) {
         return dbms.related<Category>(self.dbLink, "categories", "id", self.categoryId);
     }
 
     // bookmarks_post_id_fkey
-    bookmarks :: method () -> dbms.Query<Bookmark> {
+    bookmarks :: () -> dbms.Query<Bookmark> {
         return dbms.relatedRows<Bookmark>(self.dbLink, "bookmarks").where(row => row.postId == self.id);
     }
 
     // comments_post_id_fkey
-    comments :: method () -> dbms.Query<Comment> {
+    comments :: () -> dbms.Query<Comment> {
         return dbms.relatedRows<Comment>(self.dbLink, "comments").where(row => row.postId == self.id);
     }
 
     // likes_post_id_fkey
-    likes :: method () -> dbms.Query<Like> {
+    likes :: () -> dbms.Query<Like> {
         return dbms.relatedRows<Like>(self.dbLink, "likes").where(row => row.postId == self.id);
     }
 
     // post_tags_post_id_fkey
-    postTags :: method () -> dbms.Query<PostTag> {
+    postTags :: () -> dbms.Query<PostTag> {
         return dbms.relatedRows<PostTag>(self.dbLink, "post_tags").where(row => row.postId == self.id);
     }
 
     // series_posts_post_id_fkey
-    seriesPosts :: method () -> dbms.Query<SeriesPost> {
+    seriesPosts :: () -> dbms.Query<SeriesPost> {
         return dbms.relatedRows<SeriesPost>(self.dbLink, "series_posts").where(row => row.postId == self.id);
     }
 }

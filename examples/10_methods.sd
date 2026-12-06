@@ -11,11 +11,11 @@ Rect :: struct {
     width:  int;
     height: int;
 
-    area :: method () -> int {
+    area :: () -> int {
         return self.width * self.height;
     }
 
-    scale :: method * (factor: int) {
+    scale :: * (factor: int) {
         self.width  *= factor;
         self.height *= factor;
     }

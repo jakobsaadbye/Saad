@@ -25,7 +25,7 @@ Pool :: struct {
     chunks:    *Chunk;         // The chunks, newest first. cursor is the next block that wasn't given out yet
     inUse:     i64;            // The blocks given out and not given back
 
-    allocate :: method * (size: i64, align: i64) -> *void {
+    allocate :: * (size: i64, align: i64) -> *void {
         if size > self.blockSize || align > 8 {
             panic("A pool was asked for a block bigger than its blockSize, or with an alignment over 8");
         }
@@ -54,12 +54,12 @@ Pool :: struct {
     }
 
     // A block can't grow: it is blockSize bytes
-    resize :: method * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
+    resize :: * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
         if newSize > self.blockSize { panic("A block of a pool can't grow over the blockSize of the pool"); }
         return memory;
     }
 
-    deallocate :: method * (memory: *void, size: i64, align: i64) {
+    deallocate :: * (memory: *void, size: i64, align: i64) {
         block := memory as *FreeBlock;
         block.next = self.freeList;
         self.freeList = block;
@@ -67,7 +67,7 @@ Pool :: struct {
     }
 
     // Gives back all the chunks to the allocator they came from
-    free :: method * () {
+    free :: * () {
         chunk := self.chunks;
         while chunk != null {
             previous := chunk.prev;

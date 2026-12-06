@@ -1,0 +1,87 @@
+// Inside a type, a function is a method without 'method': * (...) changes self, and @static is a function of the type
+use fmt;
+
+Vector2 :: struct {
+    x, y: f64;
+    Unit :: 1.0;                                            // Constants are as before
+
+    length2 :: () -> f64 { return self.x * self.x + self.y * self.y; }
+    scale   :: * (factor: f64) { self.x *= factor; self.y *= factor; }
+
+    @static
+    zero :: () -> Vector2 { return Vector2{0, 0}; }
+
+    @static
+    of :: (x: f64, y: f64) -> Vector2 { return Vector2{x, y}; }
+}
+
+// A generic struct: methods, a generic method, and static functions, made for each instance
+Stack :: struct <T> {
+    items: [..]T;
+
+    push :: * (value: T) { self.items.add(value); }
+    top  :: () -> T { return self.items[self.items.count - 1]; }
+    map  :: <U>(f: (T) -> U) -> Stack<U> {
+        result: Stack<U>;
+        for x in self.items { result.push(f(x)); }
+        return result;
+    }
+
+    @static
+    of :: (value: T) -> Stack<T> {
+        s: Stack<T>;
+        s.push(value);
+        return s;
+    }
+}
+
+// An interface: methods without bodies, with and without a result
+Shape :: interface {
+    area  :: () -> f64;
+    reset :: * ();
+}
+
+Square :: struct {
+    side: f64;
+    area  :: () -> f64 { return self.side * self.side; }
+    reset :: * () { self.side = 0; }
+}
+
+// A member whose default is a function is a member, not a method
+Button :: struct {
+    onClick: () -> int = () -> int { return 42; };
+}
+
+// At the top of a file, a method takes self as its first parameter
+half :: method (self: Vector2) -> Vector2 { return Vector2{self.x / 2, self.y / 2}; }
+
+total :: (s: Shape) -> f64 { return s.area(); }
+
+main :: () {
+    v := Vector2.of(3, 4);
+    assert(v.length2() == 25.0);
+    v.scale(2);
+    assert(v.x == 6.0 && Vector2.zero().length2() == 0.0 && v.half().y == 4.0);
+
+    s := Stack<int>.of(1);
+    s.push(2);
+    words := s.map(x => sprint("n%", x));
+    assert(s.top() == 2 && words.top() == "n2");
+
+    q := Square{3};
+    assert(total(&q) == 9.0);
+    q.reset();
+    assert(q.side == 0.0);
+
+    b: Button;
+    assert(b.onClick() == 42);
+
+    // A local struct
+    P :: struct {
+        v: int;
+        twice :: () -> int { return self.v * 2; }
+    }
+    p := P{4};
+    assert(p.twice() == 8);
+    print("implicit self ok");
+}

@@ -1,0 +1,5 @@
+// expect-error: @static is for functions inside a struct
+@static
+zero :: () -> int { return 0; }
+
+main :: () {}

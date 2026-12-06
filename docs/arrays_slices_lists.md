@@ -47,8 +47,9 @@ count of a slice or a list is only known when the program runs.
 
 ## Methods
 
-The methods of slices (`std/prelude/slices.sd`) work on all three, as a fixed array and a list can be a slice. On a
-list, or another collection with `elements()`, they work on its elements: `list.sort()` is `sort(list.elements())`.
+The methods of slices work on all three: they are written in `Iterable` and `Sequence`
+(`std/prelude/collections/interfaces.sd`), which slices implement in `std/prelude/slices.sd` and `List` with
+`@implements(Sequence<T>)`. On a list, or another collection with `@implements`, they work on its `elements()`.
 That holds through a pointer too, e.g `self.sort()` in a method of the collection. A method of the collection's own,
 e.g `List.indexOf`, wins over the one of slices. An editor says which is which: the methods of slices that it offers on
 a collection say that they work on its `elements()`.
