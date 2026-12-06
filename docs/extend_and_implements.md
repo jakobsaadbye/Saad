@@ -113,8 +113,9 @@ extend dbms.Rows {}                                     // It has the methods: o
 
 The rules:
 
-1. **Looping stays structural.** A type with `elements()` has `for x in c`, `print(c)`, and is passed where a `[]T` is
-   wanted, without declaring anything.
+1. **Looping comes with `Iterable`.** A type with `@implements(Iterable<T>)` has `for x in c`, `print(c)`, and is passed
+   where a `[]T` is wanted. The loop calls the type's own `elements()`, so it is static. Without `@implements`,
+   `elements()` is a method like any other.
 2. **The methods of an interface come with `@implements`.** A method of an interface with a body is given to the types
    that implement it, made for each type like a generic function, so its calls are direct. `@implements(A, B)` before a
    struct, an interface or an `extend` block means one thing everywhere: the declaration under it implements these.
@@ -142,8 +143,8 @@ error: Bag doesn't implement Iterable<T>: it has no method 'elements'
   note: Iterable requires elements :: method () -> []T
 ```
 
-A collection that implements nothing still loops and prints, and `c.elements().contains(x)` shows the scan where it
-is written.
+A collection that implements nothing is looped with `for x in c.elements()`, and `c.elements().contains(x)` shows the
+scan where it is written.
 
 ## What needs to be implemented
 
@@ -215,7 +216,7 @@ is written.
 * `@implements` on a struct, an interface and an `extend` block: given methods, the type's own winning, the more
   specific interface winning, the check at the declaration, `set.sort()` with its hint, coherence, and a `Sequence` as
   an `Iterable`.
-* That slices, arrays and lists keep every method, and that a struct with `elements()` alone loops but has no `map`.
+* That slices, arrays and lists keep every method, and that a struct with `elements()` alone has neither `for x in c` nor `map`.
 
 ## An order to do it in
 

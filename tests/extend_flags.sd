@@ -1,0 +1,23 @@
+// A library can add methods to every enum flags with extend enumflags F, next to those of the prelude, e.g has
+use fmt;
+
+Options :: enumflags { verbose, quiet, color }
+
+extend enumflags F {
+    // The number of flags that are set
+    setCount :: () -> int {
+        n := 0;
+        bits := self as i64;
+        while bits != 0 {
+            n += (bits & 1) as int;
+            bits = bits >> 1;
+        }
+        return n;
+    }
+}
+
+main :: () {
+    o: Options = .verbose | .color;
+    assert(o.setCount() == 2 && o.has(.color));
+    print("ok");
+}
