@@ -3876,7 +3876,7 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     case AST_BREAK_OR_CONTINUE: lower_break_or_continue(L, (AstBreakOrContinue *) stmt); return;
     case AST_RETURN:            lower_return(L, (AstReturn *) stmt); return;
     case AST_RUN:               return; // eval ...: it ran while compiling
-    case AST_INSERT: {          // #insert(...): its statements, which are in build/generated.sd
+    case AST_INSERT: {          // insertcode ...: its statements, which are in build/generated.sd
         AstInsert *insert = (AstInsert *)stmt;
         for (int i = 0; i < insert->statements.count; i++) lower_statement(L, ((Ast **)insert->statements.items)[i]);
         return;

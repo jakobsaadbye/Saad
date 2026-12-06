@@ -129,9 +129,9 @@
     "directives": {
       "patterns": [
         {
-          "comment": "#if, code for some targets only. #insert and #type, code and types made while compiling",
+          "comment": "#if, code for some targets only. #type, a type made while compiling",
           "name": "keyword.control.directive.saad",
-          "match": "#\\s*(if|insert|type)\\b"
+          "match": "#\\s*(if|type)\\b"
         },
         {
           "comment": "The names of the condition of an #if",
@@ -144,7 +144,7 @@
       "patterns": [
         {
           "name": "keyword.control.saad",
-          "match": "\\b(if|else|for|while|in|switch|case|return|defer|try|catch|throw|break|continue|eval|then)\\b"
+          "match": "\\b(if|else|for|while|in|switch|case|return|defer|try|catch|throw|break|continue|eval|then|insertcode)\\b"
         },
         {
           "name": "keyword.declaration.saad",

@@ -1756,7 +1756,7 @@ Ast *parse_statement(Parser *parser) {
         matched_a_statement = true;
     }
 
-    else if (token.type == '#' && is_insert_start(parser, 0)) {
+    else if ((token.type == TOKEN_INSERTCODE || token.type == '#') && is_insert_start(parser, 0)) {
         stmt = (Ast *) parse_insert(parser, true);
         statement_ends_with_semicolon = true;
         matched_a_statement = true;
@@ -5376,33 +5376,32 @@ AstIdentifier *make_identifier_from_token(Parser *parser, Token ident_token, Typ
 
 // Stops parsing the file after a syntax error that was reported: parse_file() returns NULL
 //
-// #insert(text), see AstInsert
+// insertcode text, see AstInsert
 //
 
-static bool is_insert_start(Parser *parser, int lookahead) {
+static bool is_old_insert(Parser *parser, int lookahead) {
     Token name = peek_token(parser, lookahead + 1);
     return peek_token(parser, lookahead).type == '#' && name.type == TOKEN_LITERAL_IDENTIFIER && strcmp(name.as_value.value.identifier.name, "insert") == 0;
 }
 
+static bool is_insert_start(Parser *parser, int lookahead) {
+    return is_old_insert(parser, lookahead) || peek_token(parser, lookahead).type == TOKEN_INSERTCODE;
+}
+
 static AstInsert *parse_insert(Parser *parser, bool is_statement) {
     Token hash = peek_next_token(parser);
-    eat_token(parser);   // #
-    eat_token(parser);   // insert
-    Token open = peek_next_token(parser);
-    expect(parser, open, '(');
-    eat_token(parser);
-    bool saved_argument = parser->inside_argument_list;
-    parser->inside_argument_list = true;
+    if (hash.type == '#') {
+        report_error_token(parser, LABEL_ERROR, hash, "#insert is written insertcode now, e.g insertcode eval jsonWriter(User);");
+        return NULL;
+    }
+    eat_token(parser);   // insertcode
+    // The code is the rest of the expression, like eval: insertcode "x := " + value + ";";
     AstExpr *text = parse_expression(parser, MIN_PRECEDENCE);
-    parser->inside_argument_list = saved_argument;
     if (!text) return NULL;
-    Token close = peek_next_token(parser);
-    expect(parser, close, ')');
-    eat_token(parser);
 
     if (is_statement && parser->enclosing_function == NULL) {
-        report_error_token(parser, LABEL_ERROR, hash, "#insert of declarations, at the top of a file or in a struct, isn't there yet");
-        report_error_ast(parser, LABEL_HINT, NULL, "Use it in a function, e.g toJson :: () -> string { #insert(eval jsonWriter(User)); }");
+        report_error_token(parser, LABEL_ERROR, hash, "insertcode of declarations, at the top of a file or in a struct, isn't there yet");
+        report_error_ast(parser, LABEL_HINT, NULL, "Use it in a function, e.g toJson :: () -> string { insertcode eval jsonWriter(User); }");
         return NULL;
     }
 
@@ -5410,7 +5409,7 @@ static AstInsert *parse_insert(Parser *parser, bool is_statement) {
     insert->head.head.kind  = AST_INSERT;
     insert->head.head.file  = parser->current_file;
     insert->head.head.start = hash.start;
-    insert->head.head.end   = close.end;
+    insert->head.head.end   = text->head.end;
     insert->text         = text;
     insert->is_statement = is_statement;
     insert->scope        = parser->current_scope;
@@ -5432,7 +5431,7 @@ int add_generated_code(Parser *parser, const char *header, const char *code) {
         parser->generated_capacity = capacity;
     }
     if (parser->generated_length == 0) {
-        const char *top = "// The code of every #insert of the last build, with where it came from. See docs/compile_time.md\n\n";
+        const char *top = "// The code of every insertcode of the last build, with where it came from. See docs/compile_time.md\n\n";
         int top_length = (int) strlen(top);
         parser->generated_text = realloc(parser->generated_text, parser->generated_capacity + top_length);
         parser->generated_capacity += top_length;
@@ -5504,7 +5503,7 @@ int add_generated_code(Parser *parser, const char *header, const char *code) {
     return first;
 }
 
-// Parses the code of an #insert from its first token: statements into the block the #insert is in, or an expression
+// Parses the code of an insertcode from its first token: statements into the block the insertcode is in, or an expression
 bool parse_inserted_code(Parser *parser, AstInsert *insert, int first_token, AstExpr **expression) {
     int       saved_token_index = parser->current_token_index;
     AstBlock *saved_scope       = parser->current_scope;
@@ -5538,7 +5537,7 @@ bool parse_inserted_code(Parser *parser, AstInsert *insert, int first_token, Ast
             AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
             Token after = peek_next_token(parser);
             if (expr && after.type != TOKEN_END) {
-                report_error_token(parser, LABEL_ERROR, after, "The code of an #insert in an expression is one expression, and this comes after it");
+                report_error_token(parser, LABEL_ERROR, after, "The code of an insertcode in an expression is one expression, and this comes after it");
             } else if (expr) {
                 *expression = expr;
                 ok = true;
@@ -6204,7 +6203,7 @@ AstExpr *parse_leaf(Parser *parser) {
     }
 
     if (t.type == TOKEN_IF) return parse_if_then(parser);
-    if (t.type == '#' && is_insert_start(parser, 0)) return (AstExpr *) parse_insert(parser, false);   // x := #insert(eval f());   // x := if a > b then a else b;
+    if ((t.type == TOKEN_INSERTCODE || t.type == '#') && is_insert_start(parser, 0)) return (AstExpr *) parse_insert(parser, false);   // x := insertcode eval f();
 
     // #type(expr) in an expression: the type it gives, e.g #type(pick()).type or #type(pick()){...}
     if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "type") == 0) {

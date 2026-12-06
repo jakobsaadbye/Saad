@@ -70,7 +70,7 @@ typedef struct Parser {
     jmp_buf *syntax_error; // Where parse_file() continues after a syntax error, see stop_parsing()
     int          skipped_statements; // How many statements with syntax errors were skipped
     DynamicArray type_statics;   // of AstFunctionDefn *. The @static functions of extend blocks of types that aren't structs, e.g 'extend int { @static zero :: ... }'
-    // build/generated.sd: the code of every #insert, with where it came from. Its text grows with each #insert, and is
+    // build/generated.sd: the code of every insertcode, with where it came from. Its text grows with each insertcode, and is
     // written out each time, so an error in the code can point into it
     AstFile *generated_file;
     char    *generated_text;

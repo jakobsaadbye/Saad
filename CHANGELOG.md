@@ -4,10 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
-* `#insert(text)` puts code where it is written, from a string known while compiling, e.g
-  `describe :: () -> string { #insert(eval describer(Player.type)); }` or `x := #insert("a + b");`. It is checked like
+* `insertcode text` puts code where it is written, from a string known while compiling, e.g
+  `describe :: () -> string { insertcode eval describer(Player.type); }` or `x := insertcode "a + b";`. It is checked like
   code written there. Every piece is written to `build/generated.sd` under a comment with the file, line and function
-  of its `#insert` and the `eval` that made it, and an error in it points there, with a note at the `#insert`.
+  of its `insertcode` and the `eval` that made it, and an error in it points there, with a note at the `insertcode`.
   Statements in a function and expressions for now. Lesson 32 shows it
 * If-then expressions: `if c then a else b` is an if that gives a value, e.g `biggest := if small > large then small else large;`.
   It always has an `else`, only the value it picks runs, and `else if ... then` goes on. `then` is a keyword now

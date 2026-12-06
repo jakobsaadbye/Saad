@@ -4,5 +4,5 @@ gen :: () -> string {
 }
 
 main :: () {
-    #insert(eval gen());
+    insertcode eval gen();
 }

@@ -1,0 +1,4 @@
+// expect-error: #insert is written insertcode now
+main :: () {
+    #insert("x := 1;");
+}

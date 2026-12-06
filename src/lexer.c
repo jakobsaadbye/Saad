@@ -121,6 +121,7 @@ char *token_type_to_str(TokenType token_type) {
         case TOKEN_EXTEND:                return "extend";
         case TOKEN_EVAL:                  return "eval";
         case TOKEN_THEN:                  return "then";
+        case TOKEN_INSERTCODE:            return "insertcode";
         case TOKEN_NEWTYPE:               return "newtype";
         case TOKEN_ENUMFLAGS:             return "enumflags";
         case TOKEN_DEFAULT:               return "default";
@@ -454,8 +455,8 @@ void make_keyword(Lexer *lexer, TokenType kw_type, Pos start) {
     push_token(lexer, token);
 }
 
-// The longest keyword, e.g namespace. A longer word is a name
-#define LONGEST_KEYWORD 9
+// The longest keyword, e.g insertcode. A longer word is a name
+#define LONGEST_KEYWORD 10
 
 // The keyword the word is, or TOKEN_NONE. The first letter picks the few keywords that start with it, and a word that
 // starts with another letter, e.g an uppercase one, is a name right away
@@ -499,6 +500,7 @@ static TokenType keyword_of(const char *word, int length) {
         KEYWORD("i8", TOKEN_TYPE_I8);
         KEYWORD("if", TOKEN_IF);
         KEYWORD("in", TOKEN_IN);
+        KEYWORD("insertcode", TOKEN_INSERTCODE);
         KEYWORD("i16", TOKEN_TYPE_I16);
         KEYWORD("i32", TOKEN_TYPE_I32);
         KEYWORD("i64", TOKEN_TYPE_I64);

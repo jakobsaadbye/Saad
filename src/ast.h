@@ -82,7 +82,7 @@ typedef enum AstKind {
     AST_OPTIONAL_VALUE, // The value inside the optional of an AST_OPTIONAL_CHAIN
     AST_RUN,            // eval expr: the expression runs while compiling, and its value is a constant. See docs/compile_time.md
     AST_TYPE_VALUE,     // A type where a value is wanted, e.g t := User;: its descriptor, a *Type
-    AST_INSERT,         // #insert(text): code from a string known while compiling, see docs/compile_time.md
+    AST_INSERT,         // insertcode text: code from a string known while compiling, see docs/compile_time.md
     AST_EXTEND,         // An extend block. Its methods are statements of the file, the block itself isn't one
 } AstKind;
 
@@ -567,7 +567,7 @@ typedef struct AstTypeValue {
     bool     is_name;   // Written as the name of a type, e.g int in int.type, so on the left of '.' it is the type
 } AstTypeValue;
 
-// #insert(text): the text, a string known while compiling (usually eval f()), is parsed where it is written and checked
+// insertcode text: the text, a string known while compiling (usually eval f()), is parsed where it is written and checked
 // like code written there. As a statement it gives statements, in an expression an expression (head.replacement). The
 // text is added to build/generated.sd, so errors and the debugger point there
 typedef struct AstInsert {
