@@ -195,12 +195,12 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
             AstDeclaration *decl = (AstDeclaration *)stmt;
             if ((decl->flags & DECLARATION_CONSTANT) && decl->values.count == 1) {
                 AstExpr *value = ((AstExpr **)decl->values.items)[0];
-                is_method = value->head.kind == AST_FUNCTION_DEFN && ((AstFunctionDefn *)value)->extend_of == extend;
+                is_method = value->head.kind == AST_FUNCTION_DEFN && (((AstFunctionDefn *)value)->extend_of == extend || ((AstFunctionDefn *)value)->static_of == extend);
             }
         }
         if (!is_method) {
             report_error_ast(parser, LABEL_ERROR, stmt, "An extend block has only methods, e.g length :: () -> f64 { ... }");
-            report_error_ast(parser, LABEL_HINT, NULL, "Members, constants and @static functions are declared in the type itself");
+            report_error_ast(parser, LABEL_HINT, NULL, "Members and constants are declared in the type itself");
             parser->current_extend = NULL;
             return NULL;
         }
@@ -1545,12 +1545,12 @@ Ast *parse_attributed_declaration(Parser *parser) {
 
     // @static: a function inside a type that belongs to the type instead of being a method. parse_function_defn takes it
     bool in_type = parser->current_scope && parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE;
-    if (is_static && parser->current_extend) {
-        report_error_token(parser, LABEL_ERROR, first, "An extend block has only methods, not @static functions");
-        report_error_ast(parser, LABEL_HINT, NULL, "Declare the function in the type itself, or as a function of the file");
+    if (is_static && parser->current_extend && (parser->current_extend->is_slice || parser->current_extend->is_flags)) {
+        report_error_token(parser, LABEL_ERROR, first, "Slices and enum flags have no @static functions, as they have no name to call them with");
+        report_error_ast(parser, LABEL_HINT, NULL, "Declare it as a function of the file");
         return NULL;
     }
-    if (is_static && !in_type) {
+    if (is_static && !in_type && !parser->current_extend) {
         report_error_token(parser, LABEL_ERROR, first, "@static is for functions inside a struct, which are methods without it");
         return NULL;
     }
@@ -2275,6 +2275,12 @@ TypeFunction *parse_function_signature(Parser *parser) {
 
 Type *parse_type(Parser *parser) {
     Token next = peek_next_token(parser);
+
+    // null as a type, the type of the literal null, e.g operator == :: <T>(a: ?T, b: null) -> bool
+    if (next.type == TOKEN_LITERAL_NULL) {
+        eat_token(parser);
+        return (Type *)type_defn_null_ptr;
+    }
 
     if (is_primitive_type_token(next)) {
         eat_token(parser);
@@ -4086,6 +4092,27 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
         }
     }
 
+    // A @static function of an extend block, e.g Point.origin() of 'extend Point { @static origin :: () -> Point {...} }'
+    if (is_static && parser->current_extend) {
+        func_defn->static_of     = parser->current_extend;
+        func_defn->static_target = reparse_extend_type(parser, parser->current_extend);
+        if (!func_defn->static_target) return NULL;
+
+        // Of a generic type, e.g extend List<T>, it is one function of the generic struct, with the type parameters of the
+        // block first: List.filled<int>(3, 0), or List.filled(3, 0) with them inferred
+        DynamicArray *block_params = &parser->current_extend->type_params;
+        if (block_params->count > 0) {
+            DynamicArray params = da_init(block_params->count + func_defn->type_params.count, sizeof(AstIdentifier *));
+            for (int i = 0; i < block_params->count; i++) {
+                AstIdentifier *param = ast_allocate(parser, sizeof(AstIdentifier));
+                memcpy(param, ((AstIdentifier **)block_params->items)[i], sizeof(AstIdentifier));
+                da_append(&params, param);
+            }
+            for (int i = 0; i < func_defn->type_params.count; i++) da_append(&params, ((AstIdentifier **)func_defn->type_params.items)[i]);
+            func_defn->type_params = params;
+        }
+    }
+
     if (self_is_mutable && !self_struct && !extend) {
         report_error_token(parser, LABEL_ERROR, func_defn->method_token, "'method *' is only for methods declared inside a struct");
         report_error_ast(parser, LABEL_HINT, NULL, "A method declared outside a struct takes its receiver as the first parameter. Make it a pointer to be able to change it e.g method (p: *Point)");
@@ -4293,6 +4320,13 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     parser->reparse_self_struct     = generic->self_struct;
     parser->reparse_extend          = generic->extend_of;
 
+    // A @static function of an extend block, e.g of extend List<T>, gets the type parameters of the block again
+    AstExtend *saved_extend = parser->current_extend;
+    if (generic->static_of) {
+        parser->current_extend = generic->static_of;
+        parser->next_is_static = true;
+    }
+
     // A syntax error in it was reported when the file was parsed, so it isn't reported again
     jmp_buf  on_syntax_error;
     jmp_buf *saved_syntax_error = parser->syntax_error;
@@ -4306,6 +4340,8 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     if (parser->skipped_statements != skipped) instance = NULL; // It isn't whole, so it isn't checked
     diagnostics.muted -= 1;
     parser->syntax_error = saved_syntax_error;
+    parser->current_extend          = saved_extend;
+    parser->next_is_static          = false;
     parser->reparse_self_struct     = NULL;
     parser->reparse_extend          = NULL;
 
@@ -4888,11 +4924,6 @@ static AstDeclaration *parse_operator_declaration(Parser *parser, AstDeclaration
     }
     AstFunctionDefn *func_defn = parse_function_defn(parser);
     if (func_defn == NULL) return NULL;
-    if (func_defn->type_params.count > 0) {
-        report_error_range(parser, keyword.start, op.end, "An operator can't be generic yet");
-        report_error_ast(parser, LABEL_HINT, NULL, "Declare it for each type, e.g operator %s :: (a: Vec2, b: Vec2) -> Vec2", name);
-        return NULL;
-    }
 
     StringBuilder sb = sb_init(16);
     sb_append(&sb, "operator %s", name);
@@ -5093,6 +5124,9 @@ AstDeclaration *parse_declaration(Parser *parser) {
                     ident->flags |= func_defn->identifier->flags | IDENTIFIER_IS_CONSTANT_FUNCTION_DEFN;
                     if (func_defn->is_method) {
                         ident->flags |= IDENTIFIER_IS_STRUCT_METHOD;
+                    }
+                    if (func_defn->static_of) {
+                        ident->flags |= IDENTIFIER_IS_EXTEND_STATIC;
                     }
 
                     // A function declared inside a struct e.g 'make :: (capacity := 2) -> List<T>'. It is named after the struct

@@ -249,6 +249,7 @@ typedef enum IdentifierFlags {
     IDENTIFIER_IS_POISONED          = 1 << 16, // Its declaration has errors. Using it fails without another error, so one mistake gives one error
     IDENTIFIER_IS_EMBEDDED          = 1 << 17, // @embed on a struct member. Its members and methods can be used on the struct it is in
     IDENTIFIER_IS_THREAD_LOCAL      = 1 << 18, // @threadLocal on a global variable. Each thread has its own, see thread_block in ir_lower.c
+    IDENTIFIER_IS_EXTEND_STATIC     = 1 << 19, // A @static function of an extend block. It is added to the static members of the type, not to the file
 } IdentifierFlags;
 
 typedef struct AstIdentifier {
@@ -491,6 +492,8 @@ typedef struct AstFunctionDefn {
     // as a method declared outside the struct with an implicit 'self' receiver e.g 'get :: method <K, V>(self: *Map<K, V>, key: K) -> V'
     AstStruct       *self_struct;     // The struct the method is declared inside. Set if the method has an implicit 'self'
     bool             self_is_mutable; // Declared as 'method *'. Otherwise 'self' is read-only
+    struct AstExtend *static_of;      // The extend block of a @static function in it, e.g 'extend Point { @static origin :: () -> Point {...} }'
+    Type             *static_target;  // The type of that extend block, which the function is a static member of
     struct AstExtend *extend_of;      // The extend block the method is declared in, e.g 'extend Grid<T> { at :: (...) }'. It has an implicit 'self' too
 
     int              operator_token;    // An operator of its own e.g 'operator + :: (a: Vector2, b: Vector2) -> Vector2', the token of '+'. See docs/operators.md

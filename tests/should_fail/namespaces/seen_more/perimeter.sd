@@ -3,3 +3,15 @@ namespace seen_more;
 import seen_shapes;
 
 perimeter :: method (b: seen_shapes.Box) -> int { return 2 * (b.w + b.h); }
+
+extend seen_shapes.Box {
+    @static unit :: () -> seen_shapes.Box { return seen_shapes.Box{1, 1}; }
+}
+
+extend List<T> {
+    @static single :: (value: T) -> List<T> {
+        xs: List<T>;
+        xs.add(value);
+        return xs;
+    }
+}

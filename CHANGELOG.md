@@ -12,6 +12,14 @@ What changed in each version of Saad: the language, the compiler, the standard l
 - The methods of enum flags (`has`, `hasAny`, `with`, `without`, `isEmpty`) are declared in user space with
   `extend enumflags F { ... }` in `std/prelude/runtime.sd`. The compiler's rewrite to `flagsHas(...)` is gone
 - Fixed: building the compiler with MinGW failed on `strndup`
+- Operators can be generic, e.g `operator + :: <T>(a: Vec<T>, b: Vec<T>) -> Vec<T>`. An operator of the exact types wins.
+  `null` can be written as a parameter type
+- `==` and `!=` of optionals are generic operators of `collections/optional.sd`; the compiler's comparison of optionals is
+  gone. `x == y` of two `?T` now uses the `==` of `T`, e.g an `operator ==` of the program
+- An `extend` block can have `@static` functions, e.g `extend Point { @static origin :: () -> Point { ... } }`
+- `@static` functions in an `extend` block of a generic type, e.g `extend List<T> { @static repeated :: ... }`, called as
+  `List.repeated<int>(3, 7)`, `List.repeated(3, 7)` or `List<int>.repeated(3, 7)`. They are seen where the library is imported, like
+  extend methods
 - `for x in c`, passing `c` as a `[]T` and printing it through `elements()` need `@implements(Iterable<T>)` now, not just
   a method named `elements`. The call stays static: it is the type's own `elements()`
 - A library method with the name of a prelude method on the same type, e.g `has` in `extend enumflags F`, is reported

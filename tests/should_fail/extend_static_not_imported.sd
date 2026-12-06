@@ -1,0 +1,8 @@
+// expect-error: 'unit' is a function that the namespace 'seen_more' gives Box, so it is only seen where 'seen_more' is
+
+import seen_shapes;
+import seen_user;   // Which imports seen_more, but that doesn't make seen_more seen here
+
+main :: () {
+    b := seen_shapes.Box.unit();
+}

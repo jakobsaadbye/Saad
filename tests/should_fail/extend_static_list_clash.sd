@@ -1,0 +1,10 @@
+// expect-error: List already has a member 'filled'
+
+extend List<T> {
+    @static filled :: (count: i64, value: T) -> List<T> {
+        xs: List<T>;
+        return xs;
+    }
+}
+
+main :: () {}

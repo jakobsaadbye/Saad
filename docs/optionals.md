@@ -41,7 +41,9 @@ if age == 36 { ... }                        // true when it has the value 36
   | `x ?? fallback` | the value, or the fallback, which is only computed when `x` is empty |
   | `x?.member`, `x?.method()` | the member of the value, as an optional, or empty when `x` is |
   | `x == null`, `x != null` | if it is empty |
-  | `x == value`, `x == y` | equal when both have the same value, or both are empty |
+  | `x == value`, `x == y` | equal when both have the same value (with the `==` of `T`), or both are empty |
+
+  These are generic operators of `std/prelude/collections/optional.sd`, not the compiler's.
 
 * `??` binds tighter than comparisons and looser than arithmetic, like in Swift: `age ?? 0 > 18` is
   `(age ?? 0) > 18`, and `age ?? x + 1` is `age ?? (x + 1)`. `a ?? b ?? c` tries `a`, then `b`. When the right

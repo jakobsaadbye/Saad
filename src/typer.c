@@ -1886,6 +1886,40 @@ static bool register_slice_interfaces(Typer *typer, AstFile *file) {
     return ok;
 }
 
+// A @static function of an extend block, e.g 'extend Point { @static origin :: () -> Point {...} }', is added to the
+// static members of the type, so it is called as Point.origin(), where the file of the extend block is seen
+static bool register_extend_static(Typer *typer, AstFile *file, AstFunctionDefn *func) {
+    Type *target = func->static_target;
+    AstIdentifier *type_ident = target && target->kind == TYPE_NAME ? receiver_type_identifier(typer, file, target->name) : NULL;
+    AstStruct *node = type_ident && type_ident->type && type_ident->type->kind == TYPE_STRUCT ? ((TypeStruct *)type_ident->type)->node : NULL;
+    Type *target_name = target;
+    if (target && target->kind == TYPE_GENERIC_INSTANCE) {
+        target_name = target;   // e.g List<T>: of the generic struct List
+        AstIdentifier *generic_ident = receiver_type_identifier(typer, file, target->name);
+        type_ident = generic_ident;
+        node = type_ident && type_ident->type && type_ident->type->kind == TYPE_STRUCT ? ((TypeStruct *)type_ident->type)->node : NULL;
+        if (node && node->type_params.count != func->static_of->type_params.count) node = NULL;
+    }
+    int block_params = func->static_of->type_params.count;
+    if (node == NULL || node->is_interface || node->type_params.count != block_params) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func->identifier, "A @static function of an extend block is for a struct, with the type parameters of the struct, and %s isn't one",
+                         target_name ? type_to_str(target_name) : "the type");
+        func->identifier->flags |= IDENTIFIER_IS_POISONED;
+        return false;
+    }
+    AstIdentifier *existing = find_identifier_in_scope(node->static_members, func->identifier->name);
+    if (existing == NULL) existing = get_struct_member(node, func->identifier->name);
+    if (existing) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func->identifier, "%s already has a member '%s'", node->identifier->name, func->identifier->name);
+        report_error_ast(typer->parser, LABEL_NOTE, (Ast *)existing, "Here it is");
+        func->identifier->flags |= IDENTIFIER_IS_POISONED;
+        return false;
+    }
+    func->static_struct = node;   // Named after it, e.g Point.origin
+    da_append(&node->static_members->identifiers, func->identifier);
+    return true;
+}
+
 bool register_methods_early(Typer *typer, AstFile *file) {
     bool all_ok = true;
     for (int i = 0; i < file->statements.count; i++) {
@@ -1902,6 +1936,11 @@ bool register_methods_early(Typer *typer, AstFile *file) {
 
         if (stmt->kind != AST_DECLARATION || !(stmt->flags & AST_FLAG_DECL_IS_CONSTANT_FUNCTION_DEFN)) continue;
 
+        AstFunctionDefn *func = ((AstFunctionDefn **)((AstDeclaration *)stmt)->values.items)[0];
+        if (func->head.head.kind == AST_FUNCTION_DEFN && func->static_of) {
+            if (!register_extend_static(typer, file, func)) all_ok = false;
+            continue;
+        }
         if (!register_method_or_poison(typer, file, (AstDeclaration *)stmt)) all_ok = false;
     }
     if (!register_slice_interfaces(typer, file)) all_ok = false;
@@ -3251,6 +3290,28 @@ static bool file_sees(AstFile *file, AstFile *other) {
 // namespace declares, e.g 'xz :: method (v: raylib.Vector3)' in a namespace game, is an extension of the type: it is
 // called where that namespace is seen, in its own files and the files that import or use it. The prelude's methods
 // are seen everywhere
+// A @static function of an extend block is seen like a method of one: in its own file and the files that import or use
+// it, or its namespace, or everywhere when it is declared with its type or by the prelude
+static bool report_if_extend_static_not_seen(Typer *typer, AstIdentifier *ident, AstStruct *type, Ast *site) {
+    AstFile *declared = ident->head.file;
+    AstFile *from     = typer->current_file;
+    if (declared == NULL || from == NULL || is_prelude_identifier(typer, ident)) return true;
+    if (type && same_home(type->head.file, declared)) return true;
+    if (file_sees(from, declared)) return true;
+
+    const char *type_name = type && type->identifier ? type->identifier->name : "the type";
+    if (declared->ns) {
+        report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is a function that the namespace '%s' gives %s, so it is only seen where '%s' is",
+                         ident->name, declared->ns->name, type_name, declared->ns->name);
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "Import the namespace, e.g 'import %s;'", declared->ns->name);
+    } else {
+        report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is a function that %s gives %s, so it is only seen in that file and the files that import it",
+                         ident->name, declared->absolute_path, type_name);
+    }
+    report_error_ast(typer->parser, LABEL_NOTE, (Ast *)ident, "Here is the function");
+    return false;
+}
+
 bool report_if_extension_not_seen(Typer *typer, AstFunctionDefn *method, Ast *site) {
     AstFunctionDefn *declared = method->generic_function ? method->generic_function : method;
     AstFile *method_file = declared->head.head.file;
@@ -4045,6 +4106,12 @@ int optional_present_offset(Type *type) {
 
 static Type *optional_type_of(Typer *typer, Type *inner, Ast *site) {
     return (Type *)instantiate_standard_collection(typer, "Optional", inner, NULL, site);
+}
+
+// If the name, as written, is the generic struct of the standard collections, e.g Optional. A program's struct of that
+// name, in its own namespace, is written with that namespace
+static bool is_standard_collection_name(const char *name, const char *collection) {
+    return name && strcmp(name, collection) == 0;
 }
 
 // The type of null
@@ -10223,6 +10290,15 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
                 // 'makeStatic :: <U>(...) -> List<U>', is the same for every instance, so it is a function of the
                 // generic struct itself
                 AstIdentifier *constant = find_identifier_in_scope(struct_type->node->static_members, member_name);
+                // A @static function of an extend block, e.g List.filled<int>(3, 0) of 'extend List<T>': one generic function
+                if (constant && (constant->flags & IDENTIFIER_IS_EXTEND_STATIC)) {
+                    if (!report_if_extend_static_not_seen(typer, constant, struct_type->node, (Ast *)rhs)) return NULL;
+                    ma->access_kind   = MEMBER_ACCESS_STATIC_STRUCT_MEMBER;
+                    ma->struct_member = constant;
+                    index_identifier_use((Ast *)rhs, constant);
+                    if (!check_declaration_of(typer, constant)) return NULL;
+                    return constant->type;
+                }
                 bool is_function = constant && constant->decl && (constant->decl->head.flags & AST_FLAG_DECL_IS_CONSTANT_FUNCTION_DEFN);
                 char *used = is_function ? declaration_uses_type_param(constant->decl, struct_type->node->type_params) : NULL;
                 if (is_function && used == NULL) {
@@ -10242,7 +10318,19 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
                 return NULL;
             }
             member = find_identifier_in_scope(struct_type->node->static_members, member_name);
+            // Of an instance, e.g List<int>.filled(3, 0): the @static function of 'extend List<T>', of the generic struct
+            if (!member && struct_type->node->generic_struct) {
+                AstIdentifier *shared = find_identifier_in_scope(struct_type->node->generic_struct->static_members, member_name);
+                if (shared && (shared->flags & IDENTIFIER_IS_EXTEND_STATIC)) {
+                    if (!report_if_extend_static_not_seen(typer, shared, struct_type->node->generic_struct, (Ast *)rhs)) return NULL;
+                    if (!check_declaration_of(typer, shared)) return NULL;
+                    member = shared;
+                }
+            }
             ma->access_kind = MEMBER_ACCESS_STATIC_STRUCT_MEMBER;
+            // e.g Point.origin() of 'extend Point' in another file
+            if (member && (member->flags & IDENTIFIER_IS_EXTEND_STATIC) && !struct_type->node->generic_struct &&
+                !report_if_extend_static_not_seen(typer, member, struct_type->node, (Ast *)rhs)) return NULL;
             if (member && struct_type->node->generic_struct && !check_instance_constant(typer, struct_type->node, member, (Ast *)ma)) return NULL;
         } 
         else if (struct_type->node->is_union && strcmp(member_name, "kind") == 0) {
@@ -10841,7 +10929,7 @@ static bool may_have_operators(Type *type) {
     if (type == NULL) return false;
     if (type->newtype) return true;
     if (type->kind == TYPE_ENUM) return true;
-    return type->kind == TYPE_STRUCT && !is_optional_type(type);
+    return type->kind == TYPE_STRUCT;
 }
 
 // The operands of an operator are its parameters exactly, e.g an f32 isn't an f64 and a Meters isn't an f64
@@ -10931,6 +11019,70 @@ static bool operator_is_visible(Typer *typer, AstFunctionDefn *op) {
     return decl == from || (decl && from && decl->ns && decl->ns == from->ns);
 }
 
+// If the operand fits the parameter of a generic operator, binding its type parameters, e.g Vec<int> for Vec<T> binds T to
+// int. The parameter's type is as it is written, as the generic operator isn't checked for a type. A null fits a ?T
+static bool unify_operand(AstFunctionDefn *op, Type *param, Type *arg, Type **bound) {
+    if (param == NULL || arg == NULL) return false;
+    if (param->kind == TYPE_NAME) {
+        int index = type_param_index(op->type_params, param->name);
+        if (index >= 0) {
+            if (is_untyped_type(arg)) return bound[index] != NULL;   // e.g the 36 of age == 36, once T is known from age
+            if (bound[index]) return types_are_equal(bound[index], arg) && types_are_identical(bound[index], arg);
+            bound[index] = arg;
+            return true;
+        }
+        const char *name = arg->newtype ? arg->newtype->name : arg->name;
+        return name && same_base_name(param->name, name);
+    }
+    if (param->kind == TYPE_GENERIC_INSTANCE) {
+        TypeGenericInstance *instance = (TypeGenericInstance *)param;
+        if (is_null_type(arg)) return is_standard_collection_name(instance->head.name, "Optional");
+        if (arg->kind != TYPE_STRUCT) return false;
+        AstStruct *node = ((TypeStruct *)arg)->node;
+        if (node == NULL || node->generic_struct == NULL || !same_base_name(instance->head.name, node->generic_struct->identifier->name)) return false;
+        if (node->type_args.count != instance->type_args.count) return false;
+        for (int i = 0; i < instance->type_args.count; i++) {
+            if (!unify_operand(op, ((Type **)instance->type_args.items)[i], ((Type **)node->type_args.items)[i], bound)) return false;
+        }
+        return true;
+    }
+    if (param->kind == TYPE_POINTER) {
+        return arg->kind == TYPE_POINTER && unify_operand(op, ((TypePointer *)param)->pointer_to, ((TypePointer *)arg)->pointer_to, bound);
+    }
+    if (param->kind == TYPE_ARRAY) {
+        if (arg->kind != TYPE_ARRAY || ((TypeArray *)arg)->array_kind != ((TypeArray *)param)->array_kind) return false;
+        return unify_operand(op, ((TypeArray *)param)->elem_type, ((TypeArray *)arg)->elem_type, bound);
+    }
+    return operand_match(param, arg) != 0;
+}
+
+// How well a generic operator fits the operands, or 0: 3 for an operand of a parameter of an exact type, e.g null or int, 2
+// for one of a parameter with a shape, e.g Vec<T> or ?T, and 1 for one of a bare type parameter T, which fits anything. An operator of the exact types scores 4 for each, so it wins.
+// Every type parameter must be bound by an operand
+static int generic_operator_score(AstFunctionDefn *op, Type **operands, int count) {
+    Type *bound[16] = {0};
+    if (op->type_params.count > 16) return 0;
+    int score = 0;
+    for (int j = 0; j < count; j++) {
+        AstIdentifier *param = ((AstIdentifier **)op->parameters.items)[j];
+        if (!unify_operand(op, param->type, operands[j], bound)) return 0;
+        bool bare  = param->type->kind == TYPE_NAME && type_param_index(op->type_params, param->type->name) >= 0;
+        bool exact = is_null_type(param->type) || is_primitive_type(param->type->kind) || param->type->kind == TYPE_STRING;
+        score += bare ? 1 : exact ? 3 : 2;   // e.g null of (?T, null) fits better than ?T of (?T, ?T)
+    }
+    for (int i = 0; i < op->type_params.count; i++) if (bound[i] == NULL) return 0;
+
+    // null is an empty ?T only next to an optional, e.g age == null. Else it is the null of a pointer or an interface,
+    // e.g allocator == null, which is the language's
+    bool has_null = false, has_optional = false;
+    for (int j = 0; j < count; j++) {
+        if (is_null_type(operands[j])) has_null = true;
+        if (is_optional_type(operands[j])) has_optional = true;
+    }
+    if (has_null && !has_optional) return 0;
+    return score;
+}
+
 // The operator for the operands, or NULL. 'other' is set to a second operator that fits as well, which makes it ambiguous
 static AstFunctionDefn *find_operator(Typer *typer, int token, Type **operands, int count, AstFunctionDefn **other) {
     AstFunctionDefn *best = NULL;
@@ -10939,14 +11091,24 @@ static AstFunctionDefn *find_operator(Typer *typer, int token, Type **operands, 
     for (int i = 0; i < typer->parser->operators.count; i++) {
         AstFunctionDefn *op = ((AstFunctionDefn **)typer->parser->operators.items)[i];
         if (op->operator_token != token || op->parameters.count != count) continue;
-        if (!operator_is_visible(typer, op) || !operator_may_fit(typer, op, operands, count) || !operator_is_checked(typer, op)) continue;
+        if (!operator_is_visible(typer, op)) continue;
+        if (op->type_params.count > 0) {
+            // A generic operator, e.g operator + :: <T>(a: Vec<T>, b: Vec<T>), fits by the types as they are written. Its call
+            // makes the instance, like the call of a generic function
+            int score = generic_operator_score(op, operands, count);
+            if (score == 0 || !operator_is_checked(typer, op)) continue;
+            if (score > best_score) { best = op; best_score = score; *other = NULL; }
+            else if (score == best_score) *other = op;
+            continue;
+        }
+        if (!operator_may_fit(typer, op, operands, count) || !operator_is_checked(typer, op)) continue;
 
         int score = 0;
         for (int j = 0; j < count; j++) {
             AstIdentifier *param = ((AstIdentifier **)op->parameters.items)[j];
             int match = operand_match(param->type, operands[j]);
             if (match == 0) { score = 0; break; }
-            score += match;
+            score += match * 2;
         }
         if (score == 0) continue;
         if (score > best_score) {
@@ -11168,6 +11330,7 @@ static bool check_operator_signature(Typer *typer, AstFunctionDefn *op) {
         AstFunctionDefn *other = ((AstFunctionDefn **)parser->operators.items)[i];
         if (other == op || other->operator_token != op->operator_token || other->parameters.count != count) continue;
         if (!(other->head.head.flags & AST_FLAG_IS_TYPE_CHECKED)) continue; // It compares itself with this one when it is checked
+        if (other->type_params.count > 0 || op->type_params.count > 0) continue; // A generic one fits less well, so the other wins
         bool same = true;
         for (int j = 0; j < count; j++) {
             Type *a = (((AstIdentifier **)op->parameters.items)[j])->type;
@@ -11271,6 +11434,18 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
 
     if (!ti_lhs || !ti_rhs) return NULL;
 
+    // A number written next to an optional is a number of its value, e.g the 3.25 of price == 3.25 for a price: ?f64
+    if (is_optional_type(ti_lhs) != is_optional_type(ti_rhs)) {
+        bool     left_optional = is_optional_type(ti_lhs);
+        AstExpr *number        = left_optional ? binary->right : binary->left;
+        Type    *inner         = optional_inner_type(left_optional ? ti_lhs : ti_rhs);
+        if (is_number_literal(number) && is_primitive_type(inner->kind)) {
+            Type *typed = check_expression(typer, number, inner);
+            if (!typed) return NULL;
+            if (left_optional) ti_rhs = typed; else ti_lhs = typed;
+        }
+    }
+
     // An operator of the program's own, e.g a + b of two Vector2
     {
         AstExpr *operands[2] = {binary->left, binary->right};
@@ -11282,7 +11457,7 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
         // A struct only has the operators the program declares for it, and == and != member by member
         bool equality = binary->operator == TOKEN_DOUBLE_EQUAL || binary->operator == TOKEN_NOT_EQUAL;
         bool has_struct = (ti_lhs->kind == TYPE_STRUCT && may_have_operators(ti_lhs)) || (ti_rhs->kind == TYPE_STRUCT && may_have_operators(ti_rhs));
-        if (has_struct && !equality && declarable_operator_name(binary->operator)) {
+        if (has_struct && !equality && !is_optional_type(ti_lhs) && !is_optional_type(ti_rhs) && declarable_operator_name(binary->operator)) {
             report_missing_operator(typer, (Ast *)binary, binary->operator, types, 2);
             return NULL;
         }
@@ -11291,27 +11466,16 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
     TypeKind lhs = ti_lhs->kind;
     TypeKind rhs = ti_rhs->kind;
 
-    // Optionals are compared with null, with a value (age == 36 is true when age has the value 36) or with an optional
+    // == and != of optionals are operators of optional.sd, so here it is another operator, e.g age < 36
     if (is_optional_type(ti_lhs) || is_optional_type(ti_rhs)) {
         Type *optional = is_optional_type(ti_lhs) ? ti_lhs : ti_rhs;
-        Type *other    = optional == ti_lhs ? ti_rhs : ti_lhs;
         bool  equality = binary->operator == TOKEN_DOUBLE_EQUAL || binary->operator == TOKEN_NOT_EQUAL;
-
-        if (!equality) {
+        if (equality) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)binary, "Cannot compare a %s with a %s", text_bold(type_to_str(ti_lhs)), text_bold(type_to_str(ti_rhs)));
+        } else {
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)binary, "Only == and != work on a %s, as it may be empty", text_bold(type_to_str(optional)));
             report_error_ast(typer->parser, LABEL_HINT, NULL, "Use its value, e.g x.value() after checking x.hasValue(), or x ?? 0");
-            return NULL;
         }
-        if (is_null_type(other) || types_are_equal(optional, other)) {
-            AstIdentifier *bad_member = NULL;
-            if (!is_null_type(other) && !struct_is_comparable((TypeStruct *)optional, &bad_member)) {
-                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(binary), "Cannot compare %s with %s, as its value cannot be compared",
-                    text_bold(type_to_str(optional)), binary->operator == TOKEN_DOUBLE_EQUAL ? "==" : "!=");
-                return NULL;
-            }
-            return primitive_type(PRIMITIVE_BOOL);
-        }
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)binary, "Cannot compare a %s with a %s", text_bold(type_to_str(ti_lhs)), text_bold(type_to_str(ti_rhs)));
         return NULL;
     }
 
