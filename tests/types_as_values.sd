@@ -1,0 +1,44 @@
+// A type where a value is wanted is its descriptor, a *Type, the same as typeInfo<T>()
+use fmt;
+
+User :: struct {
+    name: string;
+    age:  int;
+}
+
+Color :: enum {
+    red,
+    green,
+    blue,
+}
+
+memberCount :: (t: *Type) -> i64 {
+    return t.asStruct().members.count;
+}
+
+describe :: (t: *Type) -> string {
+    return t.name;
+}
+
+MEMBERS :: eval memberCount(User);
+COLORS :: eval Color.asEnum().values.count;
+
+main :: () {
+    t := User;
+    assert(t == typeInfo<User>());
+    assert(t.name == "User");
+    assert(User.asStruct().members.count == 2);
+    assert(memberCount(User) == 2);
+    assert(Color.red == Color.red);
+    assert(Color.asEnum().values.count == 3);
+
+    types := [int, string, User];
+    assert(types[0].size == 4);
+    assert(describe(types[1]) == "string");
+    assert(types[2] == typeInfo<User>());
+
+    assert(MEMBERS == 2);
+    assert(COLORS == 3);
+    assert(eval describe(User) == "User");
+    print("types as values: ok\n");
+}

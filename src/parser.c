@@ -5876,6 +5876,19 @@ AstExpr *parse_leaf(Parser *parser) {
     if (t.type == TOKEN_EVAL) {
         return parse_run(parser);
     }
+
+    // A built-in type as a value, e.g 'int' in print(int): its descriptor
+    if ((is_primitive_type_token(t) || t.type == TOKEN_STRING || t.type == TOKEN_ANY) && peek_token(parser, 1).type != '.') {
+        Type *type = parse_type(parser);
+        if (!type) return NULL;
+        AstTypeValue *value = ast_allocate(parser, sizeof(AstTypeValue));
+        value->head.head.kind  = AST_TYPE_VALUE;
+        value->head.head.file  = parser->current_file;
+        value->head.head.start = t.start;
+        value->head.head.end   = t.end;
+        value->type = type;
+        return (AstExpr *) value;
+    }
     if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "run") == 0) {
         report_error_token(parser, LABEL_ERROR, t, "#run is written eval now, e.g eval fibonacci(20)");
         return NULL;

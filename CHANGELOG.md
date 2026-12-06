@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* Types as values: a type name where a value is wanted is its descriptor, a `*Type`, the same as `typeInfo<T>()`, e.g
+  `t := User;`, `describe(int)` or `[int, string, User]`. `User.asStruct()` and `Color.asEnum()` call the methods of
+  the descriptor, also in an `eval`, e.g `N :: eval User.asStruct().members.count;`
 * `eval expr` runs code while compiling, e.g `FIB :: eval fib(20);`, and `eval { ... }` runs a block. `eval` is a keyword now: the method `eval` of
   `web/html.sd` is `evaluate`. Its value, a number, a `bool` or a string, becomes
   a literal of the program. It can call any function of the program and the standard library, also generic ones, and

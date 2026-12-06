@@ -387,7 +387,11 @@ Some special cases are better done without compile-time code, as interfaces of t
    test program's `main` also runs in the interpreter, with the same output as the compiled program.
 2. **Done:** results of any type, copied into the data with what they point to. Any C function and library, `print`
    and file reading in an `eval`. `eval ...` and `eval { ... }` at the top of a file.
-3. **Types as values while compiling:** a type name as its `*Type`, descriptors in the interpreter, `#type`.
+3. **Partly done:** a type name where a value is wanted is its `*Type` (`t := User;`, `f(int)`, `[int, string]`), and
+   `User.asStruct()` / `Color.asEnum()` call the methods of its descriptor when the type has no static member of that
+   name. It works in an `eval` too, e.g `N :: eval User.asStruct().members.count;`. A type name is still the type on
+   the left of `.` (`Color.red`), as a callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). Still to do:
+   `#type`, and generic instances such as `List<int>` as values.
 4. **`#insert` of strings,** and `extend enum E`. Move the default `hash` and `count`/`names`/`values` out.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
 6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.
