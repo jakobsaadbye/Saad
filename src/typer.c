@@ -2615,10 +2615,14 @@ Type *resolve_anonymous_type(Typer *typer, Type *type) {
     return type;
 }
 
+static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type);
+
 Type *resolve_type(Typer *typer, Type *type) {
     if (is_primitive_type(type->kind)) {
         return type;
     }
+
+    if (type->kind == TYPE_FROM_VALUE) return resolve_type_from_value(typer, (TypeFromValue *)type);
 
     if (type->kind == TYPE_ENUM) {
         if (((TypeEnum *)type)->node && ((TypeEnum *)type)->node->is_anonymous) {
@@ -11087,6 +11091,51 @@ static bool ensure_checked_for_run(void *context, AstFunctionDefn *func) {
     }
     typer_restore_state(typer, saved_state);
     return ok && func->symbol_name;
+}
+
+Type *run_type_value(void);
+
+// If the type is *Type, or a pointer to a descriptor that starts with a Type, e.g *TypeStruct
+static bool is_descriptor_pointer(Typer *typer, Type *type) {
+    Type *wanted = type_value_type(typer);
+    if (!wanted || !type || type->kind != TYPE_POINTER) return false;
+    Type *pointee = ((TypePointer *)type)->pointer_to;
+    Type *base    = ((TypePointer *)wanted)->pointer_to;
+    if (pointee == base) return true;
+    return pointee->kind == TYPE_STRUCT && base->kind == TYPE_STRUCT && embedded_offset((TypeStruct *)pointee, (TypeStruct *)base, 0) == 0;
+}
+
+// #type(expr): expr runs while compiling and gives a *Type. The type it describes takes the place of #type(...)
+static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type) {
+    if (type->resolved) return type->resolved;
+    AstRun *run = type->run;
+    if (run->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
+
+    Type *thunk_type = check_short_lambda(typer, run->thunk, NULL, 0, NULL);
+    if (!thunk_type) { run->head.head.flags |= AST_FLAG_HAS_ERRORS; return NULL; }
+    Type *given = run->thunk->return_types.count > 0 ? ((Type **)run->thunk->return_types.items)[0] : NULL;
+    if (!is_descriptor_pointer(typer, given)) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "#type wants a *Type, and got %s", given ? type_to_str(given) : "nothing");
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "A type name is its *Type, e.g #type(User), #type(pick()) of pick :: () -> *Type, or #type(typeInfo<[256]u8>())");
+        run->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        return NULL;
+    }
+
+    uint8_t out[16] = {0};
+    if (!run->thunk->symbol_name) run->thunk->symbol_name = "__type_thunk";
+    if (!run_thunk_at_compile_time(typer->parser, run->thunk, ensure_checked_for_run, typer, given, out, NULL)) {
+        run->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        return NULL;
+    }
+    Type *held = run_type_value();
+    if (!held) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "#type got a *Type that is null, or doesn't describe a type of the program");
+        run->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        return NULL;
+    }
+    held = resolve_type(typer, held);
+    type->resolved = held;
+    return held;
 }
 
 // The value of an eval may be a number, a bool or a string, so far

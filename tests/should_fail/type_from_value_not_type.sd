@@ -1,0 +1,4 @@
+// expect-error: #type wants a *Type, and got int
+main :: () {
+    a: #type(5);
+}

@@ -156,8 +156,25 @@ int.parse("42");
 Color.first();
 ```
 
-* **A value as a type:** `#type expr` uses a `*Type` that is known while compiling as a type, e.g
-  `buffer: #type(if BIG then [4096]u8 else [256]u8);`.
+* **A value as a type:** `#type(expr)` runs `expr` while compiling, like `eval`, and uses the `*Type` it gives as a type:
+
+  ```odin
+  pick :: (big: bool) -> *Type {
+      if big { return typeInfo<[4096]u8>(); }
+      return typeInfo<[256]u8>();
+  }
+
+  buffer: #type(pick(BIG));                 // a [4096]u8 when BIG
+  Index :: #type(switch BIG {               // a type alias picked while compiling
+      case true => i64;
+      else      => i32;
+  });
+  #type(pick(false)).type.size;             // 256: #type(...) is a type name, also in an expression
+  copy: #type(T) = value;                   // in a generic function too
+  ```
+
+  Only what is inside the parentheses runs, so `#type(T).type` is the descriptor of the type. A value that isn't a
+  `*Type` (or a `*TypeStruct`, `*TypeEnum`, ...) is an error, and so is a null one.
 * `*Type` values are compared with `==` (one descriptor per type); a `switch` on them is a `switch` on types.
 * While compiling, a `*Type` points to the compiler's own type, so `#type` and `#insert` see exactly the type the
   program has. When the program runs, it is the descriptor it has today.
@@ -362,7 +379,7 @@ What it is for:
 * **Choosing a type:** `#type(...)` turns a type value back into a type, e.g a buffer whose type depends on a constant:
 
   ```odin
-  Buffer :: #type(if BIG then [4096]u8 else [256]u8);
+  Buffer :: #type(pickBuffer(BIG));   // pickBuffer :: (big: bool) -> *Type
   ```
 
 * **Tables of a type,** e.g the names of an enum: `@static names :: eval namesOf(E);` instead of the compiler making
@@ -420,8 +437,9 @@ Some special cases are better done without compile-time code, as interfaces of t
    `T :: User;` is the type itself. `T.type` is the descriptor of any named type (`*TypeStruct`, `*TypeEnum` or
    `*Type`), and `extend int { @static ... }` gives static functions to `int`, `string` and enums. All of it works in an
    `eval`, e.g `N :: eval User.type.members.count;`. A type name stays the type on the left of `.` (`Color.red`), as a
-   callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). Still to do: `#type`, and generic instances such
-   as `List<int>` as values.
+   callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). `#type(expr)` uses a `*Type` known while
+   compiling as a type, also in a type alias, an expression and a generic function. Still to do: types that aren't
+   names as values, e.g `[256]u8` or `List<int>` (for now `typeInfo<[256]u8>()`).
 4. **`#insert` of strings,** and `extend enum E`. Move the default `hash` and `count`/`names`/`values` out.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
 6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.

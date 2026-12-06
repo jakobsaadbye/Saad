@@ -2285,6 +2285,27 @@ TypeFunction *parse_function_signature(Parser *parser) {
 Type *parse_type(Parser *parser) {
     Token next = peek_next_token(parser);
 
+    // #type(expr): a *Type known while compiling, as a type
+    if (next.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "type") == 0) {
+        eat_token(parser);   // #, and parse_run eats 'type'
+        if (peek_token(parser, 1).type != '(') {
+            report_error_token(parser, LABEL_ERROR, peek_token(parser, 1), "Expected '(' after #type, e.g #type(T)");
+            return NULL;
+        }
+        parser->run_in_parentheses = true;
+        AstExpr *run = parse_run(parser);
+        parser->run_in_parentheses = false;
+        if (!run) return NULL;
+        TypeFromValue *type = ast_allocate(parser, sizeof(TypeFromValue));
+        type->head.head.kind  = AST_TYPE;
+        type->head.head.file  = parser->current_file;
+        type->head.head.start = next.start;
+        type->head.head.end   = run->head.end;
+        type->head.kind       = TYPE_FROM_VALUE;
+        type->run             = (AstRun *)run;
+        return (Type *)type;
+    }
+
     // null as a type, the type of the literal null, e.g operator == :: <T>(a: ?T, b: null) -> bool
     if (next.type == TOKEN_LITERAL_NULL) {
         eat_token(parser);
@@ -2577,6 +2598,8 @@ bool starts_type_alias(Parser *parser, int lookahead) {
 
     if (is_primitive_type_token(token))                       return true;
     if (token.type == TOKEN_STRING || token.type == TOKEN_ANY) return true;
+    if (token.type == '#' && peek_token(parser, lookahead + 1).type == TOKEN_LITERAL_IDENTIFIER &&
+        strcmp(peek_token(parser, lookahead + 1).as_value.value.identifier.name, "type") == 0) return true;   // e.g Index :: #type(...);
     if (token.type == '*')                                    return true; // Dereferencing is never constant, so this is a pointer type
     if (token.type == '?')                                    return true; // An optional e.g MaybeInt :: ?int;
 
@@ -2634,6 +2657,19 @@ int scan_type_arguments(Parser *parser, int lookahead) {
         case '<':                       depth += 1; break;
         case '>':                       depth -= 1; break;
         case TOKEN_BITWISE_SHIFT_RIGHT: depth -= 2; break; // e.g List<List<int>>
+        case '#': {   // #type(...), e.g typeInfo<#type(T)>(): anything inside its parentheses
+            if (peek_token(parser, lookahead + 1).type != TOKEN_LITERAL_IDENTIFIER || peek_token(parser, lookahead + 2).type != '(') return -1;
+            int parens = 0;
+            lookahead += 2;
+            do {
+                TokenType t = peek_token(parser, lookahead).type;
+                if (t == TOKEN_END) return -1;
+                if (t == '(') parens += 1;
+                if (t == ')') parens -= 1;
+                lookahead += 1;
+            } while (parens > 0);
+            continue;
+        }
         case TOKEN_LITERAL_IDENTIFIER:
         case TOKEN_LITERAL_INTEGER:
         case TOKEN_STRING:
@@ -5574,9 +5610,23 @@ static AstExpr *parse_run(Parser *parser) {
     } else {
     // eval binds like a unary operator: eval fib(15) + 1 is (eval fib(15)) + 1
     func_defn->body = new_block(parser, BLOCK_IMPERATIVE);
-    AstExpr *expr = parse_expression(parser, get_operator_precedence(OP_UNARY_MINUS));
-    if (!expr) return NULL;
-    end = expr->head.end;
+    AstExpr *expr = NULL;
+    if (parser->run_in_parentheses) {   // #type(expr)
+        parser->run_in_parentheses = false;
+        Token open = peek_next_token(parser);
+        expect(parser, open, '(');
+        eat_token(parser);
+        expr = parse_expression(parser, MIN_PRECEDENCE);
+        if (!expr) return NULL;
+        Token close = peek_next_token(parser);
+        expect(parser, close, ')');
+        eat_token(parser);
+        end = close.end;
+    } else {
+        expr = parse_expression(parser, get_operator_precedence(OP_UNARY_MINUS));
+        if (!expr) return NULL;
+        end = expr->head.end;
+    }
 
     AstReturn *ast_return = ast_allocate(parser, sizeof(AstReturn));
     ast_return->head.kind  = AST_RETURN;
@@ -5875,6 +5925,20 @@ AstExpr *parse_leaf(Parser *parser) {
 
     if (t.type == TOKEN_EVAL) {
         return parse_run(parser);
+    }
+
+    // #type(expr) in an expression: the type it gives, e.g #type(pick()).type or #type(pick()){...}
+    if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "type") == 0) {
+        Type *type = parse_type(parser);
+        if (!type) return NULL;
+        AstTypeValue *value = ast_allocate(parser, sizeof(AstTypeValue));
+        value->head.head.kind  = AST_TYPE_VALUE;
+        value->head.head.file  = parser->current_file;
+        value->head.head.start = type->head.start;
+        value->head.head.end   = type->head.end;
+        value->type    = type;
+        value->is_name = true;
+        return (AstExpr *) value;
     }
 
     // A built-in type as a value, e.g 'int' in print(int): its descriptor

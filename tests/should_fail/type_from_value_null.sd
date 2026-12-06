@@ -1,0 +1,6 @@
+// expect-error: #type got a *Type that is null
+none :: () -> *Type { return null; }
+
+main :: () {
+    a: #type(none());
+}

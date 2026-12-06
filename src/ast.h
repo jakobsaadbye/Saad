@@ -843,6 +843,7 @@ typedef enum TypeKind {
     TYPE_VARIADIC,
     TYPE_ANY,
     TYPE_GENERIC_INSTANCE, // Like TYPE_NAME, but with type arguments e.g List<int>. Is replaced by the instantiated struct in the typing phase
+    TYPE_FROM_VALUE,       // #type(expr): a *Type known while compiling, used as a type. Is replaced by that type in the typing phase
 } TypeKind;
 
 typedef enum TypeFlags {
@@ -996,6 +997,13 @@ typedef struct TypeAny {
     Type        head;
     TypeStruct *struct_defn;    // set to struct 'Any' defined in reflect.sd
 } TypeAny;
+
+// #type(expr): expr runs while compiling (like eval) and gives a *Type, whose type this is, e.g buffer: #type(if BIG then [4096]u8 else [256]u8)
+typedef struct TypeFromValue {
+    Type             head;
+    struct AstRun   *run;
+    Type            *resolved;   // The type, once it ran
+} TypeFromValue;
 
 typedef struct TypeTable {
     HashTable user_types;
