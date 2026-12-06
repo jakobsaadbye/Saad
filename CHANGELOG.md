@@ -9,6 +9,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
   { ... }` adds methods to slices in any library. `toSet`, `toMap` and `groupBy` are methods of `Iterable` now
 - The methods of slices are methods of one method holder, like those of `string` and `any`: `xs.sort()` is found by
   ordinary method lookup. The compiler's own registry of slice methods and its call rewriting are gone
+- The methods of enum flags (`has`, `hasAny`, `with`, `without`, `isEmpty`) are declared in user space with
+  `extend enumflags F { ... }` in `std/prelude/runtime.sd`. The compiler's rewrite to `flagsHas(...)` is gone
+- Fixed: building the compiler with MinGW failed on `strndup`
 
 * `method` inside a type is an error now, with a hint: inside a type a function is a method
 * The language server: completion lists the methods that interfaces give a type, hover names the interface, and in

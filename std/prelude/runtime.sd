@@ -260,23 +260,25 @@ attribute :: method <T>(f: *AttributedFunction, value: *T) -> bool {
 }
 
 //
-// The methods of an enum flags, e.g options.has(.verbose). The compiler calls these for them, e.g flagsHas(options, .verbose)
+// The methods of every enum flags, e.g options.has(.verbose). An enum with a method of the same name uses its own
 //
 
-// If all of the flags are set, e.g options.has(.verbose | .color)
-flagsHas :: <F>(flags: F, flag: F) -> bool { return (flags & flag) == flag; }
+extend enumflags F {
+    // If all of the flags are set, e.g options.has(.verbose | .color)
+    has :: (flag: F) -> bool { return (self & flag) == flag; }
 
-// If any of the flags is set
-flagsHasAny :: <F>(flags: F, flag: F) -> bool { return (flags & flag) as i64 != 0; }
+    // If any of the flags is set
+    hasAny :: (flag: F) -> bool { return (self & flag) as i64 != 0; }
 
-// The flags with these set too, e.g options.with(.verbose)
-flagsWith :: <F>(flags: F, flag: F) -> F { return flags | flag; }
+    // The flags with these set too, e.g options.with(.verbose)
+    with :: (flag: F) -> F { return self | flag; }
 
-// The flags without these, e.g options.without(.verbose)
-flagsWithout :: <F>(flags: F, flag: F) -> F { return flags & ~flag; }
+    // The flags without these, e.g options.without(.verbose)
+    without :: (flag: F) -> F { return self & ~flag; }
 
-// If no flag is set
-flagsIsEmpty :: <F>(flags: F) -> bool { return flags as i64 == 0; }
+    // If no flag is set
+    isEmpty :: () -> bool { return self as i64 == 0; }
+}
 
 //////////////////////////////////
 // Questions about types. The values of a type are read and changed with the methods of any, in any.sd

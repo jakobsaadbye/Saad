@@ -53,6 +53,7 @@ typedef struct Typer {
     bool checking_member_default; // Set while checking the members of a struct and their default values e.g 'age: int = 30;'
     bool wants_all_results;       // Set before checking a value whose results are all taken, e.g of 'a, err := f()'. Else an error result that isn't taken is thrown
 
+    TypeStruct  *flags_method_holder; // The methods of every enum flags, those of 'extend enumflags F', e.g has
     TypeStruct  *slice_method_holder; // The methods of slices, e.g those of 'extend []T'. Fixed arrays and lists of [..]T have them too
 
     DynamicArray anonymous_types; // of *Type. One anonymous struct or enum for each set of members e.g struct { age: int; }, so that the same members are the same type
@@ -162,7 +163,6 @@ AstArgument *generate_argument_from_expr(Typer *typer, AstExpr *expr);
 bool struct_is_comparable(TypeStruct *struct_type, AstIdentifier **bad_member);
 bool register_slice_method(Typer *typer, AstFunctionDefn *generic);
 AstFunctionDefn *find_slice_method(Typer *typer, const char *name);
-bool rewrite_flags_call(Typer *typer, AstFunctionCall *call);
 const char *interface_giving(Typer *typer, const char *name);
 bool implements_collection_interface(Typer *typer, TypeStruct *type, const char *name);
 bool register_generic_method(Typer *typer, AstFunctionDefn *generic);
@@ -1581,6 +1581,13 @@ bool register_generic_method(Typer *typer, AstFunctionDefn *generic) {
         receiver_type = ((TypePointer *)receiver_type)->pointer_to;
     }
 
+    // A method of every enum flags, of 'extend enumflags F { ... }'
+    if (generic->extend_of && generic->extend_of->is_flags) {
+        if (typer->flags_method_holder == NULL) typer->flags_method_holder = generate_empty_struct_type(parser, "enumflags");
+        generic->method_struct = typer->flags_method_holder;
+        return register_method(typer, generic, typer->flags_method_holder);
+    }
+
     // A method on []T, e.g 'sort :: method <T>(xs: []T)'
     if (receiver_type && receiver_type == receiver->type && receiver_type->kind == TYPE_ARRAY && ((TypeArray *)receiver_type)->array_kind == ARRAY_SLICE) {
         return register_slice_method(typer, generic);
@@ -1774,7 +1781,9 @@ static AstStruct *named_interface(Typer *typer, AstFile *file, Type *type) {
     AstIdentifier *ident = NULL;
     const char *dot = strrchr(type->name, '.');
     if (dot) {
-        char *ns_name = strndup(type->name, dot - type->name);
+        char *ns_name = malloc(dot - type->name + 1);   // Not strndup, which MinGW doesn't have
+        memcpy(ns_name, type->name, dot - type->name);
+        ns_name[dot - type->name] = '\0';
         Namespace *ns = find_namespace(typer->parser, ns_name);
         if (ns) ident = find_namespace_declaration(ns, (char *)dot + 1);
     } else {
@@ -2244,7 +2253,7 @@ AstFunctionDefn *instantiate_generic_function_call(Typer *typer, AstFunctionCall
     // The type arguments given at the call e.g max<f64>(a, b). For a method they are the method's own type parameters, the
     // ones that its receiver doesn't decide e.g the U of 'map :: method <T, U>(xs: []T, f: (T) -> U) -> [..]U'
     if (call->type_args.count > 0) {
-        bool method_form = call->is_method_call || call->is_slice_method_call;
+        bool method_form = call->is_method_call;
         AstIdentifier *receiver = method_form && generic->parameters.count > 0 ? ((AstIdentifier **)generic->parameters.items)[0] : NULL;
 
         int own_count = 0;
@@ -6711,37 +6720,6 @@ bool rewrite_as_method_call(Typer *typer, AstFunctionCall *func_call, AstMemberA
 }
 
 
-// The methods of an enum flags, e.g options.has(.verbose), are the functions of the prelude (runtime.sd) that take the flags
-// first, e.g flagsHas(options, .verbose), unless the enum has a method of that name itself
-static const char *flags_methods[][2] = { {"has", "flagsHas"}, {"hasAny", "flagsHasAny"}, {"with", "flagsWith"}, {"without", "flagsWithout"}, {"isEmpty", "flagsIsEmpty"} };
-
-static bool rewrite_flags_method_call(Typer *typer, AstFunctionCall *call, AstMemberAccess *ma, char *name, bool *rewritten) {
-    *rewritten = false;
-    const char *function = NULL;
-    for (size_t i = 0; i < sizeof(flags_methods) / sizeof(flags_methods[0]); i++) {
-        if (strcmp(flags_methods[i][0], name) == 0) function = flags_methods[i][1];
-    }
-    if (function == NULL) return true;
-
-    Type *type = check_expression(typer, ma->left, NULL);
-    if (!type) return false;
-    if (type->kind != TYPE_ENUM || !((TypeEnum *)type)->node->is_flags) return true;
-    TypeStruct *holder = ((TypeEnum *)type)->method_holder;
-    if (holder && get_struct_method(holder->node, name)) return true;
-
-    AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, (char *)function);
-    if (ident == NULL) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "Compiler Error: '%s' of enum flags isn't in the prelude", function);
-        return false;
-    }
-    call->expression = (AstExpr *)make_resolved_identifier_literal(typer, ident, (Ast *)ma->right);
-    call->is_slice_method_call = true;
-    AstArgument *receiver = generate_argument_from_expr(typer, ma->left);
-    da_insert(&call->arguments, receiver, 0);
-    *rewritten = true;
-    return true;
-}
-
 // The interface of the prelude's collections whose method with a body this is, e.g Sequence of sort, or NULL. Which
 // methods are in Iterable and which in Sequence is written in collections/interfaces.sd
 const char *interface_giving(Typer *typer, const char *name) {
@@ -6775,14 +6753,6 @@ bool implements_collection_interface(Typer *typer, TypeStruct *type, const char 
     return false;
 }
 
-// The methods of enum flags, e.g flags.has(.bold), are functions of the prelude
-bool rewrite_flags_call(Typer *typer, AstFunctionCall *call) {
-    AstMemberAccess *ma = (AstMemberAccess *)call->expression;
-    if (!is_literal_identifier(ma->right)) return true;
-    char *name = ((AstLiteral *)ma->right)->as.value.identifier.name;
-    bool rewritten = false;
-    return rewrite_flags_method_call(typer, call, ma, name, &rewritten);
-}
 
 
 static AstExpr *make_member_access_of(Typer *typer, AstExpr *left, char *name);
@@ -7108,10 +7078,6 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
         bool handled = false;
         Type *hashed = default_struct_hash(typer, call, &handled);
         if (handled) return hashed;
-    }
-
-    if (call->expression->head.kind == AST_MEMBER_ACCESS) {
-        if (!rewrite_flags_call(typer, call)) return NULL;
     }
 
     typer->checking_callee = is_literal_identifier(call->expression);
@@ -10115,6 +10081,11 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
             char *name = ((AstLiteral *)ma->right)->as.value.identifier.name;
             AstIdentifier *method = get_struct_method(holder->node, name);
             if (!method) method = given_method(typer, holder, value_type, name);
+            // The methods of every enum flags, e.g options.has(.verbose), unless the enum has one of that name
+            if (!method && value_type->kind == TYPE_ENUM && ((TypeEnum *)value_type)->node->is_flags && typer->flags_method_holder) {
+                method = get_struct_method(typer->flags_method_holder->node, name);
+                if (method) holder = typer->flags_method_holder;
+            }
             if (method) {
                 ma->struct_type   = holder;
                 ma->access_kind   = MEMBER_ACCESS_STRUCT_MEMBER;
