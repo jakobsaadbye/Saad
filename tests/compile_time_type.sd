@@ -1,0 +1,48 @@
+// #type(expr): expr runs while compiling and gives a *Type, which is used as a type
+use fmt;
+
+BIG :: true;
+
+User :: struct {
+    name: string;
+    age:  int;
+}
+
+pick :: (big: bool) -> *Type {
+    if big {
+        return typeInfo<[64]u8>();
+    }
+    return typeInfo<[16]u8>();
+}
+
+// A type alias of a type that is picked while compiling
+Index :: #type(switch BIG {
+    case true => i64;
+    else      => i32;
+});
+
+sizeOf :: <T>(value: T) -> i64 {
+    copy: #type(T) = value;
+    return typeInfo<#type(T) > ().size;
+}
+
+main :: () {
+    buffer: #type(pick(BIG));
+    assert(buffer.count == 64);
+    small: #type(pick(false));
+    assert(small.count == 16);
+
+    i: Index = 5;
+    assert(Index.type.size == 8 && i == 5);
+
+    u: #type(User) = User{name: "a"};
+    assert(u.name == "a");
+    T :: User;
+    v: #type(T) = User{name: "b"};
+    assert(v.name == "b");
+
+    assert(#type(pick(false)).type.size == 16);
+    assert(sizeOf(7) == 4);
+    assert(sizeOf(u) == User.type.base.size);
+    print("#type: ok\n");
+}

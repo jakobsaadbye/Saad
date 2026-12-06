@@ -920,7 +920,12 @@ static RunValue *run_bake(Interp *I, Parser *parser, Type *type, uint8_t *bytes,
 
 // Runs the thunk of an eval (a function without parameters that gives the value) and gives its value: its bytes in
 // 'out' (at least 16), and copied out with what it points to in *value when value isn't NULL
+// The type whose descriptor the last eval of a pointer gave, e.g of #type(T). NULL if it isn't a descriptor
+static Type *run_last_type_value;
+Type *run_type_value(void) { return run_last_type_value; }
+
 bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value_out) {
+    run_last_type_value = NULL;
     RunValue **value = (RunValue **) value_out;
     int thunk_global = -1, thrown_offset = -1, run_data_global = -1;
     IrModule *module = lower_run_thunk(parser, thunk, ensure_checked, context, &thunk_global, &thrown_offset, &run_data_global);
@@ -967,6 +972,14 @@ bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*en
         return false;
     }
     memcpy(out, result, 16);
+    if (type && type->kind == TYPE_POINTER) {
+        // A descriptor is a global of the type it describes, e.g a *Type of #type(T)
+        uint8_t *pointer = *(uint8_t **) result;
+        for (int i = 0; pointer && i < module->globals.count; i++) {
+            IrGlobal *global = module->globals.items[i];
+            if (I->addresses[i] == pointer && global->source_kind == IR_SOURCE_TYPE_INFO) run_last_type_value = global->source;
+        }
+    }
     if (type && type->kind == TYPE_STRING) {
         // Its bytes outlive the memory of the eval
         char *data; int64_t count;

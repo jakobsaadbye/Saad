@@ -4,6 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `#type(expr)` runs `expr` while compiling and uses the `*Type` it gives as a type, e.g `buffer: #type(pick(BIG));`
+  with `pick :: (big: bool) -> *Type`, or `Index :: #type(switch BIG { ... });`. It works in a type alias, in an
+  expression (`#type(pick(false)).type.size`) and in a generic function (`#type(T)`)
+* The compiler builds on Windows again: the interpreter of `eval` doesn't include `<windows.h>`, whose `TokenType`
+  clashed with the compiler's. `runtests.sh` builds it for Windows with MinGW when it is installed
 * Types as values: a type name where a value is wanted is its descriptor, a `*Type`, the same as `typeInfo<T>()`, e.g
   `t := User;`, `describe(int)` or `[int, string, User]`. A constant `T :: User;` is the type itself: `T.make()`,
   `x: T`, `T{...}`. A `*Type` variable is only the descriptor, and `t.make()` on one is an error with a hint
