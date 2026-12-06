@@ -69,7 +69,9 @@ extend enumflags F { ... }                              // Every enum flags, wit
 * The methods are the type's methods: `v.normalize()` anywhere the block is part of the program. A name that the type
   already has is an error.
 * The blocks are registered with the methods of their file, so order and files don't matter.
-* An `extend` block has methods and `@static` functions, e.g `extend Point { @static origin :: () -> Point { ... } }`
+* An `extend` block has methods and `@static` functions, e.g `extend Point { @static origin :: () -> Point { ... } }`.
+  Any type can have `@static` functions this way, also `int`, `string` and enums: `extend int { @static zero :: () -> int { ... } }`
+  is called as `int.zero()`
   gives `Point.origin()`. Of a generic type, e.g `extend List<T> { @static repeated :: (count: i64, value: T) -> List<T> }`,
   it is one function of the generic struct, with the block's type parameters first: `List.repeated<int>(3, 7)`,
   `List.repeated(3, 7)` or `List<int>.repeated(3, 7)`. Another library can add such functions to any struct, e.g to

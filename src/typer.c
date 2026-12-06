@@ -1889,6 +1889,18 @@ static bool register_slice_interfaces(Typer *typer, AstFile *file) {
     return ok;
 }
 
+// The @static function of a type that isn't a struct, e.g zero of int in int.zero(). NULL if it has none of that name
+static AstFunctionDefn *find_type_static(Typer *typer, Type *type, char *name) {
+    DynamicArray *statics = &typer->parser->type_statics;
+    for (int i = 0; i < statics->count; i++) {
+        AstFunctionDefn *func = ((AstFunctionDefn **)statics->items)[i];
+        if (strcmp(func->identifier->name, name) != 0) continue;
+        Type *target = func->static_target;
+        if (target == type || (type->kind != TYPE_ENUM && target->kind == type->kind && strcmp(type_to_str(target), type_to_str(type)) == 0)) return func;
+    }
+    return NULL;
+}
+
 // A @static function of an extend block, e.g 'extend Point { @static origin :: () -> Point {...} }', is added to the
 // static members of the type, so it is called as Point.origin(), where the file of the extend block is seen
 static bool register_extend_static(Typer *typer, AstFile *file, AstFunctionDefn *func) {
@@ -1904,6 +1916,23 @@ static bool register_extend_static(Typer *typer, AstFile *file, AstFunctionDefn 
         if (node && node->type_params.count != func->static_of->type_params.count) node = NULL;
     }
     int block_params = func->static_of->type_params.count;
+
+    // Of a type that isn't a struct, e.g 'extend int { @static zero :: () -> int {...} }' or of an enum: int.zero()
+    if (node == NULL && block_params == 0 && target) {
+        Type *named = target;
+        if (target->kind == TYPE_NAME) named = type_ident && type_ident->type && type_ident->type->kind == TYPE_ENUM ? type_ident->type : NULL;
+        if (named && named->kind != TYPE_NAME && named->kind != TYPE_GENERIC_INSTANCE) {
+            if (find_type_static(typer, named, func->identifier->name)) {
+                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func->identifier, "%s already has a static function '%s'", type_to_str(named), func->identifier->name);
+                func->identifier->flags |= IDENTIFIER_IS_POISONED;
+                return false;
+            }
+            func->static_target = named;
+            if (typer->parser->type_statics.capacity == 0) typer->parser->type_statics = da_init(8, sizeof(AstFunctionDefn *));
+            da_append(&typer->parser->type_statics, func);
+            return true;
+        }
+    }
     if (node == NULL || node->is_interface || node->type_params.count != block_params) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func->identifier, "A @static function of an extend block is for a struct, with the type parameters of the struct, and %s isn't one",
                          target_name ? type_to_str(target_name) : "the type");
@@ -8470,6 +8499,12 @@ static Type *check_function_signature_and_body(Typer *typer, AstFunctionDefn *fu
             func_defn->symbol_name = sb_to_string(&sb);
         } else if (func_defn->operator_token) {
             func_defn->symbol_name = operator_symbol_name(func_defn);
+        } else if (func_defn->static_of && func_defn->static_target && func_defn->static_target->kind != TYPE_NAME && func_defn->static_target->kind != TYPE_GENERIC_INSTANCE && !func_defn->static_struct) {
+            // A @static function of an extend block of a type that isn't a struct e.g int.zero
+            StringBuilder sb = sb_init(32);
+            append_mangled_name(&sb, type_to_str(func_defn->static_target));
+            sb_append(&sb, ".%s", func_defn->identifier->name);
+            func_defn->symbol_name = sb_to_string(&sb);
         } else if (func_defn->static_struct) {
             // A function declared inside a struct e.g Vec.make, or List$int.make in an instance of a generic struct
             StringBuilder sb = sb_init(32);
@@ -10032,16 +10067,6 @@ static Type *type_value_type(Typer *typer) {
     return member ? member->type : NULL;
 }
 
-// If *Type has the member or method, e.g asStruct
-static bool type_value_has(Typer *typer, char *name) {
-    Type *type = type_value_type(typer);
-    if (!type || type->kind != TYPE_POINTER) return false;
-    Type *pointee = ((TypePointer *)type)->pointer_to;
-    if (!pointee || pointee->kind != TYPE_STRUCT) return false;
-    TypeStruct *ts = (TypeStruct *)pointee;
-    return get_struct_member(ts->node, name) != NULL || find_method(ts, name) != NULL;
-}
-
 static AstExpr *make_type_value(Typer *typer, Type *type, Ast *site) {
     AstTypeValue *value = ast_allocate(typer->parser, sizeof(AstTypeValue));
     value->head.head       = *site;
@@ -10049,6 +10074,30 @@ static AstExpr *make_type_value(Typer *typer, Type *type, Ast *site) {
     value->type      = type;
     value->head.type = type_value_type(typer);
     return (AstExpr *)value;
+}
+
+// The descriptor of a type of the runtime by its name, e.g TypeStruct, as a pointer to it. NULL if it isn't there
+static Type *runtime_descriptor_pointer(Typer *typer, char *name) {
+    AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, name);
+    if (!ident || !ident->type || ident->type->kind != TYPE_STRUCT || !is_prelude_identifier(typer, ident)) return NULL;
+    return (Type *)generate_pointer_to_type(typer->parser, ident->type);
+}
+
+// The type of T.type: *TypeStruct of a struct, *TypeEnum of an enum, else *Type
+static Type *type_member_type(Typer *typer, Type *named) {
+    Type *specific = NULL;
+    if (named->kind == TYPE_STRUCT) specific = runtime_descriptor_pointer(typer, "TypeStruct");
+    if (named->kind == TYPE_ENUM)   specific = runtime_descriptor_pointer(typer, "TypeEnum");
+    return specific ? specific : type_value_type(typer);
+}
+
+// The type that the left of a member access names, e.g User in User.type or int in int.type. NULL if it is a value
+static Type *named_type_of_member_access(AstExpr *lhs, Type *type_lhs) {
+    if (lhs->head.kind == AST_TYPE_VALUE) return ((AstTypeValue *)lhs)->is_name ? ((AstTypeValue *)lhs)->type : NULL;
+    if (lhs->head.kind != AST_LITERAL || ((AstLiteral *)lhs)->kind != LITERAL_IDENTIFIER) return NULL;
+    AstIdentifier *ident = ((AstLiteral *)lhs)->as.value.identifier.resolved_identifier;
+    if (!ident || !(ident->flags & (IDENTIFIER_IS_NAME_OF_STRUCT | IDENTIFIER_IS_NAME_OF_ENUM | IDENTIFIER_IS_TYPE_ALIAS))) return NULL;
+    return type_lhs;
 }
 
 static Type *check_type_value(Typer *typer, AstTypeValue *value) {
@@ -10086,6 +10135,35 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
     Type *type_lhs = check_expression(typer, ma->left, NULL);
     if (!type_lhs) return NULL;
 
+    // T.type is the descriptor of T: a *TypeStruct of a struct, a *TypeEnum of an enum, else a *Type, e.g User.type.members
+    {
+        AstExpr *left = ma->left->replacement ? ma->left->replacement : ma->left;
+        Type *named   = named_type_of_member_access(left, type_lhs);
+        if (named && is_literal_identifier(ma->right) && strcmp(((AstLiteral *)ma->right)->as.value.identifier.name, "type") == 0) {
+            AstTypeValue *value = (AstTypeValue *)make_type_value(typer, named, (Ast *)ma);
+            value->head.type = type_member_type(typer, named);
+            if (!value->head.type) return NULL;
+            ma->head.replacement = (AstExpr *)value;
+            return value->head.type;
+        }
+        AstFunctionDefn *type_static = named && named->kind != TYPE_STRUCT && is_literal_identifier(ma->right) ? find_type_static(typer, named, ((AstLiteral *)ma->right)->as.value.identifier.name) : NULL;
+        if (type_static) {   // int.zero(): a @static function of an extend block of int
+            AstLiteral *literal = make_resolved_identifier_literal(typer, type_static->identifier, (Ast *)ma);
+            bool callee = typer->checking_callee;
+            typer->checking_callee = true;   // It is only named here, so a generic one may be called too
+            Type *type = check_expression(typer, (AstExpr *)literal, NULL);
+            typer->checking_callee = callee;
+            if (!type) return NULL;
+            ma->head.replacement = (AstExpr *)literal;
+            return type;
+        }
+        if (named && left->head.kind == AST_TYPE_VALUE) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "%s has no static member of that name", type_to_str(named));
+            report_error_ast(typer->parser, LABEL_HINT, NULL, "Its descriptor is %s.type", type_to_str(named));
+            return NULL;
+        }
+    }
+
     //
     // 1'st case : Member access on enum
     // @Cleanup - I think this bit of code can be better put elsewhere in a unary dot as that is what we are checking for here. e.g .ENUM
@@ -10114,10 +10192,6 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
 
                 // Normal case
                 AstEnumerator *enum_member = find_enum_member(enum_defn->node, name);
-                if (!enum_member && type_value_has(typer, name)) {   // Color.asEnum(): a method of its descriptor
-                    ma->left = make_type_value(typer, (Type *)enum_defn, (Ast *)ma->left);
-                    return check_member_access(typer, ma);
-                }
                 if (!enum_member) {
                     report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(rhs), "%s is not a member of enum %s", name, enum_defn->identifier->name);
                     report_error_ast(typer->parser, LABEL_NOTE, (Ast *)(enum_defn), "Here is the definition of %s", enum_defn->identifier->name);
@@ -10491,14 +10565,16 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
 
         if (is_static_member_access && is_poisoned_name(typer->parser, member_name)) return NULL; // Its declaration has an error, which is reported
 
-        if (is_static_member_access && type_value_has(typer, member_name)) {   // User.asStruct(): a method of its descriptor
-            ma->left = make_type_value(typer, (Type *)struct_type, (Ast *)ma->left);
-            return check_member_access(typer, ma);
-        }
         if (is_static_member_access) {
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(rhs), "'%s' is not a static member of '%s'", member_name, type_to_str((Type *)struct_type));
         } else {
             if (!is_poisoned_name(typer->parser, member_name)) report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(rhs), "'%s' is not a member of '%s'", member_name, type_to_str((Type *)struct_type));
+            // t := User; t.make(): a *Type variable is only known when the program runs, so it is a descriptor and not the type
+            Type *descriptor = type_value_type(typer);
+            if (descriptor && descriptor->kind == TYPE_POINTER && ((TypePointer *)descriptor)->pointer_to == (Type *)struct_type) {
+                report_error_ast(typer->parser, LABEL_HINT, NULL, "A *Type in a variable is only known when the program runs, so it has the members of Type, and not the static functions of the type it describes. To use the type itself, make it a constant, e.g 'T :: User;' and then T.%s", member_name);
+                return NULL;
+            }
             // A method on slices, which a struct gets through @implements, e.g set.sort()
             const char *owner = type_lhs->kind != TYPE_ARRAY ? interface_giving(typer, member_name) : NULL;
             if (owner) {

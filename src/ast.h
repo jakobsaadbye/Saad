@@ -563,6 +563,7 @@ typedef struct AstTypeof {
 typedef struct AstTypeValue {
     AstExpr  head;
     Type    *type;
+    bool     is_name;   // Written as the name of a type, e.g int in int.type, so on the left of '.' it is the type
 } AstTypeValue;
 
 typedef struct AstRun {

@@ -1,0 +1,11 @@
+// expect-error: A *Type in a variable is only known when the program runs
+User :: struct {
+    name: string;
+
+    @static make :: () -> User { return User{name: "x"}; }
+}
+
+main :: () {
+    t := User;
+    u := t.make();
+}

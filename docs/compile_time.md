@@ -127,6 +127,35 @@ for m in t.asStruct().members { ... }   // name, type, offset, attributes of eac
 t.is<Vector2>();                        // true
 ```
 
+**`::` and `:=`, like numbers.** `N :: 5;` is known while compiling, so `[N]int` works; `n := 5;` is a variable, so
+`[n]int` doesn't. Types are the same:
+
+```odin
+T :: User;              // known while compiling: it is the type
+T.make("a");            // its static functions
+x: T = T{name: "b"};    // a type, and a struct literal
+T.type.members;         // its descriptor
+
+t := User;              // a *Type variable: only known when the program runs, so it is only the descriptor
+t.name; t.size; t.asStruct();
+t.make("a");            // error: 't' could hold any type. The hint says to write 'T :: User;'
+```
+
+**`T.type`** is the descriptor of any type that is named: a `*TypeStruct` of a struct, a `*TypeEnum` of an enum, else a
+`*Type`. So `User.type.members`, `Color.type.values`, `int.type.size`. A field named `type` doesn't clash with it:
+`m.type` is the field of a value, `StructMember.type` the descriptor of the type.
+
+**Static functions of every type.** Next to `User.make()`, an `extend` block gives any type `@static` functions, also
+`int`, `string` and enums:
+
+```odin
+extend int   { @static parse :: (s: string) -> int { ... } }
+extend Color { @static first :: () -> Color { return .red; } }
+
+int.parse("42");
+Color.first();
+```
+
 * **A value as a type:** `#type expr` uses a `*Type` that is known while compiling as a type, e.g
   `buffer: #type(if BIG then [4096]u8 else [256]u8);`.
 * `*Type` values are compared with `==` (one descriptor per type); a `switch` on them is a `switch` on types.
@@ -387,11 +416,12 @@ Some special cases are better done without compile-time code, as interfaces of t
    test program's `main` also runs in the interpreter, with the same output as the compiled program.
 2. **Done:** results of any type, copied into the data with what they point to. Any C function and library, `print`
    and file reading in an `eval`. `eval ...` and `eval { ... }` at the top of a file.
-3. **Partly done:** a type name where a value is wanted is its `*Type` (`t := User;`, `f(int)`, `[int, string]`), and
-   `User.asStruct()` / `Color.asEnum()` call the methods of its descriptor when the type has no static member of that
-   name. It works in an `eval` too, e.g `N :: eval User.asStruct().members.count;`. A type name is still the type on
-   the left of `.` (`Color.red`), as a callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). Still to do:
-   `#type`, and generic instances such as `List<int>` as values.
+3. **Partly done:** a type name where a value is wanted is its `*Type` (`t := User;`, `f(int)`, `[int, string]`).
+   `T :: User;` is the type itself. `T.type` is the descriptor of any named type (`*TypeStruct`, `*TypeEnum` or
+   `*Type`), and `extend int { @static ... }` gives static functions to `int`, `string` and enums. All of it works in an
+   `eval`, e.g `N :: eval User.type.members.count;`. A type name stays the type on the left of `.` (`Color.red`), as a
+   callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). Still to do: `#type`, and generic instances such
+   as `List<int>` as values.
 4. **`#insert` of strings,** and `extend enum E`. Move the default `hash` and `count`/`names`/`values` out.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
 6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.

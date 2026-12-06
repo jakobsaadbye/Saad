@@ -5878,7 +5878,7 @@ AstExpr *parse_leaf(Parser *parser) {
     }
 
     // A built-in type as a value, e.g 'int' in print(int): its descriptor
-    if ((is_primitive_type_token(t) || t.type == TOKEN_STRING || t.type == TOKEN_ANY) && peek_token(parser, 1).type != '.') {
+    if (is_primitive_type_token(t) || t.type == TOKEN_STRING || t.type == TOKEN_ANY) {
         Type *type = parse_type(parser);
         if (!type) return NULL;
         AstTypeValue *value = ast_allocate(parser, sizeof(AstTypeValue));
@@ -5886,7 +5886,8 @@ AstExpr *parse_leaf(Parser *parser) {
         value->head.head.file  = parser->current_file;
         value->head.head.start = t.start;
         value->head.head.end   = t.end;
-        value->type = type;
+        value->type    = type;
+        value->is_name = true;
         return (AstExpr *) value;
     }
     if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "run") == 0) {
