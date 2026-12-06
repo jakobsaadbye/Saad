@@ -38,6 +38,11 @@ switch name {
 
 A switch can give a value. Each case has a `=>` and the value, and ends with `;`:
 
+An if that gives a value is an **if-then expression**: `if c then a else b`. It always has an `else`, only the value it
+picks runs, and `else if` goes on, e.g `if x < 0 then "negative" else if x == 0 then "zero" else "positive"`. It is a
+switch expression on `c` (`case true => a; else => b;`), so its type is found the same way: both values have the type
+of the first one, or the type that is wanted, e.g `y: i64 = if big then 1 else 2;`.
+
 ```odin
 choice := switch x {
     case 1 => "icecream";

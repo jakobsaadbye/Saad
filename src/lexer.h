@@ -113,6 +113,7 @@ typedef enum TokenType {
     TOKEN_OPERATOR     = 247,
     TOKEN_EXTEND       = 248,
     TOKEN_EVAL         = 249,
+    TOKEN_THEN         = 239, // if c then a else b
 
     TOKEN_STRUCT  = 180,
     TOKEN_ENUM    = 181,

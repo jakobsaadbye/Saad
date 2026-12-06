@@ -165,10 +165,7 @@ Color.first();
   }
 
   buffer: #type(pick(BIG));                 // a [4096]u8 when BIG
-  Index :: #type(switch BIG {               // a type alias picked while compiling
-      case true => i64;
-      else      => i32;
-  });
+  Index :: #type(if BIG then i64 else i32); // a type alias picked while compiling
   #type(pick(false)).type.size;             // 256: #type(...) is a type name, also in an expression
   copy: #type(T) = value;                   // in a generic function too
   ```
@@ -379,7 +376,7 @@ What it is for:
 * **Choosing a type:** `#type(...)` turns a type value back into a type, e.g a buffer whose type depends on a constant:
 
   ```odin
-  Buffer :: #type(pickBuffer(BIG));   // pickBuffer :: (big: bool) -> *Type
+  Buffer :: #type(if BIG then typeInfo<[4096]u8>() else typeInfo<[256]u8>());
   ```
 
 * **Tables of a type,** e.g the names of an enum: `@static names :: eval namesOf(E);` instead of the compiler making

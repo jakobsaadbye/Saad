@@ -4,6 +4,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* If-then expressions: `if c then a else b` is an if that gives a value, e.g `biggest := if small > large then small else large;`.
+  It always has an `else`, only the value it picks runs, and `else if ... then` goes on. `then` is a keyword now
 * `#type(expr)` runs `expr` while compiling and uses the `*Type` it gives as a type, e.g `buffer: #type(pick(BIG));`
   with `pick :: (big: bool) -> *Type`, or `Index :: #type(switch BIG { ... });`. It works in a type alias, in an
   expression (`#type(pick(false)).type.size`) and in a generic function (`#type(T)`)

@@ -144,7 +144,7 @@
       "patterns": [
         {
           "name": "keyword.control.saad",
-          "match": "\\b(if|else|for|while|in|switch|case|return|defer|try|catch|throw|break|continue|eval)\\b"
+          "match": "\\b(if|else|for|while|in|switch|case|return|defer|try|catch|throw|break|continue|eval|then)\\b"
         },
         {
           "name": "keyword.declaration.saad",

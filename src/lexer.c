@@ -120,6 +120,7 @@ char *token_type_to_str(TokenType token_type) {
         case TOKEN_INTERFACE:             return "interface";
         case TOKEN_EXTEND:                return "extend";
         case TOKEN_EVAL:                  return "eval";
+        case TOKEN_THEN:                  return "then";
         case TOKEN_NEWTYPE:               return "newtype";
         case TOKEN_ENUMFLAGS:             return "enumflags";
         case TOKEN_DEFAULT:               return "default";
@@ -528,6 +529,7 @@ static TokenType keyword_of(const char *word, int length) {
         break;
     case 't':
         KEYWORD("try", TOKEN_TRY);
+        KEYWORD("then", TOKEN_THEN);
         KEYWORD("true", TOKEN_LITERAL_TRUE);
         KEYWORD("throw", TOKEN_THROW);
         KEYWORD("typeof", TOKEN_TYPEOF);

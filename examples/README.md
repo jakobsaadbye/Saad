@@ -15,7 +15,7 @@ saad run examples/01_hello.sd
 | [02_variables.sd](02_variables.sd) | `x := 1`, `x: int = 1` and constants `X :: 1` |
 | [03_numbers.sd](03_numbers.sd) | Arithmetic, number types and `as` |
 | [04_strings.sd](04_strings.sd) | Strings, characters and their methods |
-| [05_if_else.sd](05_if_else.sd) | `if`, `else` and conditions |
+| [05_if_else.sd](05_if_else.sd) | `if`, `else`, conditions, and `if ... then ... else` that gives a value |
 | [06_loops.sd](06_loops.sd) | `for`, ranges, `while`, `break` and `continue` |
 | [07_functions.sd](07_functions.sd) | Parameters, results, defaults and named arguments |
 

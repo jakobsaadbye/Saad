@@ -1,0 +1,4 @@
+// expect-error: The condition of an if-then expression is a bool
+main :: () {
+    a := if 5 then 1 else 2;
+}

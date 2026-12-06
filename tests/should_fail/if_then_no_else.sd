@@ -1,0 +1,4 @@
+// expect-error: An if-then expression needs an else
+main :: () {
+    a := if true then 1;
+}
