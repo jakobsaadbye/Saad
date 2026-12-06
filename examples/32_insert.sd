@@ -1,0 +1,42 @@
+// Lesson 32: Code that writes code, with #insert
+//
+// #insert(text) puts code where it is written. The text is a string known while compiling, usually made by an eval.
+// The code is checked like code you wrote there: it sees the names of that place, and a mistake in it is a compile
+// error that points into it.
+//
+// Every piece of inserted code is written to build/generated.sd, under a comment with the file and line of its
+// #insert and the eval that made it. Open it to read what was generated.
+
+use fmt;
+
+Player :: struct {
+    name:  string;
+    score: int;
+    lives: int;
+
+    // describe is written from the members of Player while compiling. Add a member, and describe shows it too
+    describe :: () -> string {
+        #insert(eval describer(Player.type));
+    }
+}
+
+// The code of a describe method: one line per member. It runs while compiling, so it may loop over the members
+describer :: (t: *TypeStruct) -> string {
+    g := newStringBuilder();
+    g.addLine("sb := newStringBuilder();");
+    for m in t.members {
+        g.addLine("sb.add(\"%: \\%\\n\", self.%);", m.name, m.name);
+    }
+    g.addLine("return sb.toString();");
+    return g.toString();
+}
+
+main :: () {
+    p := Player{name: "Ada", score: 120, lives: 3};
+    print(p.describe());
+
+    // A string written in the program works too, as statements or as an expression
+    #insert("bonus := 10;");
+    total := #insert("p.score + bonus");
+    print("Total: %\n", total);    // Total: 130
+}

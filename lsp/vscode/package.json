@@ -2,7 +2,7 @@
   "name": "saad",
   "displayName": "Saad",
   "description": "The Saad language: highlighting, errors as you type, go to definition, find references, hover, outline, debugging and Xcode-style themes",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "jakobsaadbye",
   "license": "MIT",
   "repository": {

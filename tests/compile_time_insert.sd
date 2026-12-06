@@ -1,0 +1,52 @@
+// #insert(text): code from a string known while compiling, checked where it is written. Every piece is also written
+// to build/generated.sd, under a comment with the file and line of its #insert
+use fmt;
+
+Point :: struct {
+    x: int;
+    y: int;
+
+    // A method whose body is made from the members of the struct
+    sum :: () -> int {
+        #insert(eval sumOfMembers(Point.type));
+    }
+}
+
+sumOfMembers :: (t: *TypeStruct) -> string {
+    sb := newStringBuilder();
+    sb.add("return 0");
+    for m in t.members {
+        sb.add(" + self.%", m.name);
+    }
+    sb.add(";");
+    return sb.toString();
+}
+
+// Statements that declare names the code after them uses
+squares :: (n: int) -> string {
+    g := newStringBuilder();
+    for i in 0..n {
+        g.addLine("s% := % * %;", i, i, i);
+    }
+    return g.toString();
+}
+
+main :: () {
+    p := Point{3, 4};
+    assert(p.sum() == 7);
+
+    #insert(eval squares(3));
+    assert(s0 == 0 && s1 == 1 && s2 == 4);
+
+    #insert("total := 40;");
+    answer := #insert("total + 2");
+    assert(answer == 42);
+
+    // In a loop it runs each time, like code written there
+    count := 0;
+    for i in 0..3 {
+        #insert("count += 1;");
+    }
+    assert(count == 3);
+    print("#insert: ok\n");
+}

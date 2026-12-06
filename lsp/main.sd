@@ -1268,7 +1268,7 @@ isName :: (text: string) -> bool {
     return !Keywords.contains(text);
 }
 
-Keywords :: ["if", "else", "for", "while", "in", "switch", "case", "return", "defer", "try", "catch", "throw", "break", "continue", "struct", "union", "interface", "extend", "enum", "enumflags", "newtype", "default", "operator",
+Keywords :: ["if", "then", "else", "for", "while", "in", "switch", "case", "return", "defer", "try", "catch", "throw", "break", "continue", "struct", "union", "interface", "extend", "enum", "enumflags", "newtype", "default", "operator", "eval",
     "method", "import", "use", "namespace", "extern", "as", "new", "typeof", "sizeof", "true", "false",
     "null", "self", "int", "uint", "float", "bool", "string", "any", "void", "u8", "u16", "u32", "u64", "i8", "i16",
     "i32", "i64", "f32", "f64"];

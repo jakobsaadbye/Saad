@@ -34,6 +34,7 @@ TypeKind :: enum {
     any,
 };
 
+// The descriptor of a type. A type where a value is wanted is its *Type, e.g 't := User;', int.type or typeInfo<T>()
 Type :: struct {
     name:  string;      // As it is written, e.g int, *User or List<int>
     kind:  TypeKind;
@@ -75,6 +76,7 @@ EnumValue :: struct {
     value: i64;
 }
 
+// The descriptor of an enum: its values, e.g Color.type.values
 TypeEnum :: struct {
     @embed base: Type;
     backingType: *Type;
@@ -89,8 +91,9 @@ StructMember :: struct {
     attributes: []any;  // The values of the attributes on the member e.g @json.Field(name: "id")
 }
 
-// A union is a struct with this flag. Its first member is the tag ($tag: u32), the index of the variant it holds. The other members
-// are the variants, which all start at the same offset. See any.variant()
+// The descriptor of a struct: its members, e.g User.type.members. A union is a struct with the flag isUnion. Its first
+// member is the tag ($tag: u32), the index of the variant it holds. The other members are the variants, which all start
+// at the same offset. See any.variant()
 TypeStruct :: struct {
     @embed base: Type;
     members:     []StructMember;

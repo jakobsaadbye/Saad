@@ -1,0 +1,8 @@
+// expect-error: Undeclared identifier 'nope'
+gen :: () -> string {
+    return "a := 1;\nb := a + nope;\n";
+}
+
+main :: () {
+    #insert(eval gen());
+}

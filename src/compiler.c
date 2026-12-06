@@ -1141,6 +1141,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
 
     // ----------- Typecheck -----------
     report.typer_time_start = wall_clock();
+    remove("build/generated.sd");   // The #insert's of this build write it again
     bool prepared = prepare_program(&typer, parsed_files);
     bool typed = check_file(&typer, main_file) && prepared;
     if (program_index.all_std) {
