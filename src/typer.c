@@ -3843,7 +3843,7 @@ bool check_declaration(Typer *typer, AstDeclaration *decl) {
             AstExpr *value = *value_ptr;
             Type *expr_type = check_expression(typer, value, NULL);
             if (!expr_type) return false;
-            if (value->head.kind == AST_RUN && value->replacement) {   // N :: eval(f()) is the constant of its value
+            if (value->head.kind == AST_RUN && value->replacement) {   // N :: eval f() is the constant of its value
                 value = *value_ptr = value->replacement;
             }
 
@@ -6435,7 +6435,7 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_WHILE:             return check_while(typer, (AstWhile *)(stmt));
     case AST_BREAK_OR_CONTINUE: return check_break_or_continue(typer, (AstBreakOrContinue *)(stmt));
     case AST_EXPR_STMT:         return check_expr_stmt(typer, (AstExprStmt *)(stmt));
-    case AST_RUN:               return check_run(typer, (AstRun *)(stmt)) != NULL; // eval(...) at the top of a file
+    case AST_RUN:               return check_run(typer, (AstRun *)(stmt)) != NULL; // eval ... at the top of a file
     case AST_RETURN:            return check_return(typer, (AstReturn *)(stmt));
     case AST_DEFER:             return check_defer(typer, (AstDefer *)(stmt));
     case AST_TRY:               return check_try(typer, (AstTry *)(stmt));
@@ -10918,7 +10918,7 @@ static Type *check_optional_default(Typer *typer, AstBinary *binary, Type *ctx_t
 }
 
 //
-// eval(expr): the expression runs while compiling, in the interpreter of the IR (ir_interp.c), and the literal of its value
+// eval expr: the expression runs while compiling, in the interpreter of the IR (ir_interp.c), and the literal of its value
 // takes its place. See docs/compile_time.md
 //
 

@@ -3,6 +3,6 @@ pair :: () -> int, int {
     return 1, 2;
 }
 
-P :: eval(pair());
+P :: eval pair();
 
 main :: () {}

@@ -3874,6 +3874,7 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     }
     case AST_BREAK_OR_CONTINUE: lower_break_or_continue(L, (AstBreakOrContinue *) stmt); return;
     case AST_RETURN:            lower_return(L, (AstReturn *) stmt); return;
+    case AST_RUN:               return; // eval ...: it ran while compiling
     case AST_DEFER:             ir_array_push(L->defers, ((AstDefer *) stmt)->statement); return; // Runs when the block is left
     case AST_TRY: {
         AstTry *ast_try = (AstTry *) stmt;

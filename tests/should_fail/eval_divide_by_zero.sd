@@ -3,6 +3,6 @@ divide :: (a: int, b: int) -> int {
     return a / b;
 }
 
-N :: eval(divide(1, 0));
+N :: eval divide(1, 0);
 
 main :: () {}

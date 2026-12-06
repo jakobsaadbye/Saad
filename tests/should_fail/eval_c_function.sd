@@ -3,6 +3,6 @@ extern "C" {
     noSuchFunctionAnywhere :: () -> i32;
 }
 
-N :: eval(noSuchFunctionAnywhere());
+N :: eval noSuchFunctionAnywhere();
 
 main :: () {}

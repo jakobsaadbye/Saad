@@ -4,6 +4,6 @@ check :: (n: int) -> int {
     return n;
 }
 
-N :: eval(check(3));
+N :: eval check(3);
 
 main :: () {}

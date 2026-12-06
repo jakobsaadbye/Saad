@@ -1747,9 +1747,10 @@ Ast *parse_statement(Parser *parser) {
     }
 
     else if (token.type == TOKEN_EVAL) {
-        // eval(...) at the top of a file runs when the file is checked, for what it does
-        stmt = (Ast *)(parse_run(parser));
-        statement_ends_with_semicolon = true;
+        // eval ... at the top of a file runs when the file is checked, for what it does. eval { ... } needs no ';'
+        AstRun *run = (AstRun *)(parse_run(parser));
+        stmt = (Ast *) run;
+        statement_ends_with_semicolon = !(run && !run->thunk->infer_return_type);
         matched_a_statement = true;
     }
 
@@ -5544,16 +5545,10 @@ static AstFunctionDefn *parse_short_lambda(Parser *parser) {
     return func_defn;
 }
 
-// eval(expr): the expression as a function of no parameters, like the short lambda () => expr, which the typer runs
+// eval expr: the expression as a function of no parameters, like the short lambda () => expr, which the typer runs
 static AstExpr *parse_run(Parser *parser) {
     Token hash = peek_next_token(parser);
     eat_token(parser);   // eval
-    Token open = peek_next_token(parser);
-    if (open.type != '(') {
-        report_error_token(parser, LABEL_ERROR, open, "eval takes the expression to run in parentheses, e.g eval(fibonacci(20))");
-        return NULL;
-    }
-    eat_token(parser);
 
     AstFunctionDefn *func_defn = new_function_defn(parser);
     func_defn->is_lambda         = true;
@@ -5569,15 +5564,19 @@ static AstExpr *parse_run(Parser *parser) {
     parser->inside_statement_header = false;
     parser->inside_argument_list    = false;
 
-    // eval({ ... }): a block that runs for what it does, e.g a check, or writing a file
+    // eval { ... }: a block that runs for what it does, e.g a check, or writing a file
+    __typeof__(hash.end) end;
     if (peek_next_token(parser).type == '{') {
         func_defn->infer_return_type = false;
         func_defn->body = parse_block(parser, NULL);
         if (!func_defn->body) return NULL;
+        end = func_defn->body->head.end;
     } else {
+    // eval binds like a unary operator: eval fib(15) + 1 is (eval fib(15)) + 1
     func_defn->body = new_block(parser, BLOCK_IMPERATIVE);
-    AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
+    AstExpr *expr = parse_expression(parser, get_operator_precedence(OP_UNARY_MINUS));
     if (!expr) return NULL;
+    end = expr->head.end;
 
     AstReturn *ast_return = ast_allocate(parser, sizeof(AstReturn));
     ast_return->head.kind  = AST_RETURN;
@@ -5597,13 +5596,6 @@ static AstExpr *parse_run(Parser *parser) {
     parser->inside_statement_header = saved_header;
     parser->inside_argument_list    = saved_argument;
 
-    Token close = peek_next_token(parser);
-    if (close.type != ')') {
-        report_error_token(parser, LABEL_ERROR, close, "Expected a ')' after the expression of eval");
-        return NULL;
-    }
-    eat_token(parser);
-
     Type *void_type = primitive_type(PRIMITIVE_VOID);   // Set by the typer from the expression
     da_append(&func_defn->return_types, void_type);
 
@@ -5612,7 +5604,7 @@ static AstExpr *parse_run(Parser *parser) {
     func_defn->head.head.kind  = AST_FUNCTION_DEFN;
     func_defn->head.head.file  = parser->current_file;
     func_defn->head.head.start = hash.start;
-    func_defn->head.head.end   = close.end;
+    func_defn->head.head.end   = end;
     func_defn->identifier      = ident;
     func_defn->calling_convention = CALLING_CONV_SAAD;
 
@@ -5620,7 +5612,7 @@ static AstExpr *parse_run(Parser *parser) {
     func_type->head.head.kind  = AST_TYPE;
     func_type->head.head.file  = parser->current_file;
     func_type->head.head.start = hash.start;
-    func_type->head.head.end   = close.end;
+    func_type->head.head.end   = end;
     func_type->head.kind       = TYPE_FUNCTION;
     func_type->head.size       = 8;
     func_type->node            = func_defn;
@@ -5630,7 +5622,7 @@ static AstExpr *parse_run(Parser *parser) {
     run->head.head.kind  = AST_RUN;
     run->head.head.file  = parser->current_file;
     run->head.head.start = hash.start;
-    run->head.head.end   = close.end;
+    run->head.head.end   = end;
     run->thunk           = func_defn;
     return (AstExpr *)run;
 }
@@ -5885,7 +5877,7 @@ AstExpr *parse_leaf(Parser *parser) {
         return parse_run(parser);
     }
     if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "run") == 0) {
-        report_error_token(parser, LABEL_ERROR, t, "#run is written eval now, e.g eval(fibonacci(20))");
+        report_error_token(parser, LABEL_ERROR, t, "#run is written eval now, e.g eval fibonacci(20)");
         return NULL;
     }
 

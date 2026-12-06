@@ -12,6 +12,6 @@ holder :: () -> Holder {
     return Holder{pointer: keep(&x)};
 }
 
-H :: eval(holder());
+H :: eval holder();
 
 main :: () {}

@@ -1,4 +1,4 @@
-// eval(expr) of any value: structs, arrays, lists, maps, pointers, functions and interfaces are copied out of the
+// eval expr of any value: structs, arrays, lists, maps, pointers, functions and interfaces are copied out of the
 // interpreter with what they point to, into the data of the program (see docs/compile_time.md). eval at the top of a
 // file runs for what it does. A relative path is from the folder of the main file
 use fmt;
@@ -154,29 +154,37 @@ withMore :: () -> [..]int {
     return copy;
 }
 
-// Runs while compiling, for what it does
-eval (assert(true));
+fib20 :: () -> int {
+    a, b := 0, 1;
+    for i in 0..20 {
+        a, b = b, a + b;
+    }
+    return a;
+}
 
-eval ({
+// Runs while compiling, for what it does
+eval assert(true);
+
+eval {
     total := 0;
     for i in 0..10 {
         total += i;
     }
     assert(total == 45);
-});
+}
 
-P     :: eval (makePoint(4));
-SQ    :: eval (squares(6));
-TABLE :: eval (table());
-CHAIN :: eval (chain(3));
-GRID  :: eval (grid());
-CFG   :: eval (config());
-F     :: eval (pickFunction());
-AGES  :: eval (ages());
-AREAS :: eval (areas());
-LINE  :: eval (firstLine("compile_time_eval_values.sd"));
-SUM   :: eval (sumOfSquares());
-MORE  :: eval (withMore());
+P     :: eval makePoint(4);
+SQ    :: eval squares(6);
+TABLE :: eval table();
+CHAIN :: eval chain(3);
+GRID  :: eval grid();
+CFG   :: eval config();
+F     :: eval pickFunction();
+AGES  :: eval ages();
+AREAS :: eval areas();
+LINE  :: eval firstLine("compile_time_eval_values.sd");
+SUM   :: eval sumOfSquares();
+MORE  :: eval withMore();
 
 main :: () {
     assert(P.x == 4 && P.y == 8);
@@ -201,7 +209,7 @@ main :: () {
     assert(F(21) == 42);
     assert(AGES["alice"] == 31 && AGES["bob"] == 27);
     assert(AREAS[0].area() == 4.0 && AREAS[1].area() == 9.0);
-    assert(LINE.startsWith("// eval(expr) of any value"));
+    assert(LINE.startsWith("// eval expr of any value"));
     assert(SUM == 55);
     assert(MORE.count == 7 && MORE[6] == 1000 && SQ.count == 6);
 
@@ -213,7 +221,12 @@ main :: () {
     assert(more.count == 26 && more[25] == 19 && SQ[5] == 25);
     more.free();
 
-    local := eval (makePoint(10));
+    // A block in a function runs while compiling too, not when main runs
+    eval {
+        assert(fib20() == 6765);
+    }
+
+    local := eval makePoint(10);
     assert(local.y == 20);
     print("% % %\n", CFG.name, GRID, AGES["bob"]);
 }
