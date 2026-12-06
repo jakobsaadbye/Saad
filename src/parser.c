@@ -4672,6 +4672,92 @@ AstSwitch *parse_switch(Parser *parser, bool is_expression) {
     return ast_switch;
 }
 
+// A case of an if-then expression: '=> value;' in a block, like a case of a switch expression
+static AstCase *make_if_then_case(Parser *parser, AstSwitch *sw, AstExpr *match, AstExpr *value) {
+    AstCase *ast_case    = ast_allocate(parser, sizeof(AstCase));
+    ast_case->head.kind  = AST_CASE;
+    ast_case->head.file  = parser->current_file;
+    ast_case->head.start = value->head.start;
+    ast_case->head.end   = value->head.end;
+    ast_case->values     = da_init(1, sizeof(AstExpr *));
+    ast_case->is_else    = match == NULL;
+    if (match) da_append(&ast_case->values, match);
+
+    AstSwitchArm *arm = ast_allocate(parser, sizeof(AstSwitchArm));
+    arm->head.kind  = AST_SWITCH_ARM;
+    arm->head.file  = parser->current_file;
+    arm->head.start = value->head.start;
+    arm->head.end   = value->head.end;
+    arm->value      = value;
+    arm->owner      = sw;
+
+    ast_case->block = new_block(parser, BLOCK_IMPERATIVE);
+    ast_case->block->head.start = value->head.start;
+    ast_case->block->head.end   = value->head.end;
+    da_append(&ast_case->block->statements, arm);
+    close_block(parser);
+    return ast_case;
+}
+
+// if c then a else b: the value is a when c is true, else b. It is a switch expression on c, so it is typed and lowered
+// like one. 'else if d then ...' is an if-then in the else
+static AstExpr *parse_if_then(Parser *parser) {
+    Token if_token = peek_next_token(parser);
+    eat_token(parser);   // if
+
+    bool saved_header = parser->inside_statement_header;
+    parser->inside_statement_header = false;
+    AstExpr *condition = parse_expression(parser, MIN_PRECEDENCE);
+    if (!condition) return NULL;
+
+    Token then = peek_next_token(parser);
+    if (then.type != TOKEN_THEN) {
+        report_error_token(parser, LABEL_ERROR, then, "Expected 'then' after the condition of an if that gives a value");
+        report_error_ast(parser, LABEL_HINT, NULL, "e.g biggest := if a > b then a else b;");
+        return NULL;
+    }
+    eat_token(parser);
+    AstExpr *yes = parse_expression(parser, MIN_PRECEDENCE);
+    if (!yes) return NULL;
+
+    Token else_token = peek_next_token(parser);
+    if (else_token.type != TOKEN_ELSE) {
+        report_error_token(parser, LABEL_ERROR, else_token, "An if-then expression needs an else, the value when the condition is false");
+        report_error_ast(parser, LABEL_HINT, NULL, "e.g biggest := if a > b then a else b;");
+        return NULL;
+    }
+    eat_token(parser);
+    AstExpr *no = parse_expression(parser, MIN_PRECEDENCE);
+    if (!no) return NULL;
+    parser->inside_statement_header = saved_header;
+
+    AstSwitch *sw = ast_allocate(parser, sizeof(AstSwitch));
+    sw->head.head.kind  = AST_SWITCH;
+    sw->head.head.file  = parser->current_file;
+    sw->head.head.start = if_token.start;
+    sw->head.head.end   = no->head.end;
+    sw->subject       = condition;
+    sw->binding.type  = TOKEN_NONE;
+    sw->cases         = da_init(2, sizeof(AstCase *));
+    sw->is_expression = true;
+    sw->is_if_then    = true;
+
+    AstLiteral *true_literal = ast_allocate(parser, sizeof(AstLiteral));
+    true_literal->head.head.kind  = AST_LITERAL;
+    true_literal->head.head.file  = parser->current_file;
+    true_literal->head.head.start = then.start;
+    true_literal->head.head.end   = then.end;
+    true_literal->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+    true_literal->kind = LITERAL_BOOLEAN;
+    true_literal->as.value.boolean = true;
+
+    AstCase *yes_case = make_if_then_case(parser, sw, (AstExpr *)true_literal, yes);
+    da_append(&sw->cases, yes_case);
+    AstCase *no_case = make_if_then_case(parser, sw, NULL, no);
+    da_append(&sw->cases, no_case);
+    return (AstExpr *)sw;
+}
+
 AstIf *parse_if(Parser *parser) {
     Token if_token = peek_next_token(parser);
     eat_token(parser);
@@ -5926,6 +6012,8 @@ AstExpr *parse_leaf(Parser *parser) {
     if (t.type == TOKEN_EVAL) {
         return parse_run(parser);
     }
+
+    if (t.type == TOKEN_IF) return parse_if_then(parser);   // x := if a > b then a else b;
 
     // #type(expr) in an expression: the type it gives, e.g #type(pick()).type or #type(pick()){...}
     if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "type") == 0) {

@@ -6184,14 +6184,14 @@ bool check_switch_arm(Typer *typer, AstSwitchArm *arm) {
     // An untyped number, e.g a literal or a constant, becomes the number type of the switch. It was checked to fit above
     if (is_untyped_type(arm->value->type) && (sw->result_type->kind == TYPE_INTEGER || sw->result_type->kind == TYPE_FLOAT)) {
         if (arm->value->type->kind == TYPE_FLOAT && sw->result_type->kind == TYPE_INTEGER) {
-            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)arm->value, "This case gives a float, but the switch gives a %s", type_to_str(sw->result_type));
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)arm->value, sw->is_if_then ? "This gives a float, but the if-then gives a %s" : "This case gives a float, but the switch gives a %s", type_to_str(sw->result_type));
             return false;
         }
         return true;
     }
 
     if (!types_are_equal(sw->result_type, arm->value->type)) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)arm->value, "This case gives a %s, but the switch gives a %s", type_to_str(arm->value->type), type_to_str(sw->result_type));
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)arm->value, sw->is_if_then ? "This gives a %s, but the if-then gives a %s (the value after then)" : "This case gives a %s, but the switch gives a %s", type_to_str(arm->value->type), type_to_str(sw->result_type));
         return false;
     }
     return true;
@@ -6301,6 +6301,11 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
         da_append(&lowered->identifiers, subject);
         da_append(&lowered->statements, decl);
         if (!check_statement(typer, (Ast *)decl)) return false;
+        if (sw->is_if_then && subject->type->kind != TYPE_BOOL) {
+            report_error_ast(parser, LABEL_ERROR, (Ast *)sw->subject, "The condition of an if-then expression is a bool, and this is a %s", type_to_str(subject->type));
+            typer->current_scope = scope_before;
+            return false;
+        }
     }
 
     // A switch on a union, or a pointer to one

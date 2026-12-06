@@ -23,5 +23,11 @@ main :: () {
         print("Go for a walk");
     }
 
+    // An if that gives a value is written with 'then', and always has an else. Only the value it picks runs
+    clothes := if temperature > 20 then "t-shirt" else "sweater";
+    print(clothes);                    // t-shirt
+    feeling := if temperature > 30 then "hot" else if temperature > 15 then "nice" else "cold";
+    print(feeling);                    // nice
+
     // A pointer is compared with null, e.g if player != null { ... }
 }
