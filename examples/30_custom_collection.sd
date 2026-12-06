@@ -7,62 +7,58 @@
 
 use fmt;
 
-// A ring buffer of at most 8 values: when it is full, adding one drops the oldest
+// The last 8 values that were added: when it is full, adding one drops the oldest
 @implements(Sequence<T>)
-Ring :: struct <T> {
+Recent :: struct <T> {
     values: [8]T;
-    start:  int;
     count:  int;
-    line:   [8]T;   // The values in order, from the oldest, for elements()
 
     add :: * (value: T) {
-        if self.count < 8 {
-            self.values[(self.start + self.count) % 8] = value;
-            self.count += 1;
-        } else {
-            self.values[self.start] = value;
-            self.start = (self.start + 1) % 8;
+        if self.count == 8 {
+            for i in 0..7 { self.values[i] = self.values[i + 1]; }   // Drop the oldest
+            self.count = 7;
         }
+        self.values[self.count] = value;
+        self.count += 1;
     }
 
-    // What Iterable and Sequence require: the values from the oldest. The slice is of 'line', a copy, so sort() would
-    // reorder the copy: sorted() is the one to use here
-    elements :: * () -> []T {
-        for i in 0..self.count {
-            self.line[i] = self.values[(self.start + i) % 8];
-        }
-        return self.line.toSlice().slice(0, self.count);
+    // What Iterable and Sequence require: the values, from the oldest. The slice points into the struct, so sort()
+    // reorders the values themselves
+    elements :: () -> []T {
+        return self.values.toSlice().slice(0, self.count);
     }
 }
 
 main :: () {
-    ring: Ring<int>;
+    recent: Recent<int>;
     for i in 1..11 {
-        ring.add(i * 7 % 10);
+        recent.add(i * 7 % 10);
     }
 
     // Structural: for and print need only elements()
-    for x in ring {
+    for x in recent {
         fmt.print("% ", x, newline: false);
     }
     print("");
 
     // From Iterable: the methods that read
-    print("contains 9: %", ring.contains(9));
-    print("doubled: %", ring.map(x => x * 2));
-    print("even: %", ring.filter(x => x % 2 == 0));
-    print("sum: %", ring.reduce(0, (sum, x) => sum + x));
+    print("contains 9: %", recent.contains(9));
+    print("doubled: %", recent.map(x => x * 2));
+    print("even: %", recent.filter(x => x % 2 == 0));
+    print("sum: %", recent.reduce(0, (sum, x) => sum + x));
 
     // From Sequence: the methods that reorder
-    print("sorted: %", ring.sorted());
-    print("index of 9: %", ring.indexOf(9));
+    print("sorted: %", recent.sorted());
+    print("index of 9: %", recent.indexOf(9));
+    recent.sort(reverse: true);
+    print("sorted in place: %", recent.elements());
 
     // As a value of the interfaces
-    total := sumOf(&ring);
+    total := sumOf(&recent);
     print("total: %", total);
 }
 
-// Takes any Iterable<int>: a Ring<int>, a List<int>, ...
+// Takes any Iterable<int>: a Recent<int>, a List<int>, ...
 sumOf :: (xs: Iterable<int>) -> int {
     total := 0;
     for x in xs { total += x; }

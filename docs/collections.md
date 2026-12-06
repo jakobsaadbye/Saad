@@ -169,8 +169,8 @@ byCity  := users.groupBy(u => u.city);     // Map<string, [..]User>: the users o
 * The values of `toMap` are the elements. For other values, `toMap` the elements and read what you need from them, or
   build the map with a loop.
 * Each takes an allocator last, like `map` and `filter`, null for the allocator of the thread.
-* They are methods on slices in `collections/set.sd` and `collections/map.sd`, as `std/prelude/slices.sd` is below the
-  collections and can't use them.
+* They are methods of `Iterable` (`collections/interfaces.sd`), so slices, lists and every collection with
+  `@implements(Iterable<T>)` have them.
 
 ## Hashing
 

@@ -205,7 +205,7 @@ static Type *value_type_of(Type *type) {
 int find_embedded_path(Typer *typer, TypeStruct *type, const char *name, AstIdentifier **path, Ast *site); // typer.c
 DynamicArray *implemented_interfaces(Typer *typer, TypeStruct *holder, Type *self_type); // typer.c
 bool implements_collection_interface(Typer *typer, TypeStruct *type, const char *name); // typer.c
-const char *slice_method_interface(const char *name); // typer.c
+const char *interface_giving(Typer *typer, const char *name); // typer.c
 
 static AstIdentifier *member_of(Typer *typer, Type *type, const char *name) {
     type = value_type_of(type);
@@ -631,8 +631,8 @@ static void add_members(Typer *typer, Type *type) {
             for (int i = 0; i < typer->slice_methods.count; i++) {
                 AstFunctionDefn *method = ((AstFunctionDefn **)typer->slice_methods.items)[i];
                 if (!method->identifier || already_added(&seen, method->identifier->name)) continue;
-                const char *owner = slice_method_interface(method->identifier->name);
-                if (strcmp(owner, "Sequence") == 0 && !sequence) continue;
+                const char *owner = interface_giving(typer, method->identifier->name);
+                if (owner == NULL || (strcmp(owner, "Sequence") == 0 && !sequence)) continue;
                 item_doc_prefix = strcmp(owner, "Sequence") == 0
                     ? "A method of Sequence, which the collection implements: it works on the slice its elements() gives"
                     : "A method of Iterable, which the collection implements: it works on the slice its elements() gives";

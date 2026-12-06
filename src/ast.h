@@ -80,6 +80,7 @@ typedef enum AstKind {
     AST_LITERAL,
     AST_OPTIONAL_CHAIN, // a?.b and a?.m(), made by the typer
     AST_OPTIONAL_VALUE, // The value inside the optional of an AST_OPTIONAL_CHAIN
+    AST_EXTEND,         // An extend block. Its methods are statements of the file, the block itself isn't one
 } AstKind;
 
 typedef enum OperatorType {     // Here so that operators with the same symbols still can have different enumerations f.x unary minus and binary minus
@@ -501,10 +502,12 @@ typedef struct AstFunctionDefn {
 // An extend block, e.g 'extend raylib.Vector2 { length :: () -> f32 {...} }' or 'extend Grid<T: Printable> {...}'. Its methods
 // are methods declared outside of the type with 'self: *Type' as their first parameter, and its type parameters by position
 typedef struct AstExtend {
+    Ast          head;               // From 'extend' to the '}' of the block
     char        *type_name;          // e.g raylib.Vector2, or NULL for a type that is no name e.g int
     DynamicArray type_params;        // Of AstIdentifier *, with their requirements
     int          type_token_index;   // The first token of the type, to parse its type again for each method
     Token        extend_token;
+    bool         is_slice;           // extend []T { ... }: methods of slices, with self a []T by value
     int          implements_token_index; // The first type of @implements(...) before it, or 0
     Token        implements_at;
     AstFile     *file;

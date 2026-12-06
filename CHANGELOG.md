@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* The methods on slices are written in `Iterable` and `Sequence` (`collections/interfaces.sd`), no longer in the
+  compiler's list: slices get them with `@implements(Sequence<T>) extend []T` in `std/prelude/slices.sd`. `extend []T
+  { ... }` adds methods to slices in any library. `toSet`, `toMap` and `groupBy` are methods of `Iterable` now
+
 * `method` inside a type is an error now, with a hint: inside a type a function is a method
 * The language server: completion lists the methods that interfaces give a type, hover names the interface, and in
   VS Code the quick fix "Implement the missing methods" writes the methods an `@implements(...)` requires

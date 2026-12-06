@@ -238,33 +238,3 @@ Map :: struct <K, V> {
         }
     }
 }
-
-//
-// A map of a list, an array or a slice: methods on slices, which the slice methods of std/prelude/slices.sd can't be, as
-// that file is below the collections
-//
-
-// A map of the elements by a key of each, e.g byId := users.toMap(u => u.id), so byId[42] is the user with the id 42.
-// When two elements have the same key, the last one is kept. groupBy keeps all of them
-toMap :: method <T, K>(elements: []T, key: (T) -> K, allocator: Allocator = null) -> Map<K, T> {
-    result: Map<K, T>;
-    result.allocator = allocator;
-    result.reserve(elements.count);
-    for element in elements {
-        result.set(key(element), element);
-    }
-    return result;
-}
-
-// The elements in groups by a key of each, e.g byCity := users.groupBy(u => u.city): a map of each key to a list of the
-// elements with it, in the order they come
-groupBy :: method <T, K>(elements: []T, key: (T) -> K, allocator: Allocator = null) -> Map<K, [..]T> {
-    result: Map<K, [..]T>;
-    result.allocator = allocator;
-    for element in elements {
-        group := result.indexRef(key(element));   // An empty list the first time
-        if group.allocator == null { group.allocator = result.allocator; }
-        group.add(element);
-    }
-    return result;
-}

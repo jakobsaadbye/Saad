@@ -19,6 +19,7 @@ const char *ast_to_str(Ast *ast) {
     case AST_TYPEOF:             return "AST_TYPEOF";
     case AST_SIZEOF:             return "AST_SIZEOF";
     case AST_STRUCT:             return "AST_STRUCT";
+    case AST_EXTEND:             return "AST_EXTEND";
     case AST_STRUCT_LITERAL:     return "AST_STRUCT_LITERAL";
     case AST_STRUCT_INITIALIZER: return "AST_STRUCT_INITIALIZER";
     case AST_ARRAY_LITERAL:      return "AST_ARRAY_LITERAL";

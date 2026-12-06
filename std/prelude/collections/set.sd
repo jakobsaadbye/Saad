@@ -148,20 +148,3 @@ Set :: struct <T> {
         self.slots.allocator  = self.allocator;
     }
 }
-
-//
-// A set of a list, an array or a slice: methods on slices, which the slice methods of std/prelude/slices.sd can't be, as
-// that file is below the collections
-//
-
-// A set of the elements: each one once, in the order they first come, e.g present := points.toSet(), so present.has(p)
-// is fast. The elements have a method hash, and a struct has one made of its members (collections/set.sd)
-toSet :: method <T>(elements: []T, allocator: Allocator = null) -> Set<T> {
-    result: Set<T>;
-    result.allocator = allocator;
-    result.reserve(elements.count);
-    for element in elements {
-        result.add(element);
-    }
-    return result;
-}

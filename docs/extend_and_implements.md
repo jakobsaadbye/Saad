@@ -224,9 +224,11 @@ is written.
 3. Methods with bodies in interfaces, `@implements` on structs and `extend` blocks, and the check at the declaration.
    **Done** (`tests/implements.sd`): a method with a body is made for each type that asks for it, with `self: *Self`.
 4. `Iterable` and `Sequence` in the prelude: the methods of slices move into them, and only implementers get them.
-   **Done**, with a difference: the methods stay in `std/prelude/slices.sd`, where slices and arrays have them, and a
-   struct gets them through `@implements` (the ones that reorder from `Sequence`, the others from `Iterable`).
-   `List` is a `Sequence`; `Set`, `Map` and `PriorityQueue` are `Iterable`s (`tests/iterable_only.sd`).
+   **Done**: the methods are written in `Iterable` and `Sequence` (`std/prelude/collections/interfaces.sd`) on
+   `self.elements()`. Slices get them in user space, in `std/prelude/slices.sd`:
+   `@implements(Sequence<T>) extend []T { elements :: () -> []T { return self; } }`, and so any library can add methods
+   to slices with `extend []T { ... }`. `List` is a `Sequence`; `Set`, `Map` and `PriorityQueue` are `Iterable`s
+   (`tests/iterable_only.sd`).
 5. `@implements` between interfaces, and an interface as another. **Done** (`tests/interface_inheritance.sd`): a value
    of an interface is one of an interface it implements when that one's required methods come first, in order, so the
    table is shared.

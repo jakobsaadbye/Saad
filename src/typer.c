@@ -163,7 +163,7 @@ bool struct_is_comparable(TypeStruct *struct_type, AstIdentifier **bad_member);
 bool register_slice_method(Typer *typer, AstFunctionDefn *generic);
 AstFunctionDefn *find_slice_method(Typer *typer, const char *name);
 bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call);
-const char *slice_method_interface(const char *name);
+const char *interface_giving(Typer *typer, const char *name);
 bool implements_collection_interface(Typer *typer, TypeStruct *type, const char *name);
 bool register_generic_method(Typer *typer, AstFunctionDefn *generic);
 bool register_methods_early(Typer *typer, AstFile *file);
@@ -1770,6 +1770,100 @@ static bool is_given_method_declaration(AstDeclaration *decl) {
     return value->head.kind == AST_FUNCTION_DEFN && ((AstFunctionDefn *)value)->is_given_method;
 }
 
+// The generic interface a type of an @implements(...) names, found by its name, e.g Sequence of Sequence<T>, or NULL
+static AstStruct *named_interface(Typer *typer, AstFile *file, Type *type) {
+    if (type == NULL || (type->kind != TYPE_NAME && type->kind != TYPE_GENERIC_INSTANCE) || type->name == NULL) return NULL;
+    AstIdentifier *ident = NULL;
+    const char *dot = strrchr(type->name, '.');
+    if (dot) {
+        char *ns_name = strndup(type->name, dot - type->name);
+        Namespace *ns = find_namespace(typer->parser, ns_name);
+        if (ns) ident = find_namespace_declaration(ns, (char *)dot + 1);
+    } else {
+        ident = lookup_from_scope(typer->parser, file->scope, type->name);
+        // The collections of the prelude, which a file of the prelude below them, e.g slices.sd, names too
+        Namespace *collections = ident ? NULL : find_namespace(typer->parser, "collections");
+        if (collections) ident = find_namespace_declaration(collections, type->name);
+    }
+    if (ident == NULL || ident->type == NULL || ident->type->kind != TYPE_STRUCT) return NULL;
+    AstStruct *node = ((TypeStruct *)ident->type)->node;
+    return node->is_interface ? node : NULL;
+}
+
+// The interfaces an @implements(...) names and those they implement in turn, the more specific first
+static void collect_named_interfaces(Typer *typer, AstFile *file, int token_index, AstBlock *scope, DynamicArray *out) {
+    DynamicArray types = da_init(2, sizeof(Type *));
+    if (!reparse_type_list(typer->parser, token_index, scope, file, &types)) return;
+    int first = out->count;
+    for (int i = 0; i < types.count; i++) {
+        AstStruct *iface = named_interface(typer, file, ((Type **)types.items)[i]);
+        if (iface == NULL) continue;
+        bool seen = false;
+        for (int j = 0; j < out->count; j++) if (((AstStruct **)out->items)[j] == iface) seen = true;
+        if (seen) continue;
+        da_append(out, iface);
+    }
+    int count = out->count;
+    for (int i = first; i < count; i++) {   // Only the new ones, so it ends
+        AstStruct *iface = ((AstStruct **)out->items)[i];
+        if (iface->implements_token_index) collect_named_interfaces(typer, iface->head.file, iface->implements_token_index, iface->head.file->scope, out);
+    }
+}
+
+// @implements(Sequence<T>) extend []T { ... }: slices get the methods with a body of the interfaces, as methods of
+// slices, e.g contains of Iterable is made 'contains :: method <T>(self: []T, value: T)'. A slice method of the same name
+// that is declared already wins. The type parameter of the block has the name of the interface's, e.g T
+static bool register_slice_interfaces(Typer *typer, AstFile *file) {
+    bool ok = true;
+    for (int e = 0; e < typer->parser->implementing_extends.count; e++) {
+        AstExtend *extend = ((AstExtend **)typer->parser->implementing_extends.items)[e];
+        if (!extend->is_slice || extend->file != file) continue;
+
+        DynamicArray interfaces = da_init(2, sizeof(AstStruct *));
+        collect_named_interfaces(typer, file, extend->implements_token_index, file->scope, &interfaces);
+        AstIdentifier *param = ((AstIdentifier **)extend->type_params.items)[0];
+
+        for (int i = 0; i < interfaces.count; i++) {
+            AstStruct *iface = ((AstStruct **)interfaces.items)[i];
+            if (iface->type_params.count != 1) {
+                report_error_range(typer->parser, extend->implements_at.start, extend->implements_at.end, "Slices implement interfaces with one type parameter, the type of the elements, and %s has %d", iface->identifier->name, iface->type_params.count);
+                ok = false;
+                continue;
+            }
+            AstIdentifier *own = ((AstIdentifier **)iface->type_params.items)[0];
+            if (strcmp(own->name, param->name) != 0) {
+                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)param, "The type of the elements is named %s in %s, so it is written extend []%s", own->name, iface->identifier->name, own->name);
+                ok = false;
+                continue;
+            }
+            for (int j = 0; j < iface->inside_methods.count; j++) {
+                AstDeclaration *decl = ((AstDeclaration **)iface->inside_methods.items)[j];
+                if (!is_given_method_declaration(decl)) continue;
+                AstFunctionDefn *given = ((AstFunctionDefn **)decl->values.items)[0];
+                if (find_slice_method(typer, given->identifier->name)) continue;
+
+                // Parsed again as a method of the extend block, with self: []T instead of *Self
+                AstStruct *saved_struct = given->self_struct;
+                given->self_struct = NULL;
+                given->extend_of   = extend;
+                AstFunctionDefn *variant = reparse_generic_function(typer->parser, given, given->body->parent);
+                given->self_struct = saved_struct;
+                given->extend_of   = NULL;
+                if (!variant) { ok = false; continue; }
+
+                AstIdentifier *ident = ast_allocate(typer->parser, sizeof(AstIdentifier));
+                memcpy(ident, given->identifier, sizeof(AstIdentifier));
+                ident->type = variant->identifier ? variant->identifier->type : NULL;
+                variant->identifier = ident;
+                variant->is_lambda  = given->is_lambda;
+                if (!register_generic_method(typer, variant)) ok = false;
+            }
+        }
+        da_free(&interfaces);
+    }
+    return ok;
+}
+
 bool register_methods_early(Typer *typer, AstFile *file) {
     bool all_ok = true;
     for (int i = 0; i < file->statements.count; i++) {
@@ -1788,6 +1882,7 @@ bool register_methods_early(Typer *typer, AstFile *file) {
 
         if (!register_method_or_poison(typer, file, (AstDeclaration *)stmt)) all_ok = false;
     }
+    if (!register_slice_interfaces(typer, file)) all_ok = false;
     return all_ok;
 }
 
@@ -6649,16 +6744,24 @@ static bool rewrite_flags_method_call(Typer *typer, AstFunctionCall *call, AstMe
     return true;
 }
 
-// xs.sort() on a slice, a fixed array or a collection (a struct with elements()) is the call sort(xs) of the method on slices,
-// unless the type has a member or method of that name itself
-// The interface of the prelude that a method on slices belongs to: Sequence for the ones that depend on positions, and
-// Iterable for the others. Slices, arrays and lists are Sequences
-const char *slice_method_interface(const char *name) {
-    static const char *sequence[] = { "sort", "sorted", "sortBy", "isSorted", "reverse", "swap", "slice", "indexOf", "findIndex" };
-    for (int i = 0; i < (int)(sizeof(sequence) / sizeof(sequence[0])); i++) {
-        if (strcmp(name, sequence[i]) == 0) return "Sequence";
+// The interface of the prelude's collections whose method with a body this is, e.g Sequence of sort, or NULL. Which
+// methods are in Iterable and which in Sequence is written in collections/interfaces.sd
+const char *interface_giving(Typer *typer, const char *name) {
+    Namespace *ns = find_namespace(typer->parser, "collections");
+    if (ns == NULL) return NULL;
+    for (int f = 0; f < ns->files.count; f++) {
+        AstFile *file = ((AstFile **)ns->files.items)[f];
+        for (int i = 0; i < file->statements.count; i++) {
+            Ast *stmt = ((Ast **)file->statements.items)[i];
+            if (stmt->kind != AST_STRUCT || !((AstStruct *)stmt)->is_interface) continue;
+            AstStruct *iface = (AstStruct *)stmt;
+            for (int j = 0; j < iface->inside_methods.count; j++) {
+                AstDeclaration *decl = ((AstDeclaration **)iface->inside_methods.items)[j];
+                if (is_given_method_declaration(decl) && strcmp(((AstIdentifier **)decl->idents.items)[0]->name, name) == 0) return iface->identifier->name;
+            }
+        }
     }
-    return "Iterable";
+    return NULL;
 }
 
 // If the struct implements the interface of the collections of the prelude, e.g Iterable. A Sequence is an Iterable too
@@ -6674,6 +6777,7 @@ bool implements_collection_interface(Typer *typer, TypeStruct *type, const char 
     return false;
 }
 
+// xs.sort() on a slice or a fixed array is the call sort(xs) of the method on slices
 bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
     AstMemberAccess *ma = (AstMemberAccess *)call->expression;
     if (!is_literal_identifier(ma->right)) return true;
@@ -6693,18 +6797,8 @@ bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
     bool through_pointer = type->kind == TYPE_POINTER && ((TypePointer *)type)->pointer_to && ((TypePointer *)type)->pointer_to->kind == TYPE_STRUCT;
     if (through_pointer) type = ((TypePointer *)type)->pointer_to;
 
-    if (type->kind == TYPE_STRUCT) {
-        AstStruct *node = ((TypeStruct *)type)->node;
-        if (get_struct_member(node, name)) return true;
-        if (get_struct_method(node, name)) return true;
-        if (node->generic_struct && get_struct_method(node->generic_struct, name)) return true;
-
-        // A struct has the methods on slices through the interfaces it implements: the ones that reorder of Sequence, the
-        // others of Iterable, which a Sequence is too
-        const char *owner = slice_method_interface(name);
-        if (!implements_collection_interface(typer, (TypeStruct *)type, owner)) return true;
-    }
-    else if (type->kind != TYPE_ARRAY || through_pointer) {
+    // A struct has them as methods of the interfaces it implements (given_method), so only slices and arrays are rewritten
+    if (type->kind != TYPE_ARRAY || through_pointer) {
         return true;
     }
 
@@ -10262,8 +10356,8 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
         } else {
             if (!is_poisoned_name(typer->parser, member_name)) report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(rhs), "'%s' is not a member of '%s'", member_name, type_to_str((Type *)struct_type));
             // A method on slices, which a struct gets through @implements, e.g set.sort()
-            if (type_lhs->kind != TYPE_ARRAY && find_slice_method(typer, member_name)) {
-                const char *owner = slice_method_interface(member_name);
+            const char *owner = type_lhs->kind != TYPE_ARRAY ? interface_giving(typer, member_name) : NULL;
+            if (owner) {
                 AstStruct *declared = struct_type->node->generic_struct ? struct_type->node->generic_struct : struct_type->node;
                 report_error_ast(typer->parser, LABEL_HINT, NULL, "%s is a method of %s, which %s doesn't implement. A collection gets it with @implements(%s<T>) before its declaration",
                                  member_name, owner, declared->identifier->name, owner);

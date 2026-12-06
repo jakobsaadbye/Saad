@@ -59,6 +59,7 @@ bool starts_function_defn_at(Parser *parser, int cursor);
 bool parse_type_parameters(Parser *parser, DynamicArray *type_params);
 bool add_implicit_self(Parser *parser, AstFunctionDefn *method, AstStruct *self_struct);
 static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const char *type_name, DynamicArray *type_params, AstExtend *extend);
+static bool add_self_declaration(Parser *parser, AstFunctionDefn *method, Type *self_type, Token at);
 bool parse_enumerators(Parser *parser, AstEnum *ast_enum);
 bool parse_expression_list(Parser *parser, DynamicArray *exprs);
 TypeEnum *make_enum_type(Parser *parser, AstEnum *ast_enum, AstIdentifier *ident);
@@ -121,12 +122,24 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
     memset(extend, 0, sizeof(AstExtend));
     extend->extend_token     = extend_token;
     extend->file             = file;
+    extend->head.kind        = AST_EXTEND;
+    extend->head.file        = file;
+    extend->head.start       = extend_token.start;
     extend->type_params      = da_init(1, sizeof(AstIdentifier *));
     extend->type_token_index = parser->current_token_index;
     { int *field = &extend->type_token_index; da_append(&parser->token_index_fields, field); }
 
     Token first = peek_next_token(parser);
-    if (first.type == TOKEN_LITERAL_IDENTIFIER) {
+    if (first.type == '[' && peek_token(parser, 1).type == ']' && peek_token(parser, 2).type == TOKEN_LITERAL_IDENTIFIER) {
+        // Methods of slices, e.g extend []T { ... }: T is a type parameter, the type of the elements
+        Token param_token = peek_token(parser, 2);
+        eat_token(parser); eat_token(parser); eat_token(parser);
+        AstIdentifier *param = make_identifier_from_token(parser, param_token, NULL);
+        da_append(&extend->type_params, param);
+        extend->is_slice  = true;
+        extend->type_name = "[]";
+    }
+    else if (first.type == TOKEN_LITERAL_IDENTIFIER) {
         // A name, maybe dotted and maybe generic, e.g Grid<T: Printable>. The angle brackets name type parameters
         char *name = first.as_value.value.identifier.name;
         if (peek_token(parser, 1).type == '.') {
@@ -156,7 +169,7 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
     parser->current_extend = extend;
     while (true) {
         Token next = peek_next_token(parser);
-        if (next.type == '}') { eat_token(parser); break; }
+        if (next.type == '}') { eat_token(parser); extend->head.end = next.end; break; }
         if (next.type == TOKEN_END) {
             report_error_token(parser, LABEL_ERROR, open, "The extend block isn't closed with a '}'");
             parser->current_extend = NULL;
@@ -3909,7 +3922,10 @@ static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const ch
 
     // The type of self e.g *Map<K, V>
     Type *struct_type = NULL;
-    if (type_params->count > 0) {
+    if (extend && extend->is_slice) {
+        struct_type = reparse_extend_type(parser, extend);   // []T
+        if (!struct_type) return false;
+    } else if (type_params->count > 0) {
         TypeGenericInstance *instance = type_alloc(&parser->type_table, sizeof(TypeGenericInstance));
         instance->head.head.kind  = AST_TYPE;
         instance->head.head.file  = parser->current_file;
@@ -3945,6 +3961,11 @@ static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const ch
         struct_type->name       = (char *)type_name;
     }
 
+    // A slice's methods take it by value: it is a view of the elements already
+    if (extend && extend->is_slice) {
+        return add_self_declaration(parser, method, struct_type, at);
+    }
+
     TypePointer *self_type     = type_alloc(&parser->type_table, sizeof(TypePointer));
     self_type->head.head.kind  = AST_TYPE;
     self_type->head.head.file  = parser->current_file;
@@ -3953,7 +3974,11 @@ static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const ch
     self_type->head.kind       = TYPE_POINTER;
     self_type->head.size       = 8;
     self_type->pointer_to      = struct_type;
+    return add_self_declaration(parser, method, (Type *)self_type, at);
+}
 
+// The parameter 'self' of the type, first of the method
+static bool add_self_declaration(Parser *parser, AstFunctionDefn *method, Type *self_type, Token at) {
     AstDeclaration *decl = ast_allocate(parser, sizeof(AstDeclaration));
     decl->head.kind  = AST_DECLARATION;
     decl->head.file  = parser->current_file;

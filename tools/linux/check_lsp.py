@@ -253,7 +253,7 @@ def main():
     check(m["result"] and "assert ::" in m["result"]["contents"]["value"], f"hover of assert: {m['result']}")
     m = client.request("textDocument/definition", {"textDocument": doc, "position": position_of(text, 100, "filter")})
     loc = m["result"]
-    check(loc and loc["uri"].endswith("/std/prelude/slices.sd"), f"definition of the filter of a slice: {loc}")
+    check(loc and loc["uri"].endswith("/std/prelude/collections/interfaces.sd"), f"definition of the filter of a slice, in Iterable: {loc}")
     m = client.request("textDocument/hover", {"textDocument": doc, "position": position_of(text, 100, "filter")})
     check(m["result"] and "filter :: method <T>" in m["result"]["contents"]["value"], f"hover of filter: {m['result']}")
     print("short names of the prelude's types")
