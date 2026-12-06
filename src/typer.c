@@ -97,6 +97,10 @@ Type *check_enum_defn(Typer *typer, AstEnum *ast_enum);
 Type *check_enum_values(Typer *typer, AstEnum *ast_enum);
 Type *check_function_defn(Typer *typer, AstFunctionDefn *func_defn);
 static Type *check_run(Typer *typer, AstRun *run);
+static Type *run_and_keep_value(Typer *typer, AstRun *run, Type *type);
+AstEnumerator *find_enum_member(AstEnum *enum_defn, char *name);
+static AstFunctionDefn *find_enum_static(Typer *typer, TypeEnum *enum_type, char *name);
+static Type *read_enum_static(Typer *typer, AstMemberAccess *ma, AstFunctionDefn *func, TypeEnum *enum_type);
 static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type);
 
 char *type_to_str(Type *type);
@@ -1905,6 +1909,23 @@ static AstFunctionDefn *find_type_static(Typer *typer, Type *type, char *name) {
 // A @static function of an extend block, e.g 'extend Point { @static origin :: () -> Point {...} }', is added to the
 // static members of the type, so it is called as Point.origin(), where the file of the extend block is seen
 static bool register_extend_static(Typer *typer, AstFile *file, AstFunctionDefn *func) {
+    // Of every enum, of 'extend enum E { ... }', e.g Color.names
+    if (func->static_of->is_enum) {
+        DynamicArray *statics = &typer->parser->enum_statics;
+        if (statics->capacity == 0) *statics = da_init(8, sizeof(AstFunctionDefn *));
+        for (int i = 0; i < statics->count; i++) {
+            AstFunctionDefn *other = ((AstFunctionDefn **)statics->items)[i];
+            if (strcmp(other->identifier->name, func->identifier->name) == 0) {
+                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func->identifier, "Every enum already has a static function '%s'", func->identifier->name);
+                report_error_ast(typer->parser, LABEL_NOTE, (Ast *)other->identifier, "Here it is");
+                func->identifier->flags |= IDENTIFIER_IS_POISONED;
+                return false;
+            }
+        }
+        da_append(statics, func);
+        return true;
+    }
+
     Type *target = func->static_target;
     AstIdentifier *type_ident = target && target->kind == TYPE_NAME ? receiver_type_identifier(typer, file, target->name) : NULL;
     AstStruct *node = type_ident && type_ident->type && type_ident->type->kind == TYPE_STRUCT ? ((TypeStruct *)type_ident->type)->node : NULL;
@@ -7093,11 +7114,12 @@ static Type *default_struct_hash(Typer *typer, AstFunctionCall *call, bool *hand
     return result;
 }
 
-// Rewrites E.from(n) of an enum E, e.g Color.from(n), as enumFromNumber<E>(n) of std/prelude/any.sd, which gives a ?E:
-// the value, or empty when the number isn't one. False after an error
-static bool rewrite_enum_from(Typer *typer, AstFunctionCall *call) {
+// Rewrites E.f(...) of a @static function f of every enum, of 'extend enum E { ... }', as f<E>(...), e.g Color.from(n) is
+// from<Color>(n). An enum's own value or static function of that name comes first. False after an error
+static bool rewrite_enum_static_call(Typer *typer, AstFunctionCall *call) {
     AstMemberAccess *ma = (AstMemberAccess *)call->expression;
-    if (!is_literal_identifier(ma->right) || strcmp(((AstLiteral *)ma->right)->as.value.identifier.name, "from") != 0) return true;
+    if (!is_literal_identifier(ma->right)) return true;
+    char *name = ((AstLiteral *)ma->right)->as.value.identifier.name;
 
     // The enum by its name, e.g Color, or with its namespace, e.g game.Color
     AstIdentifier *named = NULL;
@@ -7113,19 +7135,13 @@ static bool rewrite_enum_from(Typer *typer, AstFunctionCall *call) {
     if (!check_declaration_of(typer, named)) return false;
     Type *enum_type = named->type;
     if (enum_type == NULL || enum_type->kind != TYPE_ENUM) return true;
+    if (find_enum_member(((TypeEnum *)enum_type)->node, name) || find_type_static(typer, enum_type, name)) return true;
+    AstFunctionDefn *func = find_enum_static(typer, (TypeEnum *)enum_type, name);
+    if (func == NULL) return true;
 
-    AstFile *any_file = typer->parser->any_file;
-    AstIdentifier *function = any_file ? find_identifier_in_scope(any_file->scope, "enumFromNumber") : NULL;
-    if (function == NULL) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)call, "Compiler Error: enumFromNumber of the prelude wasn't found");
-        return false;
-    }
-    if (call->arguments.count != 1) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)call, "%s.from takes one number, e.g %s.from(n)", type_to_str(enum_type), type_to_str(enum_type));
-        return false;
-    }
     index_identifier_use((Ast *)ma->left, named);
-    call->expression = (AstExpr *)make_resolved_identifier_literal(typer, function, (Ast *)ma);
+    index_identifier_use((Ast *)ma->right, func->identifier);
+    call->expression = (AstExpr *)make_resolved_identifier_literal(typer, func->identifier, (Ast *)ma);
     call->type_args  = da_init(1, sizeof(Type *));
     da_append(&call->type_args, enum_type);
     return true;
@@ -7229,7 +7245,7 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
     }
 
     // Color.from(n): the value of the enum with the number, or empty. It is the call enumFromNumber<Color>(n) of the prelude
-    if (call->expression->head.kind == AST_MEMBER_ACCESS && !rewrite_enum_from(typer, call)) return NULL;
+    if (call->expression->head.kind == AST_MEMBER_ACCESS && !rewrite_enum_static_call(typer, call)) return NULL;
 
     // x.hash() of a struct without a method hash: made of the hashes of its members
     if (call->expression->head.kind == AST_MEMBER_ACCESS) {
@@ -8726,21 +8742,7 @@ Type *check_enum_values(Typer *typer, AstEnum *ast_enum) {
             return NULL;
         }
 
-        if (strcmp(etor->name, "count") == 0) {
-            Ast *site = (Ast *) etor->expr;
-            if (!site) site = (Ast *) etor;
-            report_error_ast(typer->parser, LABEL_ERROR, site, "Enum value 'count' is reserved for the number of enum values contained in the enum definition");
-            report_error_ast(typer->parser, LABEL_NOTE, NULL, "If you are trying to do C-style count to get the number of enum values, simply use %s.count", ast_enum->identifier->name);
-            return NULL;
-        }
-        if (strcmp(etor->name, "names") == 0) {
-            Ast *site = (Ast *) etor->expr;
-            if (!site) site = (Ast *) etor;
-            report_error_ast(typer->parser, LABEL_ERROR, site, "Enum value 'names' is reserved for the list of enum value names");
-            report_error_ast(typer->parser, LABEL_HINT, NULL, "Please pick a different name for the enum value");
-            return NULL;
-        }
-
+        // A value may be named like what every enum has, e.g count: the enum's own value comes first, see extend enum E
         etor->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
     }
 
@@ -8751,20 +8753,6 @@ Type *check_enum_values(Typer *typer, AstEnum *ast_enum) {
     ast_enum->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
 
     return (Type *)enum_defn;
-}
-
-AstIdentifier *get_static_enum_member(TypeEnum *enum_defn, char *name) {
-    if (strcmp(name, "count") == 0) {
-        return enum_defn->count;
-    }
-    if (strcmp(name, "names") == 0) {
-        return enum_defn->names;
-    }
-    if (strcmp(name, "values") == 0) {
-        return enum_defn->values;
-    }
-
-    return NULL;
 }
 
 AstEnumerator *find_enum_member(AstEnum *enum_defn, char *name) {
@@ -8816,15 +8804,6 @@ Type *check_enum_literal(Typer *typer, AstEnumLiteral *literal, Type *lhs_type) 
     TypeEnum *enum_defn = (TypeEnum *)(lhs_type);
     char     *enum_name = literal->identifier->name;
 
-
-    // Try get a static enum member
-    // @EnumRefactor @Cleanup: I think we want enum definitions to have a proper scope. All the enum values
-    //           could just be constant struct members
-    AstIdentifier *static_member = get_static_enum_member(enum_defn, enum_name);
-    if (static_member) {
-        literal->enum_member = (AstEnumerator *) static_member;
-        return static_member->type;
-    }
 
     AstEnumerator *found = find_enum_member(enum_defn->node, enum_name);
     if (!found) {
@@ -10237,17 +10216,12 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
             if (rhs->head.kind == AST_LITERAL && ((AstLiteral *)(rhs))->kind == LITERAL_IDENTIFIER) {
                 char *name = ((AstLiteral *)(rhs))->as.value.identifier.name;
 
-                // Try get one of the static members on type enum
-                // @EnumRefactor
-                AstIdentifier *static_member = get_static_enum_member(enum_defn, name);
-                if (static_member) {
-                    ma->access_kind = MEMBER_ACCESS_ENUM_MEMBER;
-                    ma->enum_member = (AstEnumerator *) static_member;
-                    return static_member->type;
-                }
-
-                // Normal case
                 AstEnumerator *enum_member = find_enum_member(enum_defn->node, name);
+
+                // A @static function of every enum without parameters, read as a constant, e.g Color.names
+                AstFunctionDefn *enum_static = enum_member ? NULL : find_enum_static(typer, enum_defn, name);
+                if (enum_static) return read_enum_static(typer, ma, enum_static, enum_defn);
+
                 if (!enum_member) {
                     report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(rhs), "%s is not a member of enum %s", name, enum_defn->identifier->name);
                     report_error_ast(typer->parser, LABEL_NOTE, (Ast *)(enum_defn), "Here is the definition of %s", enum_defn->identifier->name);
@@ -11351,7 +11325,12 @@ static Type *check_run(Typer *typer, AstRun *run) {
         run->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
     }
+    return run_and_keep_value(typer, run, type);
+}
 
+// Runs the thunk of the eval, which gives a value of the type, and keeps the value: a literal in the replacement, or
+// what it points to too in run->value
+static Type *run_and_keep_value(Typer *typer, AstRun *run, Type *type) {
     // A number, a bool or a string is a literal; any other value is copied out with what it points to (run_bake)
     bool literal_value = is_runnable_result(type);
     uint8_t out[16] = {0};
@@ -11408,6 +11387,52 @@ static Type *check_run(Typer *typer, AstRun *run) {
     literal->head.type = type;
     run->head.replacement = (AstExpr *)literal;
     return type;
+}
+
+// The @static function of every enum of that name, of 'extend enum E { ... }', or NULL
+static AstFunctionDefn *find_enum_static(Typer *typer, TypeEnum *enum_type, char *name) {
+    (void)enum_type;
+    DynamicArray *statics = &typer->parser->enum_statics;
+    for (int i = 0; i < statics->count; i++) {
+        AstFunctionDefn *func = ((AstFunctionDefn **)statics->items)[i];
+        if (strcmp(func->identifier->name, name) == 0) return func;
+    }
+    return NULL;
+}
+
+// E.f of a @static function f of every enum, without (): f<E>() runs while compiling and E.f is its value, a constant,
+// e.g Color.count, also as the size of an array: [Color.count]int. It runs once for each enum
+static Type *read_enum_static(Typer *typer, AstMemberAccess *ma, AstFunctionDefn *func, TypeEnum *enum_type) {
+    Parser *parser = typer->parser;
+    index_identifier_use((Ast *)ma->right, func->identifier);
+    if (func->parameters.count > 0) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ma->right, "%s takes arguments, so it is called, e.g %s.%s(...)", func->identifier->name, type_to_str((Type *)enum_type), func->identifier->name);
+        return NULL;
+    }
+    DynamicArray type_args = da_init(1, sizeof(Type *));
+    Type *arg = (Type *)enum_type;
+    da_append(&type_args, arg);
+    AstFunctionDefn *instance = instantiate_generic_function(typer, func, type_args, (Ast *)ma);
+    if (instance == NULL) return NULL;
+
+    // One run for each enum, kept with the instance
+    if (instance->enum_static_value == NULL) {
+        Type *type = instance->return_types.count > 0 ? ((Type **)instance->return_types.items)[0] : NULL;
+        if (type == NULL || type->kind == TYPE_VOID) {
+            report_error_ast(parser, LABEL_ERROR, (Ast *)ma->right, "%s gives no value, so it can't be read like a constant", func->identifier->name);
+            return NULL;
+        }
+        AstRun *run = ast_allocate(parser, sizeof(AstRun));
+        run->head.head      = ma->head.head;
+        run->head.head.kind = AST_RUN;
+        run->thunk          = instance;
+        if (!run_and_keep_value(typer, run, type)) return NULL;
+        if (!run->head.type) run->head.type = type;
+        instance->enum_static_value = run;
+    }
+    AstRun *run = instance->enum_static_value;
+    ma->head.replacement = run->head.replacement ? run->head.replacement : (AstExpr *)run;
+    return run->head.replacement ? run->head.replacement->type : run->head.type;
 }
 
 // A number written in the program, e.g 2, 2.5 or -4.0

@@ -1,0 +1,39 @@
+// extend enum E { ... }: @static functions of every enum, with E the enum. The prelude gives count, names, values and
+// from this way (std/prelude/any.sd). One without parameters is read like a constant, and runs while compiling
+use fmt;
+
+Color :: enum { red, green, blue }
+Size :: enum { small = 1, large = 10 }
+Tally :: enum { count, other }   // A value named count is the enum's own
+
+extend enum E {
+    // The biggest number of a value
+    @static biggest :: () -> i64 {
+        most: i64 = 0;
+        for v in E.type.values {
+            if v.value > most { most = v.value; }
+        }
+        return most;
+    }
+
+    // The name of the type, e.g "Color"
+    @static typeName :: () -> string { return E.type.name; }
+
+    // The value at the place, e.g Color.at(1) is .green
+    @static at :: (index: i64) -> E { return E.values[index]; }
+}
+
+main :: () {
+    assert(Color.count == 3 && Color.names[1] == "green" && Color.values[2] == .blue);
+    assert(Color.from(2) == Color.blue && Color.from(9) == null);
+
+    assert(Color.biggest == 2 && Size.biggest == 10);
+    assert(Color.typeName == "Color" && Size.typeName == "Size");
+    assert(Size.at(1) == .large);
+
+    lookup: [Size.biggest]int;   // A constant, so the size of an array
+    assert(lookup.count == 10);
+
+    assert(Tally.count == .count && Tally.names.count == 2);
+    print("extend enum: ok\n");
+}

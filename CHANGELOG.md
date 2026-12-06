@@ -4,6 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `extend enum E { @static ... }` gives static functions to every enum, with `E` the enum. `count`, `names`, `values` and
+  `from(n)` are written this way in `std/prelude/any.sd` now, instead of in the compiler. A static function without
+  parameters is read like a constant, e.g `Color.names`, and runs while compiling, so `[Color.count]int` still works.
+  An enum may have values named `count` or `names` now: its own value comes first
 * `insertcode text` puts code where it is written, from a string known while compiling, e.g
   `describe :: () -> string { insertcode eval describer(Player.type); }` or `x := insertcode "a + b";`. It is checked like
   code written there. Every piece is written to `build/generated.sd` under a comment with the file, line and function

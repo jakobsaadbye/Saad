@@ -438,6 +438,7 @@ typedef enum CallingConv {
 typedef struct AstFunctionDefn {
     AstExpr         head;
     AstIdentifier  *identifier;
+    struct AstRun  *enum_static_value; // An instance of a @static function of every enum read like a constant, e.g Color.names: its value
     Token           method_token;  // set if its a method
     Token           paren_start_token;
     AstIdentifier  *receiver;   // set if its a method and is just a short-hand for the 0'th parameter
@@ -514,6 +515,7 @@ typedef struct AstExtend {
     Token        extend_token;
     bool         is_slice;           // extend []T { ... }: methods of slices, with self a []T by value
     bool         is_flags;           // extend enumflags F { ... }: methods of all enum flags, with self an F by value
+    bool         is_enum;            // extend enum E { ... }: @static functions of every enum, e.g Color.names, see enum_statics of Parser
     int          implements_token_index; // The first type of @implements(...) before it, or 0
     Token        implements_at;
     AstFile     *file;
@@ -963,9 +965,6 @@ typedef struct TypeEnum {
     TypeStruct    *method_holder; // Holds the methods declared on the enum. See method_holder_of() in typer.c
 
     // Static enum definition members
-    AstIdentifier *count;
-    AstIdentifier *names;
-    AstIdentifier *values;
     char          *qualified_name; // The name with the namespace e.g "raylib.KeyboardKey"
     char          *local_identity; // Declared in a function: what tells it apart from other types with its name, see local_identity_of()
 } TypeEnum;

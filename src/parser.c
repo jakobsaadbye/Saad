@@ -150,6 +150,17 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
         extend->is_flags  = true;
         extend->type_name = "enumflags";
     }
+    else if (first.type == TOKEN_ENUM && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER) {
+        // @static functions of every enum, e.g extend enum E { @static names :: () -> []string {...} }: E is a type parameter
+        Token param_token = peek_token(parser, 1);
+        eat_token(parser);
+        extend->type_token_index = parser->current_token_index;
+        eat_token(parser);
+        AstIdentifier *param = make_identifier_from_token(parser, param_token, NULL);
+        da_append(&extend->type_params, param);
+        extend->is_enum   = true;
+        extend->type_name = "enum";
+    }
     else if (first.type == TOKEN_LITERAL_IDENTIFIER) {
         // A name, maybe dotted and maybe generic, e.g Grid<T: Printable>. The angle brackets name type parameters
         char *name = first.as_value.value.identifier.name;
@@ -197,6 +208,11 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
                 AstExpr *value = ((AstExpr **)decl->values.items)[0];
                 is_method = value->head.kind == AST_FUNCTION_DEFN && (((AstFunctionDefn *)value)->extend_of == extend || ((AstFunctionDefn *)value)->static_of == extend);
             }
+        }
+        if (is_method && extend->is_enum && ((AstFunctionDefn *)((AstExpr **)((AstDeclaration *)stmt)->values.items)[0])->static_of != extend) {
+            report_error_ast(parser, LABEL_ERROR, stmt, "An extend enum block has only @static functions so far, e.g @static names :: () -> []string { ... }");
+            parser->current_extend = NULL;
+            return NULL;
         }
         if (!is_method) {
             report_error_ast(parser, LABEL_ERROR, stmt, "An extend block has only methods, e.g length :: () -> f64 { ... }");
@@ -2987,7 +3003,7 @@ bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
     return true;
 }
 
-// Makes the type of an enum, with its static members count, names and values
+// Makes the type of an enum. What every enum has, e.g Color.names, is in 'extend enum E' of std/prelude/any.sd
 TypeEnum *make_enum_type(Parser *parser, AstEnum *ast_enum, AstIdentifier *ident) {
     TypeEnum *type_enum        = type_alloc(&parser->type_table, sizeof(TypeEnum));
     type_enum->head.head.kind  = AST_TYPE;
@@ -3000,12 +3016,6 @@ TypeEnum *make_enum_type(Parser *parser, AstEnum *ast_enum, AstIdentifier *ident
     type_enum->identifier      = ast_enum->identifier;
     type_enum->backing_type    = primitive_type(PRIMITIVE_INT); // @Improvement - Support for having a backing integer type
 
-    type_enum->count = generate_identifier(parser, "count", primitive_type(PRIMITIVE_I64), IDENTIFIER_IS_CONSTANT);
-    type_enum->count->decl = (AstDeclaration *) ast_enum;
-    type_enum->names = generate_identifier(parser, "names", (Type *) generate_slice_of(parser, (Type *) type_defn_string), IDENTIFIER_IS_CONSTANT);
-    type_enum->names->decl = (AstDeclaration *) ast_enum;
-    type_enum->values = generate_identifier(parser, "values", (Type *) generate_slice_of(parser, (Type *) type_enum), IDENTIFIER_IS_CONSTANT);
-    type_enum->values->decl = (AstDeclaration *) ast_enum;
     type_enum->qualified_name = ast_enum->is_anonymous ? NULL : qualified_name(parser, ident->name);
     type_enum->local_identity = ast_enum->is_anonymous ? NULL : local_identity_of(parser, ident->name);
 

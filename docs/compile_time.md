@@ -247,8 +247,10 @@ extend User {
   sb := newStringBuilder();
   ...
   ```
-* `extend enum E { ... }` is a new kind of extend block (like `extend enumflags F`): its functions are added to every
-  enum, with `E` the enum. It is what moves `count`, `names` and `values` out of the compiler.
+* **Done:** `extend enum E { ... }` (like `extend enumflags F`) gives `@static` functions to every enum, with `E` the
+  enum. `count`, `names`, `values` and `from` are written this way in `std/prelude/any.sd` now, and the compiler's code
+  for them is gone. One without parameters is read like a constant, e.g `Color.names`: it runs while compiling, once
+  for each enum, so `[Color.count]int` is an array. See [enums](enums.md).
 
 ## 5. `Code` values
 
@@ -398,8 +400,8 @@ What it is for:
   Buffer :: eval if BIG then typeInfo<[4096]u8>() else typeInfo<[256]u8>();
   ```
 
-* **Tables of a type,** e.g the names of an enum: `@static names :: eval namesOf(E);` instead of the compiler making
-  `Color.names` itself.
+* **Tables of a type,** e.g the names of an enum: `extend enum E { @static names :: () -> []string { ... } }` instead
+  of the compiler making `Color.names` itself (done, in `std/prelude/any.sd`).
 
 ### What can be simplified
 
@@ -411,7 +413,7 @@ What it is for:
 | The Postgres generator, a program you run by hand | `eval generator.run();` in the build |
 | `web/html` parsing templates when the program starts | Parsed while compiling; the program doesn't need the files |
 
-**With types as values and `insertcode`** (the table below): the default `hash`, `count`/`names`/`values` of enums, the
+**With types as values and `insertcode`** (the table below): the default `hash`, the
 text of `assert`, the format check of `print`, the lazy right side of `??`, `attributedFunctionList`, and the
 reflection that `json` and `dbms` do when the program runs, which can become code generated for each type.
 
@@ -420,7 +422,7 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | Special case today | Where | Becomes |
 | --- | --- | --- |
 | The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
-| `E.count`, `E.names`, `E.values` of an enum | `src/typer.c` and `src/ir_lower.c` (static enum members) | `extend enum E` with `eval` |
+| ~~`E.count`, `E.names`, `E.values`, `E.from(n)` of an enum~~ | ~~`src/typer.c` and `src/ir_lower.c`~~ | Done: `extend enum E` in `std/prelude/any.sd` |
 | The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `#code` parameter |
 | Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
 | `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `#code` parameter |
@@ -459,9 +461,9 @@ Some special cases are better done without compile-time code, as interfaces of t
 4. **Partly done:** `insertcode text` of a string known while compiling, as statements in a function and as an
    expression. The code is checked where it is written, and written to `build/generated.sd` under the file, line and
    function of its `insertcode` and the `eval` that made it. Errors in it point into `generated.sd`, with a note at the
-   `insertcode`. Still to do: `insertcode` of declarations (at the top of a file and in a struct), a debugger stepping through
-   `generated.sd` (for now it shows the line of the `insertcode`), and `extend enum E`. Then move the default `hash` and
-   `count`/`names`/`values` out.
+   `insertcode`. Still to do: `insertcode` of declarations (at the top of a file and in a struct), and a debugger stepping through
+   `generated.sd` (for now it shows the line of the `insertcode`). Then move the default `hash` out. Done:
+   `extend enum E`, and with it `count`/`names`/`values`/`from` of enums are library code.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
 6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.
 

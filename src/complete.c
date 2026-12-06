@@ -706,6 +706,18 @@ static void add_type_members(Type *type, DynamicArray *seen) {
     }
 }
 
+// The text with the type parameter E of 'extend enum E' written as the enum, e.g []Color of []E
+static char *with_enum_name(const char *text, const char *name) {
+    StringBuilder sb = sb_init(64);
+    for (int i = 0; text[i]; i++) {
+        bool word_start = i == 0 || !(isalnum((unsigned char)text[i - 1]) || text[i - 1] == '_');
+        bool word_end   = !(isalnum((unsigned char)text[i + 1]) || text[i + 1] == '_');
+        if (text[i] == 'E' && word_start && word_end) sb_append(&sb, "%s", name);
+        else sb_append(&sb, "%c", text[i]);
+    }
+    return sb_to_string(&sb);
+}
+
 // Writing a type by its name, e.g the values of an enum, the variants of a union or the constants of a struct
 static void add_static_members(AstIdentifier *type_name) {
     DynamicArray seen = da_init(32, sizeof(char *));
@@ -720,16 +732,29 @@ static void add_static_members(AstIdentifier *type_name) {
             add_item(etor->name, "enumMember", value, NULL);
         }
 
-        // What every enum has, see get_static_enum_member() and rewrite_enum_from() in typer.c
+        // What every enum has, the @static functions of 'extend enum E' of std/prelude/any.sd, with E the enum. One without
+        // parameters is read like a constant, e.g Color.names
         char *name = type_to_str(type);
-        char detail[160];
-        add_item("count", "constant", "i64", "The number of values");
-        snprintf(detail, sizeof(detail), "[]string");
-        add_item("names", "constant", detail, "The names of the values, in the order they are declared");
-        snprintf(detail, sizeof(detail), "[]%s", name);
-        add_item("values", "constant", detail, "The values, in the order they are declared");
-        snprintf(detail, sizeof(detail), "(n: int) -> ?%s", name);
-        add_item("from", "function", detail, "The value with the number, or empty when no value has it, e.g E.from(n) ?? .first");
+        DynamicArray *statics = &completing_typer->parser->enum_statics;
+        for (int i = 0; i < statics->count; i++) {
+            AstFunctionDefn *func = ((AstFunctionDefn **)statics->items)[i];
+            if (find_enum_member(node, func->identifier->name) || already_added(&seen, func->identifier->name)) continue;
+            Type *result = func->return_types.count > 0 ? ((Type **)func->return_types.items)[0] : NULL;
+            StringBuilder sb = sb_init(64);
+            if (func->parameters.count > 0) {
+                sb_append(&sb, "(");
+                for (int j = 0; j < func->parameters.count; j++) {
+                    AstIdentifier *param = ((AstIdentifier **)func->parameters.items)[j];
+                    sb_append(&sb, "%s%s: %s", j ? ", " : "", param->name, param->type ? type_to_str(param->type) : "?");
+                }
+                sb_append(&sb, ") -> ");
+            }
+            sb_append(&sb, "%s", result ? type_to_str(result) : "void");
+            char *detail = with_enum_name(sb_to_string(&sb), name);
+            char *doc = func->identifier->head.file ? doc_comment(func->identifier->head.file, func->identifier->head.start.line) : NULL;
+            if (func->parameters.count > 0) item_parameters = func->parameters.count;
+            add_item(func->identifier->name, func->parameters.count > 0 ? "function" : "constant", detail, doc);
+        }
     }
     if (type->kind == TYPE_STRUCT) {
         AstStruct *node = ((TypeStruct *)type)->node;

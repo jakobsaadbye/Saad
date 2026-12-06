@@ -511,17 +511,40 @@ flagNames :: method (type: *TypeEnum, value: i64) -> ([..]string, bool) {
     return names, rest == 0;
 }
 
-// The value of the enum E with the number, or empty when it has none, e.g Color.from(n), which the compiler makes a call of
-// this. For an enum flags, any combination of its flags. A cast, e.g n as Color, throws a Panic instead
-enumFromNumber :: <E>(number: i64) -> ?E {
-    probe: E;
-    boxed: any = probe;
-    info := boxed.type.asEnum();
-    flags: i64 = 0;
-    for v in info.values {
-        if v.value == number { return number as E; }
-        flags = flags | v.value;
+//
+// What every enum has, e.g Color.count, Color.names and Color.from(n). A @static function without parameters is read
+// like a constant, e.g Color.names: it runs while compiling, once for each enum, so [Color.count]int is an array. An enum
+// with a value or a static function of the same name uses its own
+//
+
+extend enum E {
+    // The number of values
+    @static count :: () -> i64 { return E.type.values.count; }
+
+    // The names of the values, in the order they are declared
+    @static names :: () -> []string {
+        names: [..]string;
+        for v in E.type.values { names.add(v.name); }
+        return names;
     }
-    if info.isFlags() && (number & ~flags) == 0 { return number as E; }
-    return null;
+
+    // The values, in the order they are declared
+    @static values :: () -> []E {
+        values: [..]E;
+        for v in E.type.values { values.add(v.value as E); }
+        return values;
+    }
+
+    // The value with the number, or empty when no value has it, e.g Color.from(n) ?? .red. For an enum flags, any
+    // combination of its flags. A cast, e.g n as Color, throws a Panic instead
+    @static from :: (number: i64) -> ?E {
+        info := E.type;
+        flags: i64 = 0;
+        for v in info.values {
+            if v.value == number { return number as E; }
+            flags = flags | v.value;
+        }
+        if info.isFlags() && (number & ~flags) == 0 { return number as E; }
+        return null;
+    }
 }

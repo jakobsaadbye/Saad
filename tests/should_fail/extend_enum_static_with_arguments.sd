@@ -1,0 +1,6 @@
+// expect-error: from takes arguments, so it is called, e.g Color.from(...)
+Color :: enum { red, green }
+
+main :: () {
+    f := Color.from;
+}

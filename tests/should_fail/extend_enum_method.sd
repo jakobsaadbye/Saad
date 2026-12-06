@@ -1,0 +1,7 @@
+// expect-error: An extend enum block has only @static functions so far
+extend enum E {
+    describe :: () -> string { return "e"; }
+}
+
+main :: () {
+}
