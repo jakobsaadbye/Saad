@@ -656,6 +656,10 @@ static LLVMValueRef llvm_data(LlvmEmitter *e, IrGlobal *global, LLVMTypeRef *typ
         }
         if (r < count) {
             values[parts] = e->globals[relocs[r].target];
+            if (values[parts] && relocs[r].addend) {
+                LLVMValueRef index = LLVMConstInt(LLVMInt64TypeInContext(e->context), (unsigned long long) relocs[r].addend, true);
+                values[parts] = LLVMConstGEP2(LLVMInt8TypeInContext(e->context), values[parts], &index, 1);
+            }
             types[parts]  = e->types[IR_PTR];
             parts++;
             at = relocs[r].offset + 8;

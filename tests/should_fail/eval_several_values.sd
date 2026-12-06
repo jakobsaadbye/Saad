@@ -1,0 +1,8 @@
+// expect-error: A lambda of one expression gives one value
+pair :: () -> int, int {
+    return 1, 2;
+}
+
+P :: eval pair();
+
+main :: () {}

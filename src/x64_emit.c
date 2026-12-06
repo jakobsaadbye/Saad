@@ -1199,8 +1199,12 @@ static void x64_emit_global_data(X64Emitter *x, IrGlobal *global) {
         // A relocation at this offset?
         if (next_reloc < reloc_count && relocs[next_reloc].offset == offset) {
             int target = x64_global_symbol(x, relocs[next_reloc].target);
-            asm_data_address(&x->as, target);
-            if (x->dump) sb_append(sb, "\tdq $%s\n", x->obj->symbols[target].name);
+            int64_t addend = relocs[next_reloc].addend;
+            asm_data_address_plus(&x->as, target, addend);
+            if (x->dump) {
+                if (addend) sb_append(sb, "\tdq $%s+%lld\n", x->obj->symbols[target].name, (long long) addend);
+                else        sb_append(sb, "\tdq $%s\n", x->obj->symbols[target].name);
+            }
             offset += 8;
             continue;
         }

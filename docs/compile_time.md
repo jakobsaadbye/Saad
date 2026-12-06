@@ -1,0 +1,263 @@
+# Compile-time execution
+
+**Status:** `eval ...` works for any value and any code (steps 1 and 2 below). The rest is a design. `#if` (see
+`docs/compile_time_if.md`) was the first compile-time feature.
+
+The compile-time built-ins are written like calls, so it is plain where the compiler does something while compiling.
+One rule decides how each is spelled:
+
+* **A keyword computes a value:** `eval expr` runs code while compiling and is its value, like any expression.
+* **`#` changes the code that is compiled:** `#if` picks code, `#insert(...)` adds code, `#type(...)` makes a type from
+  a value. These read differently on purpose, as what follows them isn't ordinary code.
+
+The goal: any Saad code can run while the program is compiled, can treat types as values, and can produce code. With
+that, things the compiler does by hand today become library code: the default `hash` of a struct, `count`, `names` and
+`values` of an enum, the text of an `assert`'s condition, the check of a format string, the lazy right side of `??`.
+
+```odin
+// A table computed while compiling, stored in the program's data
+SIN_TABLE :: eval makeSinTable(256);
+
+// Code made from a type: the hash of each member, combined
+hashOf :: (#T: Type) -> string {
+    sb := newStringBuilder();
+    sb.append("h: u64 = 0;\n");
+    for m in T.asStruct().members {
+        sb.append("h = hashCombine(h, self.%.hash());\n", m.name);
+    }
+    sb.append("return h;");
+    return sb.toString();
+}
+
+Hashable :: interface {
+    hash :: () -> u64 { #insert(eval hashOf(Self)); }
+}
+```
+
+## The pieces
+
+Five features, each useful by itself, in the order they can be built:
+
+| Feature | What it gives | Written |
+| --- | --- | --- |
+| `eval` | Calls code while compiling, and keeps its result as a constant | `N :: eval f(x);`, `eval { ... }` |
+| Types as values | A type name where a value is wanted is its descriptor, a `*Type`, also while compiling | `t := Vector2;`, `T.asStruct().members` |
+| Compile-time parameters | A parameter whose value is known while compiling: the function is made for each value, like a generic for each type | `(#n: int)`, `(#T: Type)` |
+| `#insert` | Code from a string (later from a `Code` value) where it is written | `#insert("x := 1;");` |
+| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: #code T)`, `#insert(b)` |
+
+## 1. `eval`
+
+`eval expr` runs `expr` while compiling. Its value becomes a constant of the program, as if it was written there.
+`eval` binds like a unary operator, e.g `-`: `eval fib(15) + 1` is `(eval fib(15)) + 1`, and `eval (a + b)` evaluates
+the sum. `eval { ... }` runs a block.
+
+```odin
+SIN_TABLE :: eval makeSinTable(256);         // [256]f32 in the data of the program
+VERSION   :: eval readFile("VERSION").trim(); // a string read at build time
+PRIMES    :: eval primesBelow(1000);         // [..]int: a slice of the data
+
+makeSinTable :: (#n: int) -> [n]f32 {
+    table: [n]f32;
+    for i in 0..n { table[i] = sin(i as f32 / n * TAU); }
+    return table;
+}
+```
+
+* **Where:** wherever a constant can be: the value of a `::` declaration, a default value of a parameter, the size of
+  an array, a case of a `switch`, an argument for a compile-time parameter.
+* **Its value:** any value. A number, a `bool` or a string becomes a literal, so it also works as the size of an array
+  or a case of a `switch`. Any other value (a struct, a fixed array, a slice, a list, a map, a pointer, an optional, a
+  union, a function, an interface value) is copied out of the interpreter with everything it points to, by its type,
+  into the data of the program. So an `eval` can build a list of strings or a linked list on the heap and return it:
+
+  ```odin
+  NAMES :: eval loadNames("names.txt");   // [..]string, its strings and its elements in the data
+  ```
+
+  * A pointer to a variable, a function, the descriptor of a type or the table of an interface points to the same in
+    the program.
+  * A pointer to memory that doesn't last, e.g to a local variable of the `eval`, is an error.
+  * The value is in data the program can write to. A list from an `eval` can grow and be freed as usual: its allocator
+    is `RunData` (`std/prelude/allocator.sd`), which copies it to the heap when it grows. Changing an element of a
+    copy changes the constant, like for a slice.
+* **`eval ...` at the top of a file**, e.g `eval checkTables();`, runs for what it does: checks, writing a generated
+  file, printing during the build. `eval { ... }` runs a block, at the top of a file or in a function. Its errors are
+  errors of the build.
+* **What it can call:** any function of the program and the standard library, also generic ones, also methods. A
+  `eval` can't use the global variables of the program as they are when it runs: it starts with their initial values.
+* **Foreign functions:** any C function, e.g `printf`, `fopen` or `system`, called directly by the compiler. A function
+  of a library, e.g in `extern "libraylib.so" { ... }`, loads the library while compiling. A function that can't be
+  found is an error when it is called.
+* **Files:** a relative path is from the folder of the main file, where the compiler works.
+* **Errors:** a `panic`, a failed `assert` or an error an `eval` throws is a compile error at the `eval`, with the stack
+  of the calls that were running. An `eval` that runs longer than a limit (10 s by default, `--run-timeout`) stops with
+  an error, also in the language server.
+* **Order:** an `eval` is run when its value is needed, after the declarations it uses are checked. An `eval` that needs
+  its own value, e.g `A :: eval f();` where `f` uses `A`, is an error that shows the cycle.
+
+### How it runs
+
+The IR (`src/ir.h`) was made for this: it is the input of every backend, "later ... the compile-time interpreter".
+`eval` is an interpreter of the IR, `src/ir_interp.c`:
+
+* The functions an `eval` calls are lowered to IR when it needs them, the same lowering the backends get, so a function
+  does the same while compiling and when the program runs.
+* Memory is one block of the interpreter, laid out like the target (sizes, alignment and pointers of x64), so the
+  result can be copied into the data of the program as it is, and a cross build computes what the target would.
+* The registers of a function are an array of 64-bit values; the operations of the IR (about 80) are a `switch`.
+  Fast enough for tables and code generation; a JIT through the x64 backend is a later option, not a requirement.
+* A call of a C function is made by the compiler itself (no libffi): the integers and pointers go in their registers
+  and the floats in theirs, which fits a function of up to 6 integers and 8 floats on Linux and macOS. More than that,
+  floats on Windows and structs passed by value are an error for now.
+* The blocks of memory that `malloc`, `realloc` and `mmap` give are kept track of, so a pointer of the value can be
+  followed into the block it points into.
+
+## 2. Types as values
+
+The descriptors of reflection (`std/prelude/runtime.sd`, `docs/reflection.md`) are the values of types: a `*Type` has
+the kind, size, members, attributes and enum values of a type. A program has them when it runs, through `typeInfo<T>()`
+and `any`. Two things are new: a type name where a value is wanted is its descriptor, and descriptors exist while
+compiling.
+
+```odin
+t := Vector2;                           // the same as typeInfo<Vector2>(): a *Type
+t.size;                                 // 8
+for m in t.asStruct().members { ... }   // name, type, offset, attributes of each member
+t.is<Vector2>();                        // true
+```
+
+* **A value as a type:** `#type expr` uses a `*Type` that is known while compiling as a type, e.g
+  `buffer: #type(if BIG then [4096]u8 else [256]u8);`.
+* `*Type` values are compared with `==` (one descriptor per type); a `switch` on them is a `switch` on types.
+* While compiling, a `*Type` points to the compiler's own type, so `#type` and `#insert` see exactly the type the
+  program has. When the program runs, it is the descriptor it has today.
+
+## 3. Compile-time parameters
+
+A parameter written `#name: T` takes a value that is known while compiling. The function is made for each value it is
+called with, like a generic function is made for each type. In its body, the parameter is a constant.
+
+```odin
+repeat :: (#n: int, s: string) -> string { ... }       // repeat(3, "ab"): a function made for 3
+Matrix :: struct (#R: int, #C: int) { cells: [R * C]f32; }
+identity :: (#N: int) -> Matrix(N, N) { ... }
+```
+
+* `#T: Type` is a type parameter (`Type` there means "a type"; in the body, `T` is the type, and its descriptor where a
+  value is wanted): `max :: <T>(a: T, b: T) -> T` is the same as `max :: (#T: Type, a: T, b: T) -> T`
+  with `T` inferred. `<T>` stays as the short way to write it; the compiler has one kind of thing to make instances of.
+* An argument for it must be known while compiling: a constant, or an `eval`.
+* `Self` in an interface's method with a body is a compile-time parameter of the method, so `eval hashOf(Self)` runs
+  once for each type that implements the interface.
+
+## 4. `#insert`
+
+`#insert(expr)` puts code where it is written. `expr` is a string known while compiling (usually an `eval ...`). It is
+parsed as statements in a function, as declarations at the top of a file or inside a struct, or as an expression where
+one is wanted.
+
+```odin
+Color :: enum { red, green, blue }
+
+// count, names and values of an enum, as library code instead of the compiler's
+extend enum E {
+    @static count  :: eval E.asEnum().values.count;
+    @static names  :: eval namesOf(E);       // [count]string
+}
+
+// A struct's own toJson, written from its members
+extend User {
+    toJson :: () -> string { #insert(eval jsonWriter(User)); }
+}
+```
+
+* The inserted code is checked where it is inserted, with the names seen there, like code written there. An error in
+  it shows the generated code, with the place of the `#insert` and of the `eval` that made it.
+* **All generated code is in one file you can read:** a build writes every `#insert` to `build/generated.sd`. Above
+  each piece is a comment with where it came from: the file and line of the `#insert`, its function, and the `eval` that
+  made it. An error in inserted code points into `generated.sd` (which an editor opens like any file), with a note at
+  the `#insert`. The debug information does the same, so a debugger steps through the generated code.
+
+  ```odin
+  // Generated by #insert at src/user.sd:14 in User.toJson
+  // from eval jsonWriter(User) at src/user.sd:14
+  sb := newStringBuilder();
+  ...
+  ```
+* `extend enum E { ... }` is a new kind of extend block (like `extend enumflags F`): its functions are added to every
+  enum, with `E` the enum. It is what moves `count`, `names` and `values` out of the compiler.
+
+## 5. `Code` values
+
+A parameter written `name: #code T` takes the code of its argument instead of its value. `#insert(name)` puts it where
+it is written, so it runs there, as often as it is inserted: zero times, once, or in a loop.
+
+```odin
+// ?? as library code: b only runs when a is empty
+operator ?? :: <T>(a: ?T, b: #code T) -> T {
+    if a.present { return a.item; }
+    return #insert(b);
+}
+
+// assert with the text of its condition, from its code
+assert :: (#code condition: bool) {
+    if !#insert(condition) { panic("Assertion failed: %", condition.text()); }
+}
+```
+
+* A function with a `#code` parameter is made for each call, like one with a compile-time parameter, so the inserted
+  code is checked in its function, and runs at full speed.
+* The inserted code sees the names of the place it was written (the caller), not of the function it is inserted in.
+* `code.text()` is the text it was written with; `code.tree()` is its tree, the one of expression trees
+  (`docs/expression_trees.md`). `Expr<F>` becomes a library type over `Code`.
+
+## What moves out of the compiler
+
+| Special case today | Where | Becomes |
+| --- | --- | --- |
+| The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `#insert(eval ...)` |
+| `E.count`, `E.names`, `E.values` of an enum | `src/typer.c` and `src/ir_lower.c` (static enum members) | `extend enum E` with `eval` |
+| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `#code` parameter |
+| Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
+| `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `#code` parameter |
+| The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |
+| Expression trees of short lambdas | `check_expression_tree` in `src/typer.c` | `Code` values; `Expr<F>` in the library |
+| Generics and their instances | `<T>` throughout | One kind of instance: compile-time parameters |
+
+## Not covered here
+
+Some special cases are better done without compile-time code, as interfaces of the library:
+
+* `c[k]`, `c[k] = v`, `[a, b, c]` and `for key, value in m` find methods by name (`index`, `indexRef`, `add`,
+  `reserve`, `set`). Interfaces `Indexable<K, V>`, `Buildable<T>` and `KeyValueIterable<K, V>`, like `Iterable<T>` for
+  `for x in c`, would replace the names.
+* The conversions of a `T` and of `null` to a `?T`.
+
+## Later
+
+* **A build program:** an `eval` that gets the declarations of the program as they are checked, and can add code, like
+  Jai's message loop. It needs everything above first.
+* **A JIT** of `eval` through the x64 backend, if the interpreter is too slow for real programs.
+
+## An order to build it in
+
+1. **Done:** the IR interpreter and `eval ...` of numbers, `bool` and strings. Still to do for it: a test where every
+   test program's `main` also runs in the interpreter, with the same output as the compiled program.
+2. **Done:** results of any type, copied into the data with what they point to. Any C function and library, `print`
+   and file reading in an `eval`. `eval ...` and `eval { ... }` at the top of a file.
+3. **Types as values while compiling:** a type name as its `*Type`, descriptors in the interpreter, `#type`.
+4. **`#insert` of strings,** and `extend enum E`. Move the default `hash` and `count`/`names`/`values` out.
+5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
+6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.
+
+Each step is a pull request with its tests, and each step that moves something out deletes the compiler's code for it.
+
+## Open
+
+* The syntax: `eval ...` is a keyword; `#insert(...)`, `#type(...)`, `#code` and `#name:` change the code and follow
+  `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
+  `$`, which Saad doesn't use yet.
+* Whether an `eval` may write files only into the build directory.
+* What the language server does with a slow `eval`: wait (with the time limit), or use the last result it had.
+* Caching the results of `eval` between builds, by the code of the functions it called and its arguments.

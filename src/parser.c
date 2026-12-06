@@ -1144,6 +1144,7 @@ AstDeclaration *add_union_member(Parser *parser, AstIdentifier *ident, Type *typ
 }
 
 static Ast *block_statement(Parser *parser, AstBlock *block);
+static AstExpr *parse_run(Parser *parser);
 
 AstBlock *parse_block(Parser *parser, AstBlock *inject_into_scope) {
     AstBlock *block;
@@ -1743,6 +1744,14 @@ Ast *parse_statement(Parser *parser) {
     else if (token.type == TOKEN_NAMESPACE) {
         report_error_token(parser, LABEL_ERROR, token, "The namespace of a file must be declared first in the file");
         return NULL;
+    }
+
+    else if (token.type == TOKEN_EVAL) {
+        // eval ... at the top of a file runs when the file is checked, for what it does. eval { ... } needs no ';'
+        AstRun *run = (AstRun *)(parse_run(parser));
+        stmt = (Ast *) run;
+        statement_ends_with_semicolon = !(run && !run->thunk->infer_return_type);
+        matched_a_statement = true;
     }
 
     else if (token.type == '#') {
@@ -5536,6 +5545,88 @@ static AstFunctionDefn *parse_short_lambda(Parser *parser) {
     return func_defn;
 }
 
+// eval expr: the expression as a function of no parameters, like the short lambda () => expr, which the typer runs
+static AstExpr *parse_run(Parser *parser) {
+    Token hash = peek_next_token(parser);
+    eat_token(parser);   // eval
+
+    AstFunctionDefn *func_defn = new_function_defn(parser);
+    func_defn->is_lambda         = true;
+    func_defn->is_short_lambda   = true;
+    func_defn->infer_return_type = true;
+    func_defn->type_params = da_init(1, sizeof(AstIdentifier *));
+    func_defn->instances   = da_init(1, sizeof(AstFunctionDefn *));
+
+    AstFunctionDefn *saved_function = parser->enclosing_function;
+    bool saved_header   = parser->inside_statement_header;
+    bool saved_argument = parser->inside_argument_list;
+    parser->enclosing_function      = func_defn;
+    parser->inside_statement_header = false;
+    parser->inside_argument_list    = false;
+
+    // eval { ... }: a block that runs for what it does, e.g a check, or writing a file
+    __typeof__(hash.end) end;
+    if (peek_next_token(parser).type == '{') {
+        func_defn->infer_return_type = false;
+        func_defn->body = parse_block(parser, NULL);
+        if (!func_defn->body) return NULL;
+        end = func_defn->body->head.end;
+    } else {
+    // eval binds like a unary operator: eval fib(15) + 1 is (eval fib(15)) + 1
+    func_defn->body = new_block(parser, BLOCK_IMPERATIVE);
+    AstExpr *expr = parse_expression(parser, get_operator_precedence(OP_UNARY_MINUS));
+    if (!expr) return NULL;
+    end = expr->head.end;
+
+    AstReturn *ast_return = ast_allocate(parser, sizeof(AstReturn));
+    ast_return->head.kind  = AST_RETURN;
+    ast_return->head.file  = parser->current_file;
+    ast_return->head.start = expr->head.start;
+    ast_return->head.end   = expr->head.end;
+    ast_return->values     = da_init(1, sizeof(AstExpr *));
+    da_append(&ast_return->values, expr);
+    ast_return->enclosing_function = func_defn;
+    da_append(&func_defn->body->statements, ast_return);
+    func_defn->body->head.start = expr->head.start;
+    func_defn->body->head.end   = expr->head.end;
+    close_block(parser);
+    }
+
+    parser->enclosing_function      = saved_function;
+    parser->inside_statement_header = saved_header;
+    parser->inside_argument_list    = saved_argument;
+
+    Type *void_type = primitive_type(PRIMITIVE_VOID);   // Set by the typer from the expression
+    da_append(&func_defn->return_types, void_type);
+
+    AstIdentifier *ident = make_identifier_from_string(parser, "eval", NULL);
+    ident->flags |= IDENTIFIER_IS_NAME_OF_FUNCTION;
+    func_defn->head.head.kind  = AST_FUNCTION_DEFN;
+    func_defn->head.head.file  = parser->current_file;
+    func_defn->head.head.start = hash.start;
+    func_defn->head.head.end   = end;
+    func_defn->identifier      = ident;
+    func_defn->calling_convention = CALLING_CONV_SAAD;
+
+    TypeFunction *func_type    = type_alloc(&parser->type_table, sizeof(TypeFunction));
+    func_type->head.head.kind  = AST_TYPE;
+    func_type->head.head.file  = parser->current_file;
+    func_type->head.head.start = hash.start;
+    func_type->head.head.end   = end;
+    func_type->head.kind       = TYPE_FUNCTION;
+    func_type->head.size       = 8;
+    func_type->node            = func_defn;
+    ident->type = (Type *)func_type;
+
+    AstRun *run = ast_allocate(parser, sizeof(AstRun));
+    run->head.head.kind  = AST_RUN;
+    run->head.head.file  = parser->current_file;
+    run->head.head.start = hash.start;
+    run->head.head.end   = end;
+    run->thunk           = func_defn;
+    return (AstExpr *)run;
+}
+
 // The name of an instance of a generic struct in an expression e.g the List<int> of List<int>.make(16). It is an identifier
 // that names an alias of the instance, which the compiler declares where it is used
 static AstExpr *parse_generic_instance_name(Parser *parser) {
@@ -5780,6 +5871,14 @@ AstExpr *parse_leaf(Parser *parser) {
         AstTypeof *ast_typeof = parse_typeof(parser);
         if (!ast_typeof) return NULL;
         return (AstExpr *)(ast_typeof);
+    }
+
+    if (t.type == TOKEN_EVAL) {
+        return parse_run(parser);
+    }
+    if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "run") == 0) {
+        report_error_token(parser, LABEL_ERROR, t, "#run is written eval now, e.g eval fibonacci(20)");
+        return NULL;
     }
 
     if (t.type == TOKEN_SIZEOF) {

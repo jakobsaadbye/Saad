@@ -1,0 +1,232 @@
+// eval expr of any value: structs, arrays, lists, maps, pointers, functions and interfaces are copied out of the
+// interpreter with what they point to, into the data of the program (see docs/compile_time.md). eval at the top of a
+// file runs for what it does. A relative path is from the folder of the main file
+use fmt;
+use os;
+use c;
+
+Point :: struct {
+    x: int;
+    y: int;
+}
+
+Node :: struct {
+    value: int;
+    next:  *Node;
+}
+
+Shape :: enum { circle, square }
+
+Config :: struct {
+    name:   string;
+    sizes:  [..]int;
+    tags:   [..]string;
+    origin: Point;
+    shape:  Shape;
+    limit:  ?int;
+    none:   ?string;
+}
+
+Table :: struct {
+    values: [4]f32;
+}
+
+Area :: interface {
+    area :: * () -> f64;
+}
+
+@implements(Area)
+Square :: struct {
+    side: f64;
+
+    area :: * () -> f64 {
+        return self.side * self.side;
+    }
+}
+
+Op :: (x: int) -> int;
+
+makePoint :: (x: int) -> Point {
+    return Point{x: x, y: x * 2};
+}
+
+squares :: (n: int) -> [..]int {
+    list: [..]int;
+    for i in 0..n {
+        list.add(i * i);
+    }
+    return list;
+}
+
+table :: () -> Table {
+    t: Table;
+    for i in 0..4 {
+        t.values[i] = i as f32 * 0.5;
+    }
+    return t;
+}
+
+chain :: (n: int) -> *Node {
+    head: *Node = null;
+    for i in 0..n {
+        node := new(Node);
+        node.value = i;
+        node.next = head;
+        head = node;
+    }
+    return head;
+}
+
+grid :: () -> [..][..]int {
+    rows: [..][..]int;
+    for r in 0..3 {
+        row: [..]int;
+        for col in 0..r + 1 {
+            row.add(r * 10 + col);
+        }
+        rows.add(row);
+    }
+    return rows;
+}
+
+config :: () -> Config {
+    result: Config;
+    result.name = sprint("config %", 7);
+    result.sizes = squares(5);
+    result.tags.add("a");
+    result.tags.add(sprint("b%", 2));
+    result.origin = makePoint(3);
+    result.shape = .square;
+    result.limit = 99;
+    return result;
+}
+
+double :: (x: int) -> int {
+    return x * 2;
+}
+
+pickFunction :: () -> Op {
+    return double;
+}
+
+ages :: () -> Map<string, int> {
+    m: Map<string, int>;
+    m["alice"] = 31;
+    m["bob"] = 27;
+    return m;
+}
+
+areas :: () -> [..]Area {
+    list: [..]Area;
+    for side in [2.0, 3.0] {
+        square := new(Square);
+        square.side = side;
+        shape: Area = square;
+        list.add(shape);
+    }
+    return list;
+}
+
+firstLine :: (path: string) -> string {
+    text, err := os.readFile(path as os.Path);
+    if err != null {
+        panic("can't read the file");
+    }
+    end := 0;
+    while end < text.len && text[end] != 10 {
+        end += 1;
+    }
+    return text.slice(0, end);
+}
+
+// An eval can use the value of another
+sumOfSquares :: () -> int {
+    sum := 0;
+    for x in SQ {
+        sum += x;
+    }
+    return sum;
+}
+
+withMore :: () -> [..]int {
+    copy := SQ;
+    copy.add(1000);
+    return copy;
+}
+
+fib20 :: () -> int {
+    a, b := 0, 1;
+    for i in 0..20 {
+        a, b = b, a + b;
+    }
+    return a;
+}
+
+// Runs while compiling, for what it does
+eval assert(true);
+
+eval {
+    total := 0;
+    for i in 0..10 {
+        total += i;
+    }
+    assert(total == 45);
+}
+
+P     :: eval makePoint(4);
+SQ    :: eval squares(6);
+TABLE :: eval table();
+CHAIN :: eval chain(3);
+GRID  :: eval grid();
+CFG   :: eval config();
+F     :: eval pickFunction();
+AGES  :: eval ages();
+AREAS :: eval areas();
+LINE  :: eval firstLine("compile_time_eval_values.sd");
+SUM   :: eval sumOfSquares();
+MORE  :: eval withMore();
+
+main :: () {
+    assert(P.x == 4 && P.y == 8);
+    assert(SQ.count == 6 && SQ[5] == 25);
+    assert(TABLE.values[3] == 1.5);
+
+    values := "";
+    n := CHAIN;
+    while n != null {
+        values = sprint("%%", values, n.value);
+        n = n.next;
+    }
+    assert(values == "210");
+
+    assert(GRID.count == 3 && GRID[2].count == 3 && GRID[2][1] == 21);
+    assert(CFG.name == "config 7");
+    assert(CFG.sizes.count == 5 && CFG.sizes[4] == 16);
+    assert(CFG.tags.count == 2 && CFG.tags[1] == "b2");
+    assert(CFG.origin.y == 6 && CFG.shape == .square);
+    assert(CFG.limit ?? 0 == 99);
+    assert(CFG.none == null);
+    assert(F(21) == 42);
+    assert(AGES["alice"] == 31 && AGES["bob"] == 27);
+    assert(AREAS[0].area() == 4.0 && AREAS[1].area() == 9.0);
+    assert(LINE.startsWith("// eval expr of any value"));
+    assert(SUM == 55);
+    assert(MORE.count == 7 && MORE[6] == 1000 && SQ.count == 6);
+
+    // A list in the data grows on the heap, and can be freed
+    more := SQ;
+    for i in 0..20 {
+        more.add(i);
+    }
+    assert(more.count == 26 && more[25] == 19 && SQ[5] == 25);
+    more.free();
+
+    // A block in a function runs while compiling too, not when main runs
+    eval {
+        assert(fib20() == 6765);
+    }
+
+    local := eval makePoint(10);
+    assert(local.y == 20);
+    print("% % %\n", CFG.name, GRID, AGES["bob"]);
+}

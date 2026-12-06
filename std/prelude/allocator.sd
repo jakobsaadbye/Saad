@@ -89,6 +89,52 @@ heapAllocator :: () -> Allocator {
     return &heapValue;
 }
 
+// The memory of a value that a #run made while compiling is in the data of the program (see docs/compile_time.md), e.g
+// the elements of a list: its allocator is RunData. That memory can't grow or be given back where it is, so growing it
+// copies it to the heap. RunData tells its own blocks from the data by a word before each: 0 before the data, which
+// the compiler puts there, and RunDataMark before a block of the heap
+RunDataMark :: 0x52554e44415441;   // "RUNDATA"
+
+RunData :: struct {
+    unused: u8;
+
+    allocate :: * (size: i64, align: i64) -> *void {
+        header: i64 = 16;
+        if align > header { header = align; }
+        raw := heapValue.allocate(size + header, align) as *u8;
+        if raw == null { return null; }
+        result := &raw[header];
+        *((&result[-8]) as *i64) = RunDataMark;
+        *((&result[-16]) as *i64) = header;
+        return result;
+    }
+
+    resize :: * (memory: *void, oldSize: i64, newSize: i64, align: i64) -> *void {
+        result := self.allocate(newSize, align);
+        if result == null { return null; }
+        keep := oldSize;
+        if keep > newSize { keep = newSize; }
+        if memory != null {
+            memcpy(result, memory, keep);
+            self.deallocate(memory, oldSize, align);
+        }
+        return result;
+    }
+
+    deallocate :: * (memory: *void, size: i64, align: i64) {
+        bytes := memory as *u8;
+        if *((&bytes[-8]) as *i64) != RunDataMark { return; }   // In the data of the program
+        header := *((&bytes[-16]) as *i64);
+        heapValue.deallocate(&bytes[-header], size + header, align);
+    }
+}
+
+runDataValue: RunData;
+
+runDataAllocator :: () -> Allocator {
+    return &runDataValue;
+}
+
 // Gives back memory of resizeMemory to the allocator it came from (null is the allocator of the thread), with what is
 // known of its size
 freeMemory :: (memory: *void, size: i64, allocator: Allocator = null, align: i64 = 8) {

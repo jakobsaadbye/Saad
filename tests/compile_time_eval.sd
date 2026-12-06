@@ -1,0 +1,62 @@
+// eval expr runs expr while compiling (src/ir_interp.c) and its value becomes a constant of the program
+use fmt;
+
+fib :: (n: int) -> int {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+sumOfSquares :: (n: int) -> int {
+    list: [..]int;
+    for i in 0..n {
+        list.add(i * i);
+    }
+    total := 0;
+    for x in list {
+        total += x;
+    }
+    return total;
+}
+
+biggest :: <T>(a: T, b: T) -> T {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+Point :: struct {
+    x: int;
+    y: int;
+}
+
+length2 :: (p: Point) -> int {
+    return p.x * p.x + p.y * p.y;
+}
+
+FIB_20   :: eval fib(20);
+SQUARES  :: eval sumOfSquares(10);
+NEGATIVE :: eval (-7 / 2);
+HALF     :: eval (1.0 / 2.0);
+BIG      :: eval (fib(10) > 50);
+GREETING :: eval sprint("Hello, %! % \\ ok", "compile time", 42);
+MAX      :: eval biggest(3, 9);
+LENGTH   :: eval length2(Point{x: 3, y: 4});
+
+main :: () {
+    assert(FIB_20 == 6765);
+    assert(SQUARES == 285);
+    assert(NEGATIVE == -3);
+    assert(HALF == 0.5);
+    assert(BIG);
+    assert(GREETING == "Hello, compile time! 42 \\ ok");
+    assert(MAX == 9);
+    assert(LENGTH == 25);
+
+    // In a function: the value is a literal there
+    x := eval fib(15) + 1;
+    assert(x == 611);
+    print("% %\n", FIB_20, GREETING);
+}

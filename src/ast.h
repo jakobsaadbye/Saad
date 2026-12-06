@@ -80,6 +80,7 @@ typedef enum AstKind {
     AST_LITERAL,
     AST_OPTIONAL_CHAIN, // a?.b and a?.m(), made by the typer
     AST_OPTIONAL_VALUE, // The value inside the optional of an AST_OPTIONAL_CHAIN
+    AST_RUN,            // eval expr: the expression runs while compiling, and its value is a constant. See docs/compile_time.md
     AST_EXTEND,         // An extend block. Its methods are statements of the file, the block itself isn't one
 } AstKind;
 
@@ -554,6 +555,14 @@ typedef struct AstTypeof {
     AstExpr  head;
     AstExpr *expr;
 } AstTypeof;
+
+// eval expr: a function of no parameters that gives the expression, run while compiling. The typer puts the literal of its
+// value in its place (head.replacement)
+typedef struct AstRun {
+    AstExpr          head;
+    AstFunctionDefn *thunk;
+    void            *value;   // RunValue (ir.h): the value of a struct, array, ... copied out of the interpreter. A number, a bool or a string is a literal in head.replacement
+} AstRun;
 
 typedef struct AstSizeof {
     AstExpr  head;

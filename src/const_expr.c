@@ -228,6 +228,8 @@ AstExpr *simplify_expression(ConstEvaluator *ce, AstBlock *scope, AstExpr *expr)
             }
             return inner;
         }
+        case AST_RUN:
+            return expr->replacement ? expr->replacement : expr; // Its value, from the interpreter
         case AST_STRUCT_LITERAL: {
             AstStructLiteral *lit = (AstStructLiteral *) expr;
             return simplify_struct_literal(ce, scope, lit);
