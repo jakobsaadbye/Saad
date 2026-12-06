@@ -165,6 +165,7 @@ bool register_slice_method(Typer *typer, AstFunctionDefn *generic);
 AstFunctionDefn *find_slice_method(Typer *typer, const char *name);
 const char *interface_giving(Typer *typer, const char *name);
 bool implements_collection_interface(Typer *typer, TypeStruct *type, const char *name);
+static bool is_iterable(Typer *typer, TypeStruct *type);
 bool register_generic_method(Typer *typer, AstFunctionDefn *generic);
 bool register_methods_early(Typer *typer, AstFile *file);
 DynamicArray *implemented_interfaces(Typer *typer, TypeStruct *holder, Type *self_type);
@@ -1528,6 +1529,20 @@ bool register_method(Typer *typer, AstFunctionDefn *method, TypeStruct *receiver
 
     ident->flags |= IDENTIFIER_IS_STRUCT_MEMBER | IDENTIFIER_IS_STRUCT_METHOD;
     AstIdentifier *existing = add_identifier_to_scope(parser, receiver_struct->node->methods, ident);
+    if (existing != NULL && is_prelude_identifier(typer, ident) && !is_prelude_identifier(typer, existing)) {
+        // The prelude's method keeps the name, e.g has of enum flags, and the error is at the other one, which was
+        // registered first. Else the prelude would call the other one, where it isn't seen
+        ident->member_index = existing->member_index;
+        replace_in_scope(receiver_struct->node->methods, existing, ident);
+        report_error_ast(parser, LABEL_ERROR, (Ast *)existing, "The prelude already has the method '%s' on '%s'", ident->name, receiver_struct->head.name);
+        report_error_ast(parser, LABEL_NOTE, (Ast *)ident, "Here is the prelude's method. Give yours another name");
+        existing = NULL;
+    }
+    else if (existing != NULL && is_prelude_identifier(typer, existing) && !is_prelude_identifier(typer, ident)) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ident, "The prelude already has the method '%s' on '%s'", ident->name, receiver_struct->head.name);
+        report_error_ast(parser, LABEL_NOTE, (Ast *)existing, "Here is the prelude's method. Give yours another name");
+        return false;
+    }
     if (existing != NULL) {
         report_error_ast(parser, LABEL_ERROR, (Ast *)ident, "Redeclaration of method '%s' on '%s'", ident->name, receiver_struct->head.name);
         report_error_ast(parser, LABEL_NOTE, (Ast *)existing, "Here is the previous declaration");
@@ -4934,9 +4949,13 @@ bool check_for(Typer *typer, AstFor *ast_for) {
         // A collection is iterated through the slice its elements() method gives e.g for x in xs
         if (type->kind == TYPE_STRUCT || (type->kind == TYPE_POINTER && ((TypePointer *)type)->pointer_to->kind == TYPE_STRUCT)) {
             TypeStruct *collection = (TypeStruct *)(type->kind == TYPE_POINTER ? ((TypePointer *)type)->pointer_to : type);
-            if (!find_method(collection, "elements")) {
+            if (!is_iterable(typer, collection)) {
                 report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(ast_for->iterable), "Cannot iterate through expression of type %s", type_to_str(type));
-                report_error_ast(typer->parser, LABEL_HINT, NULL, "Give %s a method 'elements :: method () -> []T' to make it iterable, which makes it an Iterable<T>", collection->head.name);
+                if (find_method(collection, "elements")) {
+                    report_error_ast(typer->parser, LABEL_HINT, NULL, "%s has elements() but doesn't implement Iterable<T>. Write @implements(Iterable<T>) before it", collection->head.name);
+                } else {
+                    report_error_ast(typer->parser, LABEL_HINT, NULL, "Make %s an Iterable<T>: write @implements(Iterable<T>) before it and give it 'elements :: () -> []T'", collection->head.name);
+                }
                 return NULL;
             }
 
@@ -8787,13 +8806,24 @@ Type *check_collection_index(Typer *typer, AstArrayAccess *array_ac, TypeStruct 
     return type;
 }
 
+// If the type implements Iterable<T> of the prelude, so that 'for x in c' goes through its elements(), e.g a List, or a
+// struct with @implements(Iterable<T>). An Iterable<T> or Sequence<T> itself is iterable too. The call c.elements() is
+// to the method of the type, so it is static, except for an interface value
+static bool is_iterable(Typer *typer, TypeStruct *type) {
+    if (implements_collection_interface(typer, type, "Iterable")) return true;
+    if (!type->node->is_interface) return false;
+    AstStruct *node = type->node->generic_struct ? type->node->generic_struct : type->node;
+    if (node->head.file == NULL || !typer->parser->collections_path || !is_collections_file(typer->parser, node->head.file->absolute_path)) return false;
+    return strcmp(node->identifier->name, "Iterable") == 0 || strcmp(node->identifier->name, "Sequence") == 0;
+}
+
 // Returns the call c.elements() if 'expr' is a collection and its elements are wanted as the slice 'wanted', otherwise NULL
 AstExpr *collection_as_slice(Typer *typer, AstExpr *expr, Type *wanted) {
     if (expr->type == NULL || expr->type->kind != TYPE_STRUCT) return NULL;
     if (wanted && !(wanted->kind == TYPE_ARRAY && ((TypeArray *)wanted)->array_kind == ARRAY_SLICE) && wanted->kind != TYPE_ANY) return NULL;
     // A Map is an any as itself, not as its entries, so print and json see a map e.g ["a": 1]
     if (wanted && wanted->kind == TYPE_ANY && is_standard_collection(expr->type, "Map")) return NULL;
-    if (!find_method((TypeStruct *)expr->type, "elements")) return NULL;
+    if (!is_iterable(typer, (TypeStruct *)expr->type)) return NULL;
 
     AstFunctionCall *call = generate_method_call(typer, expr, "elements", NULL, 0);
     Type *type = check_expression(typer, (AstExpr *)call, NULL);

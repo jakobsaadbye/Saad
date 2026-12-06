@@ -1,0 +1,12 @@
+// expect-error: Cannot iterate through expression of type Bag
+
+Bag :: struct {
+    items: [3]int;
+
+    elements :: () -> []int { return self.items.toSlice(); }
+}
+
+main :: () {
+    bag := Bag{[1, 2, 3]};
+    for x in bag {}
+}

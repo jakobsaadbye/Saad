@@ -265,7 +265,7 @@ p.greet();                                                       // "hi ada"
   values are `Named` values when the methods of `Named` come first in it.
 * Values stay structural: a type with the required methods is a value of the interface without `@implements`.
 * The methods on slices belong to `Iterable` (those that read) and `Sequence` (those that reorder, a `Sequence` is an
-  `Iterable`). A struct with `elements()` loops and prints; it has `map`, `sort`, ... with `@implements`.
+  `Iterable`). A struct loops, prints and has `map`, `sort`, ... with `@implements(Iterable<T>)` or `Sequence<T>`.
 
 See `docs/extend_and_implements.md`.
 

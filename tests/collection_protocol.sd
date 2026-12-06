@@ -1,7 +1,9 @@
-// Any struct with the right methods gets the syntax of a collection: c[k], for x in c, [a, b, c] literals and passing it as a slice
+// Any struct with the right methods gets the syntax of a collection: c[k], [a, b, c] literals, and with @implements(Iterable<T>)
+// for x in c and passing it as a slice
 
 use c;
 
+@implements(Iterable<T>)
 Stack :: struct <T> {
     data:     *T;
     count:    i64;
@@ -93,6 +95,7 @@ Pair :: struct {
     value: int;
 }
 
+@implements(Iterable<Pair>)
 Scores :: struct {
     pairs: [..]Pair;
 

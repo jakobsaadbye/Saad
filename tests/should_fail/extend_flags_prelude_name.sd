@@ -1,0 +1,12 @@
+// expect-error: The prelude already has the method 'has' on 'enumflags'
+
+Options :: enumflags { verbose, quiet }
+
+extend enumflags F {
+    has :: () -> bool { return true; }
+}
+
+main :: () {
+    o: Options = .verbose;
+    o.has();
+}
