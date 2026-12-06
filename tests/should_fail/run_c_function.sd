@@ -1,8 +1,8 @@
-// expect-error: #run can't call the C function 'system'
+// expect-error: #run can't find the C function 'noSuchFunctionAnywhere'
 extern "C" {
-    system :: (command: *u8) -> i32;
+    noSuchFunctionAnywhere :: () -> i32;
 }
 
-N :: #run(system(null));
+N :: #run(noSuchFunctionAnywhere());
 
 main :: () {}

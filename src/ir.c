@@ -654,6 +654,7 @@ void ir_dump_module(IrModule *module, StringBuilder *sb) {
             sb_append(sb, "]");
             for (int r = 0; r < global->relocs.count; r++) {
                 sb_append(sb, " @%d->%s", global->relocs.items[r].offset, module->globals.items[global->relocs.items[r].target]->name);
+                if (global->relocs.items[r].addend) sb_append(sb, "+%lld", (long long) global->relocs.items[r].addend);
             }
             sb_append(sb, "\n");
             break;

@@ -1,6 +1,6 @@
 # Compile-time execution
 
-**Status:** `#run(expr)` of numbers, `bool` and strings works (step 1 below). The rest is a design. `#if` (see
+**Status:** `#run(...)` works for any value and any code (steps 1 and 2 below). The rest is a design. `#if` (see
 `docs/compile_time_if.md`) was the first compile-time feature.
 
 The compile-time built-ins are written like calls, `#run(...)`, `#insert(...)`, `#type(...)`, so that it is plain where
@@ -60,17 +60,30 @@ makeSinTable :: (#n: int) -> [n]f32 {
 
 * **Where:** wherever a constant can be: the value of a `::` declaration, a default value of a parameter, the size of
   an array, a case of a `switch`, an argument for a compile-time parameter.
-* **Its value:** numbers, `bool`, `string`, enums, `*Type`, and structs, fixed arrays, slices and `[..]T` / `List<T>` of
-  those. What the result points to (a string's bytes, a slice's elements) is copied into the data of the program, so a
-  `#run` can build a list on the heap and return it. A pointer to anything else (an allocator, a file, a function made
-  while compiling) is an error: it doesn't exist when the program runs.
-* **`#run({ ... })`** at the top of a file is a block that runs for what it does: checks, writing a generated file,
-  printing during the build. Its errors are errors of the build.
+* **Its value:** any value. A number, a `bool` or a string becomes a literal, so it also works as the size of an array
+  or a case of a `switch`. Any other value (a struct, a fixed array, a slice, a list, a map, a pointer, an optional, a
+  union, a function, an interface value) is copied out of the interpreter with everything it points to, by its type,
+  into the data of the program. So a `#run` can build a list of strings or a linked list on the heap and return it:
+
+  ```odin
+  NAMES :: #run(loadNames("names.txt"));   // [..]string, its strings and its elements in the data
+  ```
+
+  * A pointer to a variable, a function, the descriptor of a type or the table of an interface points to the same in
+    the program.
+  * A pointer to memory that doesn't last, e.g to a local variable of the `#run`, is an error.
+  * The value is in data the program can write to. A list from a `#run` can grow and be freed as usual: its allocator
+    is `RunData` (`std/prelude/allocator.sd`), which copies it to the heap when it grows. Changing an element of a
+    copy changes the constant, like for a slice.
+* **`#run(...)` at the top of a file**, e.g `#run(checkTables());`, runs for what it does: checks, writing a generated
+  file, printing during the build. `#run({ ... })` runs a block, at the top of a file or in a function. Its errors are
+  errors of the build.
 * **What it can call:** any function of the program and the standard library, also generic ones, also methods. A
   `#run` can't use the global variables of the program as they are when it runs: it starts with their initial values.
-* **Foreign functions:** the functions of the C library that read and write files, the clock and memory are allowed
-  (so `readFile` and `print` work). Other `extern` functions are an error in a `#run`, until a way to load a library
-  while compiling is designed.
+* **Foreign functions:** any C function, e.g `printf`, `fopen` or `system`, called directly by the compiler. A function
+  of a library, e.g in `extern "libraylib.so" { ... }`, loads the library while compiling. A function that can't be
+  found is an error when it is called.
+* **Files:** a relative path is from the folder of the main file, where the compiler works.
 * **Errors:** a `panic`, a failed `assert` or an error a `#run` throws is a compile error at the `#run`, with the stack
   of the calls that were running. A `#run` that runs longer than a limit (10 s by default, `--run-timeout`) stops with
   an error, also in the language server.
@@ -88,8 +101,11 @@ The IR (`src/ir.h`) was made for this: it is the input of every backend, "later 
   result can be copied into the data of the program as it is, and a cross build computes what the target would.
 * The registers of a function are an array of 64-bit values; the operations of the IR (about 80) are a `switch`.
   Fast enough for tables and code generation; a JIT through the x64 backend is a later option, not a requirement.
-* A call of an allowed C function is made by the compiler itself, through a small table of the functions and their
-  IR signatures (no libffi).
+* A call of a C function is made by the compiler itself (no libffi): the integers and pointers go in their registers
+  and the floats in theirs, which fits a function of up to 6 integers and 8 floats on Linux and macOS. More than that,
+  floats on Windows and structs passed by value are an error for now.
+* The blocks of memory that `malloc`, `realloc` and `mmap` give are kept track of, so a pointer of the value can be
+  followed into the block it points into.
 
 ## 2. Types as values
 
@@ -216,15 +232,14 @@ Some special cases are better done without compile-time code, as interfaces of t
 
 * **A build program:** a `#run` that gets the declarations of the program as they are checked, and can add code, like
   Jai's message loop. It needs everything above first.
-* **Loading C libraries while compiling,** for a `#run` that calls e.g a database driver.
 * **A JIT** of `#run` through the x64 backend, if the interpreter is too slow for real programs.
 
 ## An order to build it in
 
 1. **Done:** the IR interpreter and `#run(...)` of numbers, `bool` and strings. Still to do for it: a test where every
    test program's `main` also runs in the interpreter, with the same output as the compiled program.
-2. **Results of structs, arrays, slices and lists**, copied into the data. `print` and file reading in a `#run`.
-   `#run({ ... })` at the top of a file.
+2. **Done:** results of any type, copied into the data with what they point to. Any C function and library, `print`
+   and file reading in a `#run`. `#run(...)` and `#run({ ... })` at the top of a file.
 3. **Types as values while compiling:** a type name as its `*Type`, descriptors in the interpreter, `#type`.
 4. **`#insert` of strings,** and `extend enum E`. Move the default `hash` and `count`/`names`/`values` out.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.

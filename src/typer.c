@@ -3865,6 +3865,9 @@ bool check_declaration(Typer *typer, AstDeclaration *decl) {
             else if (const_expr->head.kind == AST_FUNCTION_DEFN) {
                 *value_ptr = const_expr;
             }
+            else if (const_expr->head.kind == AST_RUN) {
+                *value_ptr = const_expr; // A value from the interpreter (AstRun.value)
+            }
             else if (const_expr->head.kind == AST_STRUCT_LITERAL) {
                 // Do nothing as we don't fold inner structs
                 *value_ptr = const_expr;
@@ -6432,6 +6435,7 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_WHILE:             return check_while(typer, (AstWhile *)(stmt));
     case AST_BREAK_OR_CONTINUE: return check_break_or_continue(typer, (AstBreakOrContinue *)(stmt));
     case AST_EXPR_STMT:         return check_expr_stmt(typer, (AstExprStmt *)(stmt));
+    case AST_RUN:               return check_run(typer, (AstRun *)(stmt)) != NULL; // #run(...) at the top of a file
     case AST_RETURN:            return check_return(typer, (AstReturn *)(stmt));
     case AST_DEFER:             return check_defer(typer, (AstDefer *)(stmt));
     case AST_TRY:               return check_try(typer, (AstTry *)(stmt));
@@ -10918,7 +10922,7 @@ static Type *check_optional_default(Typer *typer, AstBinary *binary, Type *ctx_t
 // takes its place. See docs/compile_time.md
 //
 
-bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, uint8_t *out, int out_size);
+bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value);
 
 // A function that a #run calls is checked before it is lowered, also when its file is checked later
 static bool ensure_checked_for_run(void *context, AstFunctionDefn *func) {
@@ -10969,22 +10973,32 @@ static char *string_literal_text(const char *bytes, int64_t count, int *length) 
 static Type *check_run(Typer *typer, AstRun *run) {
     if (run->head.replacement) return run->head.replacement->type;
     if (run->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
+    if (run->head.head.flags & AST_FLAG_IS_TYPE_CHECKED) return run->head.type; // It ran
 
     Type *thunk_type = check_short_lambda(typer, run->thunk, NULL, 0, NULL);
     if (!thunk_type) return NULL;
-    Type *type = ((Type **)run->thunk->return_types.items)[0];
-    if (is_untyped_type(type)) type = primitive_type(PRIMITIVE_INT);
-    if (!is_runnable_result(type)) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)run, "#run gives a %s, and its value can only be a number, a bool or a string yet", text_bold(type_to_str(type)));
+    Type *type = run->thunk->return_types.count > 0 ? ((Type **)run->thunk->return_types.items)[0] : primitive_type(PRIMITIVE_VOID);
+    if (is_untyped_type(type)) type = type->kind == TYPE_FLOAT ? primitive_type(PRIMITIVE_F64) : primitive_type(PRIMITIVE_INT);
+    if (type->kind == TYPE_TUPLE) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)run, "#run gives several values, and it can give only one");
         run->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
     }
 
+    // A number, a bool or a string is a literal; any other value is copied out with what it points to (run_bake)
+    bool literal_value = is_runnable_result(type);
     uint8_t out[16] = {0};
+    void *value = NULL;
     if (!run->thunk->symbol_name) run->thunk->symbol_name = "__run_thunk";
-    if (!run_thunk_at_compile_time(typer->parser, run->thunk, ensure_checked_for_run, typer, out, (int)sizeof(out))) {
+    if (!run_thunk_at_compile_time(typer->parser, run->thunk, ensure_checked_for_run, typer, type, out, literal_value ? NULL : &value)) {
         run->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
+    }
+    if (!literal_value) {
+        run->value = value;
+        run->head.type = type;
+        run->head.head.flags |= AST_FLAG_IS_TYPE_CHECKED;
+        return type;
     }
 
     AstLiteral *literal = ast_allocate(typer->parser, sizeof(AstLiteral));

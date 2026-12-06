@@ -917,11 +917,12 @@ static void asm_data_align(Assembler *as, int align) {
 }
 
 // The 64-bit address of the symbol, in the data
-static void asm_data_address(Assembler *as, int symbol) {
+static void asm_data_address_plus(Assembler *as, int symbol, int64_t addend) {
     AsmBytes *bytes = &as->obj->sections[as->section];
-    asm_add_reloc(as->obj, (AsmReloc){ .section = as->section, .offset = bytes->size, .kind = ASM_RELOC_ABS64, .symbol = symbol });
+    asm_add_reloc(as->obj, (AsmReloc){ .section = as->section, .offset = bytes->size, .kind = ASM_RELOC_ABS64, .symbol = symbol, .addend = addend });
     asm_data_zeros(as, 8);
 }
+
 
 // Adds an instruction to the text. A jump to a label (jmp, or jcc with its condition 'cc') gets its size at the end.
 // False, with obj->error, if the operands don't fit the instruction
@@ -1090,10 +1091,15 @@ static bool asm_data_line(Assembler *as, const char *directive, const char *rest
             if (asm_parse_number(p, length, &value)) {
                 asm_data(as, &value, size);   // Little endian: the low bytes first
             } else if (size == 8) {
-                // The address of a symbol
+                // The address of a symbol, maybe with an addend: dq $name+16
+                int name_length = length;
+                int64_t addend = 0;
+                for (int k = length - 1; k > 0; k--) {
+                    if (p[k] == '+' && asm_parse_number(p + k + 1, length - k - 1, &addend)) { name_length = k; break; }
+                }
                 char name[160];
-                asm_symbol_name(p, length, as->scope, name, sizeof(name));
-                asm_data_address(as, asm_symbol(as->obj, name));
+                asm_symbol_name(p, name_length, as->scope, name, sizeof(name));
+                asm_data_address_plus(as, asm_symbol(as->obj, name), addend);
             } else {
                 return asm_fail(as, line, "a value that isn't a number", text);
             }

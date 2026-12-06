@@ -1,0 +1,17 @@
+// expect-error: The value of #run has a pointer to memory that the program won't have
+Holder :: struct {
+    pointer: *int;
+}
+
+keep :: (pointer: *int) -> *int {
+    return pointer;
+}
+
+holder :: () -> Holder {
+    x := 5;
+    return Holder{pointer: keep(&x)};
+}
+
+H :: #run(holder());
+
+main :: () {}

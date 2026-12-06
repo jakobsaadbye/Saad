@@ -99,6 +99,7 @@ typedef struct Lowerer {
 
     // Module state
     PtrMap           const_globals;   // AstIdentifier* -> global index of an aggregate constant
+    PtrMap           run_values;      // RunValue* -> global index of its value (lower_run_value)
     PtrMap           c_texts;         // const char* that lives as long as the AST, e.g a file path -> global index of it as C text
 
     int              thread_block_slot; // Per function: the slot with the block of the @threadLocal globals of the thread, or -1
@@ -682,7 +683,7 @@ static int string_global(Lowerer *L, const char *raw, int raw_len) {
 
     int64_t header[2] = { 0, len };
     IrGlobal *str = ir_global_data(L->module, "string", header, 16, 8, true);
-    IrReloc reloc = { 0, data };
+    IrReloc reloc = { 0, data, 0 };
     ir_array_push(str->relocs, reloc);
     return str->index;
 }
@@ -700,7 +701,24 @@ bool is_standard_collection(Type *type, const char *name);
 Type *optional_inner_type(Type *type);
 int   optional_present_offset(Type *type);
 
+static int lower_run_value(Lowerer *L, RunValue *value, int *globals_out);
+static void add_run_relocs(Lowerer *L, IrGlobal *global, int offset, RunValue *value, RunBlob *blob, int *globals);
+
 static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *expr, Type *type) {
+    // The value of a #run: its bytes, and pointers to the globals of what it points to
+    if (expr->head.kind == AST_RUN) {
+        AstRun *run = (AstRun *) expr;
+        if (expr->replacement) { write_constant(L, global, offset, expr->replacement, type); return; }
+        RunValue *value = run->value;
+        if (value == NULL) lower_fail(L, (Ast *) expr, "Compiler Error: #run has no value");
+        int *globals = malloc(value->blobs.count * sizeof(int));
+        lower_run_value(L, value, globals);
+        RunBlob *root = &value->blobs.items[0];
+        memcpy(&global->data[offset], root->data, root->size);
+        add_run_relocs(L, global, offset, value, root, globals);
+        free(globals);
+        return;
+    }
     // A T for a ?T, e.g 'count: ?int = 5;': the value and present = true. null leaves it empty, all zeros
     if (is_optional_type(type) && expr->type && !is_optional_type(expr->type)) {
         if (is_null_type(expr->type)) return;
@@ -740,14 +758,14 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
                 // A c.string: the pointer to the bytes
                 int len = 0;
                 int data = string_data_global(L, lit->as.value.string.data, lit->as.value.string.length, &len);
-                IrReloc reloc = { offset, data };
+                IrReloc reloc = { offset, data, 0 };
                 ir_array_push(global->relocs, reloc);
                 return;
             }
             if (storage->kind != TYPE_STRING) break;
             int len = 0;
             int data = string_data_global(L, lit->as.value.string.data, lit->as.value.string.length, &len);
-            IrReloc reloc = { offset, data };
+            IrReloc reloc = { offset, data, 0 };
             ir_array_push(global->relocs, reloc);
             write_int_bytes(&global->data[offset + 8], len, 8);
             return;
@@ -838,7 +856,7 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
             for (int i = 0; i < count; i++) {
                 write_constant(L, elements, i * elem->size, da_get_deref(lit->expressions, i), elem);
             }
-            IrReloc reloc = { offset, elements->index };
+            IrReloc reloc = { offset, elements->index, 0 };
             ir_array_push(global->relocs, reloc);
             write_int_bytes(&global->data[offset + 8], count, 8);
             return;
@@ -855,7 +873,7 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
         return;
     case AST_FUNCTION_DEFN: {
         AstFunctionDefn *func_defn = (AstFunctionDefn *) expr;
-        IrReloc reloc = { offset, function_global(L, func_defn) }; // Also queues the function for lowering
+        IrReloc reloc = { offset, function_global(L, func_defn), 0 }; // Also queues the function for lowering
         ir_array_push(global->relocs, reloc);
         return;
     }
@@ -1175,6 +1193,9 @@ static int interface_table_global(Lowerer *L, Type *type, TypeStruct *interface,
     }
     DynamicArray methods = interface_methods(interface);
     IrGlobal *table = ir_global_data(L->module, "interface_table", NULL, 8 * (1 + methods.count), 8, true);
+    table->source_kind = IR_SOURCE_INTERFACE_TABLE;
+    table->source      = type;
+    table->source2     = interface;
     int index = table->index;
     TypeInfoEntry entry = { ir_strdup(L->module, key), index };
     ir_array_push(L->interface_tables, entry);   // Before the methods, which can make tables too
@@ -1393,7 +1414,7 @@ static int enum_static_slice_global(Lowerer *L, AstIdentifier *member, AstEnum *
         if (names) {
             int len = 0;
             int str = string_data_global(L, etor->name, (int) strlen(etor->name), &len);
-            IrReloc reloc = { i * 16, str };
+            IrReloc reloc = { i * 16, str, 0 };
             ir_array_push(data->relocs, reloc);
             write_int_bytes(&data->data[i * 16 + 8], len, 8);
         } else {
@@ -1403,7 +1424,7 @@ static int enum_static_slice_global(Lowerer *L, AstIdentifier *member, AstEnum *
 
     int64_t header[2] = { 0, count };
     IrGlobal *slice = ir_global_data(L->module, names ? "enum_names_slice" : "enum_values_slice", header, 16, 8, true);
-    IrReloc reloc = { 0, data->index };
+    IrReloc reloc = { 0, data->index, 0 };
     ir_array_push(slice->relocs, reloc);
 
     ptr_map_put(&L->const_globals, member, slice->index);
@@ -1414,6 +1435,11 @@ static Value lower_constant(Lowerer *L, AstIdentifier *ident, Ast *site) {
     AstExpr *value = ident->value;
     Type    *type  = ident->type;
 
+    if (value && value->head.kind == AST_RUN && !value->replacement) {
+        // A value from the interpreter, e.g a pointer to a function or a struct
+        if (type_is_aggregate(type)) return lower_expr(L, value);
+        return value_scalar(lower_scalar_as(L, value, value->type), value->type);
+    }
     if (type && type->kind == TYPE_FUNCTION) {
         AstFunctionDefn *func_defn = ((TypeFunction *) type)->node;
         return function_address(L, func_defn, type);
@@ -1470,6 +1496,8 @@ static int global_variable(Lowerer *L, AstIdentifier *ident) {
     // attributedFunctionList of runtime.sd: the functions with attribute values
     if (L->runtime_scope && strcmp(ident->name, "attributedFunctionList") == 0 && find_identifier_in_scope(L->runtime_scope, ident->name) == ident) {
         IrGlobal *list = ir_global_data(L->module, ident->name, NULL, 16, 8, false);
+        list->source_kind = IR_SOURCE_VARIABLE;
+        list->source      = ident;
         ptr_map_put(&L->const_globals, ident, list->index);
         write_attributed_functions(L, list);
         return list->index;
@@ -1478,6 +1506,8 @@ static int global_variable(Lowerer *L, AstIdentifier *ident) {
     Type *type = ident->type;
     int size = type_storage_size(type);
     IrGlobal *global = ir_global_data(L->module, ident->name, NULL, size > 0 ? size : 1, type_alignment(type), false);
+    global->source_kind = IR_SOURCE_VARIABLE;
+    global->source      = ident;
     ptr_map_put(&L->const_globals, ident, global->index);
 
     AstExpr *value = NULL;
@@ -2399,7 +2429,7 @@ static int string_global_raw(Lowerer *L, const char *text) {
     IrGlobal *data = ir_global_data(L->module, "str", text, len + 1, 1, true);
     int64_t header[2] = { 0, len };
     IrGlobal *str = ir_global_data(L->module, "string", header, 16, 8, true);
-    IrReloc reloc = { 0, data->index };
+    IrReloc reloc = { 0, data->index, 0 };
     ir_array_push(str->relocs, reloc);
     return str->index;
 }
@@ -2430,7 +2460,7 @@ static int runtime_offset(Lowerer *L, const char *struct_name, const char *membe
 }
 
 static void write_pointer_field(IrGlobal *global, int offset, int target) {
-    IrReloc reloc = { offset, target };
+    IrReloc reloc = { offset, target, 0 };
     ir_array_push(global->relocs, reloc);
 }
 
@@ -2639,6 +2669,8 @@ static int type_info_global(Lowerer *L, Type *type) {
     }
 
     IrGlobal *global = ir_global_data(L->module, "type_info", NULL, runtime_size(L, layout), 8, true);
+    global->source_kind = IR_SOURCE_TYPE_INFO;
+    global->source      = type;
 
     // Cached before the parts are made, so that a type that refers to itself e.g Node :: struct { next: *Node; } ends
     TypeInfoEntry entry = { key, global->index };
@@ -2985,6 +3017,12 @@ static Value lower_expr(Lowerer *L, AstExpr *expr) {
     case AST_ENUM_LITERAL: {
         AstEnumLiteral *lit = (AstEnumLiteral *) expr;
         return value_scalar(emit_const(L, ir_type_of(expr->type), lit->enum_member->value), expr->type);
+    }
+    case AST_RUN: {
+        AstRun *run = (AstRun *) expr;
+        if (expr->type == NULL || expr->type->kind == TYPE_VOID) return (Value){ .kind = VALUE_NONE }; // It ran while compiling
+        if (run->value == NULL) lower_fail(L, (Ast *) expr, "Compiler Error: #run has no value");
+        return value_place(addr_global(lower_run_value(L, run->value, NULL), 0), expr->type);
     }
     case AST_STRUCT_LITERAL: {
         Value place = temp_place(L, expr->type, "struct literal");
@@ -3919,6 +3957,58 @@ typedef struct PendingThunk {
 
 static IrArray(PendingThunk) pending_thunks;
 
+//
+// The value of a #run (RunValue in ir.h): a global for each of its blobs, with the zeros before it, and their pointers
+// to each other and to the globals of the program
+//
+
+static void add_run_relocs(Lowerer *L, IrGlobal *global, int offset, RunValue *value, RunBlob *blob, int *globals) {
+    for (int i = 0; i < blob->relocs.count; i++) {
+        RunReloc r = blob->relocs.items[i];
+        IrReloc reloc = { offset + r.offset, -1, r.addend };
+        if (r.blob >= 0) {
+            reloc.target  = globals[r.blob];
+            reloc.addend += value->blobs.items[r.blob].prefix;
+        } else switch (r.kind) {
+            case IR_SOURCE_VARIABLE:        reloc.target = global_variable(L, r.source); break;
+            case IR_SOURCE_FUNCTION:        reloc.target = function_global(L, r.source); break;
+            case IR_SOURCE_TYPE_INFO:       reloc.target = type_info_global(L, r.source); break;
+            case IR_SOURCE_INTERFACE_TABLE: reloc.target = interface_table_global(L, r.source, r.source2, NULL); break;
+            default: lower_fail(L, NULL, "Compiler Error: a pointer of the value of #run to nothing");
+        }
+        // The global is written after it is made: a global made meanwhile may have moved the list
+        ir_array_push(L->module->globals.items[global->index]->relocs, reloc);
+    }
+}
+
+// The global of the value; globals_out (if not NULL) gets the global of each blob
+static int lower_run_value(Lowerer *L, RunValue *value, int *globals_out) {
+    int cached = ptr_map_get(&L->run_values, value);
+    int count  = value->blobs.count;
+    int *globals = malloc(count * sizeof(int));
+    if (cached >= 0) {
+        // The blobs were made one after the other
+        for (int i = 0; i < count; i++) globals[i] = cached + i;
+    } else {
+        for (int i = 0; i < count; i++) {
+            RunBlob *blob = &value->blobs.items[i];
+            int64_t size = blob->prefix + blob->size;
+            IrGlobal *global = ir_global_data(L->module, i == 0 ? "run_value" : "run_data", NULL, size > 0 ? (int) size : 1, blob->align > 0 ? blob->align : 1, false);
+            if (blob->size > 0) memcpy(global->data + blob->prefix, blob->data, blob->size);
+            globals[i] = global->index;
+            if (i > 0 && globals[i] != globals[i - 1] + 1) lower_fail(L, NULL, "Compiler Error: the globals of a #run value aren't in order");
+        }
+        ptr_map_put(&L->run_values, value, globals[0]);
+        for (int i = 0; i < count; i++) {
+            add_run_relocs(L, L->module->globals.items[globals[i]], value->blobs.items[i].prefix, value, &value->blobs.items[i], globals);
+        }
+    }
+    if (globals_out) memcpy(globals_out, globals, count * sizeof(int));
+    int root = globals[0];
+    free(globals);
+    return root;
+}
+
 // The global of a function symbol. Saad functions get queued for lowering the first time they are referenced
 static int function_global(Lowerer *L, AstFunctionDefn *func_defn) {
     int global = ptr_map_get(&pending_functions.queued, func_defn);
@@ -3941,6 +4031,8 @@ static int function_global(Lowerer *L, AstFunctionDefn *func_defn) {
     }
 
     ptr_map_put(&pending_functions.queued, func_defn, global);
+    IrGlobal *g = L->module->globals.items[global];
+    if (g->source_kind == IR_SOURCE_NONE) { g->source_kind = IR_SOURCE_FUNCTION; g->source = func_defn; }
     return global;
 }
 
@@ -4146,7 +4238,7 @@ IrModule *lower_program(Parser *parser, AstFile *main_file) {
 // The IR of a #run: its function of no parameters ('thunk') and the functions it calls, in a module of their own. The
 // index of the global of the thunk is set. NULL when a function can't be lowered, which is reported
 // thrown_offset: where thrownError is in the block of the @threadLocal globals, to read the message of an error the #run throws
-IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *thunk_global_index, int *thrown_offset) {
+IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *thunk_global_index, int *thrown_offset, int *run_data_allocator_global) {
     Lowerer *L = calloc(1, sizeof(Lowerer));
     L->parser = parser;
     L->module = ir_module_new();
@@ -4169,6 +4261,12 @@ IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_
         layout_thread_locals(L);
         *thrown_offset = ptr_map_get(&L->thread_offsets, errors_declaration(L, "thrownError"));
         *thunk_global_index = function_global(L, thunk);
+
+        // runDataAllocator() of allocator.sd: the Allocator of a list of the value, in the data of the program
+        AstIdentifier *run_data = parser->allocator_file ? find_identifier_in_scope(parser->allocator_file->scope, "runDataAllocator") : NULL;
+        if (run_data && run_data->type && run_data->type->kind == TYPE_FUNCTION && ((TypeFunction *) run_data->type)->node) {
+            *run_data_allocator_global = function_global(L, ((TypeFunction *) run_data->type)->node);
+        }
 
         int next_function = 0, next_thunk = 0;
         while (next_function < pending_functions.list.count || next_thunk < pending_thunks.count) {

@@ -8,6 +8,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
   a literal of the program. It can call any function of the program and the standard library, also generic ones, and
   the C functions of memory, files, the clock and maths. A failed assert, a panic or a thrown error is a compile error at
   the `#run` with its message. It runs in a new interpreter of the IR, `src/ir_interp.c`
+* `#run(...)` gives any value: structs, arrays, lists, maps, pointers, optionals, unions, functions and interface values
+  are copied out of the interpreter with what they point to, into the data of the program. A list from a `#run` can
+  still grow and be freed. A `#run` can call any C function, also of a library it loads, and `#run(...)` /
+  `#run({ ... })` at the top of a file runs for what it does
 * The methods on slices are written in `Iterable` and `Sequence` (`collections/interfaces.sd`), no longer in the
   compiler's list: slices get them with `@implements(Sequence<T>) extend []T` in `std/prelude/slices.sd`. `extend []T
   { ... }` adds methods to slices in any library. `toSet`, `toMap` and `groupBy` are methods of `Iterable` now

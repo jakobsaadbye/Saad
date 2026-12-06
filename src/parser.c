@@ -1144,6 +1144,7 @@ AstDeclaration *add_union_member(Parser *parser, AstIdentifier *ident, Type *typ
 }
 
 static Ast *block_statement(Parser *parser, AstBlock *block);
+static AstExpr *parse_run(Parser *parser);
 
 AstBlock *parse_block(Parser *parser, AstBlock *inject_into_scope) {
     AstBlock *block;
@@ -1743,6 +1744,13 @@ Ast *parse_statement(Parser *parser) {
     else if (token.type == TOKEN_NAMESPACE) {
         report_error_token(parser, LABEL_ERROR, token, "The namespace of a file must be declared first in the file");
         return NULL;
+    }
+
+    else if (token.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "run") == 0) {
+        // #run(...) at the top of a file runs when the file is checked, for what it does
+        stmt = (Ast *)(parse_run(parser));
+        statement_ends_with_semicolon = true;
+        matched_a_statement = true;
     }
 
     else if (token.type == '#') {
@@ -5562,6 +5570,12 @@ static AstExpr *parse_run(Parser *parser) {
     parser->inside_statement_header = false;
     parser->inside_argument_list    = false;
 
+    // #run({ ... }): a block that runs for what it does, e.g a check, or writing a file
+    if (peek_next_token(parser).type == '{') {
+        func_defn->infer_return_type = false;
+        func_defn->body = parse_block(parser, NULL);
+        if (!func_defn->body) return NULL;
+    } else {
     func_defn->body = new_block(parser, BLOCK_IMPERATIVE);
     AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
     if (!expr) return NULL;
@@ -5578,6 +5592,7 @@ static AstExpr *parse_run(Parser *parser) {
     func_defn->body->head.start = expr->head.start;
     func_defn->body->head.end   = expr->head.end;
     close_block(parser);
+    }
 
     parser->enclosing_function      = saved_function;
     parser->inside_statement_header = saved_header;

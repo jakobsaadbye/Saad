@@ -561,6 +561,7 @@ typedef struct AstTypeof {
 typedef struct AstRun {
     AstExpr          head;
     AstFunctionDefn *thunk;
+    void            *value;   // RunValue (ir.h): the value of a struct, array, ... copied out of the interpreter. A number, a bool or a string is a literal in head.replacement
 } AstRun;
 
 typedef struct AstSizeof {
