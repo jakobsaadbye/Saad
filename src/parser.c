@@ -139,6 +139,17 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
         extend->is_slice  = true;
         extend->type_name = "[]";
     }
+    else if (first.type == TOKEN_ENUMFLAGS && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER) {
+        // Methods of every enum flags, e.g extend enumflags F { ... }: F is a type parameter, the type of the enum
+        Token param_token = peek_token(parser, 1);
+        eat_token(parser);
+        extend->type_token_index = parser->current_token_index;   // self is an F
+        eat_token(parser);
+        AstIdentifier *param = make_identifier_from_token(parser, param_token, NULL);
+        da_append(&extend->type_params, param);
+        extend->is_flags  = true;
+        extend->type_name = "enumflags";
+    }
     else if (first.type == TOKEN_LITERAL_IDENTIFIER) {
         // A name, maybe dotted and maybe generic, e.g Grid<T: Printable>. The angle brackets name type parameters
         char *name = first.as_value.value.identifier.name;
@@ -3922,8 +3933,8 @@ static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const ch
 
     // The type of self e.g *Map<K, V>
     Type *struct_type = NULL;
-    if (extend && extend->is_slice) {
-        struct_type = reparse_extend_type(parser, extend);   // []T
+    if (extend && (extend->is_slice || extend->is_flags)) {
+        struct_type = reparse_extend_type(parser, extend);   // []T, or F of enum flags
         if (!struct_type) return false;
     } else if (type_params->count > 0) {
         TypeGenericInstance *instance = type_alloc(&parser->type_table, sizeof(TypeGenericInstance));
@@ -3961,8 +3972,8 @@ static bool add_self_parameter(Parser *parser, AstFunctionDefn *method, const ch
         struct_type->name       = (char *)type_name;
     }
 
-    // A slice's methods take it by value: it is a view of the elements already
-    if (extend && extend->is_slice) {
+    // A slice's methods take it by value: it is a view of the elements already. Enum flags are a number
+    if (extend && (extend->is_slice || extend->is_flags)) {
         return add_self_declaration(parser, method, struct_type, at);
     }
 

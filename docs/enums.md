@@ -71,8 +71,8 @@ print("%", o);                                     // .color | .quiet
 * `fmt` writes the flags that are set, e.g `.verbose | .quiet`, a value with a name of its own by its name, e.g
   `.all`, and no flags as `0`. `json` writes them as a list of names, e.g `["verbose", "quiet"]`, and reads such a list
   (or a single name, or the number).
-* The methods are functions of the prelude (`flagsHas`, ... in `std/prelude/runtime.sd`) that the compiler calls for
-  `o.has(x)`, ...; an enum can declare a method of the same name instead.
+* The methods are declared in the prelude with `extend enumflags F { ... }` (in `std/prelude/runtime.sd`), which adds
+  methods to every enum flags, with `self` an `F`; an enum can declare a method of the same name instead.
 * The runtime's own `Type.flags` is an enumflags: `type.flags.has(.isOptional)`.
 
 ## Precedence
