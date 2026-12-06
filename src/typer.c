@@ -94,6 +94,7 @@ Type *check_typeof(Typer *typer, AstTypeof *ast_typeof);
 Type *check_enum_defn(Typer *typer, AstEnum *ast_enum);
 Type *check_enum_values(Typer *typer, AstEnum *ast_enum);
 Type *check_function_defn(Typer *typer, AstFunctionDefn *func_defn);
+static Type *check_run(Typer *typer, AstRun *run);
 
 char *type_to_str(Type *type);
 bool types_are_equal(Type *lhs, Type *rhs);
@@ -3842,6 +3843,9 @@ bool check_declaration(Typer *typer, AstDeclaration *decl) {
             AstExpr *value = *value_ptr;
             Type *expr_type = check_expression(typer, value, NULL);
             if (!expr_type) return false;
+            if (value->head.kind == AST_RUN && value->replacement) {   // N :: #run(f()) is the constant of its value
+                value = *value_ptr = value->replacement;
+            }
 
             ident->type = expr_type;
 
@@ -9369,6 +9373,7 @@ Type *check_expression(Typer *typer, AstExpr *expr, Type *ctx_type) {
         result = check_cast(typer, (AstCast *)(expr), ctx_type);
     }
     else if (expr->head.kind == AST_FUNCTION_CALL)  result = check_function_call(typer, (AstFunctionCall *)(expr));
+    else if (expr->head.kind == AST_RUN)            result = check_run(typer, (AstRun *)(expr));
     else if (expr->head.kind == AST_FUNCTION_DEFN)  result = check_lambda_expression(typer, (AstFunctionDefn *)(expr), ctx_type);
     else if (expr->head.kind == AST_STRUCT_LITERAL) result = check_struct_literal(typer, (AstStructLiteral *)(expr), ctx_type);
     else if (expr->head.kind == AST_SWITCH) result = check_switch_expression(typer, (AstSwitch *)(expr), ctx_type);
@@ -10906,6 +10911,122 @@ static Type *check_optional_default(Typer *typer, AstBinary *binary, Type *ctx_t
         return NULL;
     }
     return inner;
+}
+
+//
+// #run(expr): the expression runs while compiling, in the interpreter of the IR (ir_interp.c), and the literal of its value
+// takes its place. See docs/compile_time.md
+//
+
+bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, uint8_t *out, int out_size);
+
+// A function that a #run calls is checked before it is lowered, also when its file is checked later
+static bool ensure_checked_for_run(void *context, AstFunctionDefn *func) {
+    Typer *typer = context;
+    // The checked flag is set before the body is checked (for recursion); the symbol name is given after it
+    if (func->symbol_name) return true;
+    if (func->head.head.flags & AST_FLAG_HAS_ERRORS) return false;
+    if (func->head.head.flags & AST_FLAG_IS_TYPE_CHECKED) {
+        bool in_flight = false;
+        for (int i = 0; i < typer->enclosing_function_stack.count; i++) {
+            if (((AstFunctionDefn **)typer->enclosing_function_stack.items)[i] == func) in_flight = true;
+        }
+        if (!in_flight) return false; // Its body had errors, reported there
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func, "This function is used by a #run inside its own body, before its body is checked");
+        return false;
+    }
+    Typer saved_state = *typer;
+    bool ok;
+    if (func->identifier && func->identifier->decl) {
+        ok = check_declaration_of(typer, func->identifier);
+    } else {
+        ok = check_function_defn(typer, func) != NULL;
+    }
+    typer_restore_state(typer, saved_state);
+    return ok && func->symbol_name;
+}
+
+// The value of a #run may be a number, a bool or a string, so far
+static bool is_runnable_result(Type *type) {
+    if (type->newtype) return false;
+    return type->kind == TYPE_INTEGER || type->kind == TYPE_FLOAT || type->kind == TYPE_BOOL || type->kind == TYPE_STRING;
+}
+
+// The text of a string literal of the bytes, as the lowering decodes it: a backslash and a 0 are escaped
+static char *string_literal_text(const char *bytes, int64_t count, int *length) {
+    char *text = malloc(count * 2 + 1);
+    int n = 0;
+    for (int64_t i = 0; i < count; i++) {
+        if (bytes[i] == '\\')      { text[n++] = '\\'; text[n++] = '\\'; }
+        else if (bytes[i] == '\0') { text[n++] = '\\'; text[n++] = '0'; }
+        else text[n++] = bytes[i];
+    }
+    text[n] = '\0';
+    *length = n;
+    return text;
+}
+
+static Type *check_run(Typer *typer, AstRun *run) {
+    if (run->head.replacement) return run->head.replacement->type;
+    if (run->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
+
+    Type *thunk_type = check_short_lambda(typer, run->thunk, NULL, 0, NULL);
+    if (!thunk_type) return NULL;
+    Type *type = ((Type **)run->thunk->return_types.items)[0];
+    if (is_untyped_type(type)) type = primitive_type(PRIMITIVE_INT);
+    if (!is_runnable_result(type)) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)run, "#run gives a %s, and its value can only be a number, a bool or a string yet", text_bold(type_to_str(type)));
+        run->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        return NULL;
+    }
+
+    uint8_t out[16] = {0};
+    if (!run->thunk->symbol_name) run->thunk->symbol_name = "__run_thunk";
+    if (!run_thunk_at_compile_time(typer->parser, run->thunk, ensure_checked_for_run, typer, out, (int)sizeof(out))) {
+        run->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        return NULL;
+    }
+
+    AstLiteral *literal = ast_allocate(typer->parser, sizeof(AstLiteral));
+    literal->head.head       = run->head.head;
+    literal->head.head.kind  = AST_LITERAL;
+    literal->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+    if (type->kind == TYPE_INTEGER) {
+        int64_t value = 0;
+        bool is_signed = ((TypePrimitive *)type)->kind == PRIMITIVE_I8 || ((TypePrimitive *)type)->kind == PRIMITIVE_I16 ||
+                         ((TypePrimitive *)type)->kind == PRIMITIVE_I32 || ((TypePrimitive *)type)->kind == PRIMITIVE_INT ||
+                         ((TypePrimitive *)type)->kind == PRIMITIVE_I64;
+        switch (type->size) {
+        case 1: value = is_signed ? (int64_t)*(int8_t *)out  : (int64_t)*(uint8_t *)out;  break;
+        case 2: value = is_signed ? (int64_t)*(int16_t *)out : (int64_t)*(uint16_t *)out; break;
+        case 4: value = is_signed ? (int64_t)*(int32_t *)out : (int64_t)*(uint32_t *)out; break;
+        default: memcpy(&value, out, 8); break;
+        }
+        literal->kind = LITERAL_INTEGER;
+        literal->as.value.integer = value;
+    } else if (type->kind == TYPE_FLOAT) {
+        double value = type->size == 4 ? (double)*(float *)out : *(double *)out;
+        literal->kind = LITERAL_FLOAT;
+        literal->as.value.floating = value;
+    } else if (type->kind == TYPE_BOOL) {
+        literal->kind = LITERAL_BOOLEAN;
+        literal->as.value.boolean = out[0] != 0;
+    } else {
+        char   *data  = NULL;
+        int64_t count = 0;
+        memcpy(&data, out, 8);
+        memcpy(&count, out + 8, 8);
+        int length = 0;
+        literal->kind = LITERAL_STRING;
+        literal->as.value.string.data   = string_literal_text(data, count, &length);
+        literal->as.value.string.length = length;
+    }
+    literal->head.type = type;
+    Type *checked = check_expression(typer, (AstExpr *)literal, type);
+    if (!checked) return NULL;
+    literal->head.type = type;
+    run->head.replacement = (AstExpr *)literal;
+    return type;
 }
 
 // A number written in the program, e.g 2, 2.5 or -4.0

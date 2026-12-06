@@ -4004,10 +4004,18 @@ static void lower_thunk(Lowerer *L, PendingThunk *thunk) {
     ir_function_finalize(func);
 }
 
+// While lowering for a #run: checks a function before it is lowered, as the typer may not have come to it yet
+static bool (*run_ensure_checked)(void *context, AstFunctionDefn *func) = NULL;
+static AstFunctionDefn *run_thunk_defn = NULL; // The thunk of a #run sets up the blocks of the @threadLocal globals, like main
+static void  *run_ensure_context = NULL;
+
 static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
+    if (run_ensure_checked && !run_ensure_checked(run_ensure_context, func_defn)) {
+        lower_fail(L, (Ast *)func_defn, "#run calls %s, which has errors", func_defn->identifier ? func_defn->identifier->name : "a function");
+    }
     int global = ptr_map_get(&pending_functions.queued, func_defn);
     IrFunction *func = ir_function_new(L->module, L->module->globals.items[global]->name);
-    func->is_entry_point = strcmp(func_defn->symbol_name, "main") == 0 && func_defn->parent_function == NULL;
+    func->is_entry_point = func_defn->symbol_name && strcmp(func_defn->symbol_name, "main") == 0 && func_defn->parent_function == NULL;
     func->return_type    = IR_I32; // If an error was thrown out of it, see terminate_return
     AstFile *file = func_defn->head.head.file;
     if (file && file->absolute_path) {
@@ -4072,7 +4080,7 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
     set_block(L, prologue);
     L->line  = func_defn->head.head.start.line;   // The prologue is at the line of the function, not of its last statement
     L->scope = 0;
-    if (func->is_entry_point) {
+    if (func->is_entry_point || (run_thunk_defn && func_defn == run_thunk_defn)) {
         int args[2] = { emit_global_addr(L, L->thread_template), emit_const(L, IR_I64, L->thread_block_size) };
         emit_errors_call(L, "startThreadBlocks", 2, args);
     }
@@ -4134,3 +4142,50 @@ IrModule *lower_program(Parser *parser, AstFile *main_file) {
 
     return L->module;
 }
+
+// The IR of a #run: its function of no parameters ('thunk') and the functions it calls, in a module of their own. The
+// index of the global of the thunk is set. NULL when a function can't be lowered, which is reported
+// thrown_offset: where thrownError is in the block of the @threadLocal globals, to read the message of an error the #run throws
+IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *thunk_global_index, int *thrown_offset) {
+    Lowerer *L = calloc(1, sizeof(Lowerer));
+    L->parser = parser;
+    L->module = ir_module_new();
+
+    PendingFunctions saved_functions = pending_functions;
+    typeof(pending_thunks) saved_thunks = pending_thunks;
+    pending_functions = (PendingFunctions){0};
+    pending_thunks    = (typeof(pending_thunks)){0};
+    run_ensure_checked = ensure_checked;
+    run_ensure_context = context;
+    run_thunk_defn     = thunk;
+
+    IrModule *result = NULL;
+    if (setjmp(L->on_error) == 0) {
+        AstFile *file = thunk->head.head.file;
+        for (int i = 0; file && i < file->imports.count; i++) {
+            AstImport *import = da_get_deref(file->imports, i);
+            if (import->imported_file && strcmp(import->string, "runtime") == 0) L->runtime_scope = import->imported_file->scope;
+        }
+        layout_thread_locals(L);
+        *thrown_offset = ptr_map_get(&L->thread_offsets, errors_declaration(L, "thrownError"));
+        *thunk_global_index = function_global(L, thunk);
+
+        int next_function = 0, next_thunk = 0;
+        while (next_function < pending_functions.list.count || next_thunk < pending_thunks.count) {
+            if (next_function < pending_functions.list.count) {
+                lower_function(L, pending_functions.list.items[next_function++]);
+            } else {
+                lower_thunk(L, &pending_thunks.items[next_thunk++]);
+            }
+        }
+        result = L->module;
+    }
+
+    run_ensure_checked = NULL;
+    run_ensure_context = NULL;
+    run_thunk_defn     = NULL;
+    pending_functions = saved_functions;
+    pending_thunks    = saved_thunks;
+    return result;
+}
+

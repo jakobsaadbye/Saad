@@ -18,6 +18,7 @@ const char *ast_to_str(Ast *ast) {
     case AST_EXTERN:             return "AST_EXTERN";
     case AST_TYPEOF:             return "AST_TYPEOF";
     case AST_SIZEOF:             return "AST_SIZEOF";
+    case AST_RUN:                return "AST_RUN";
     case AST_STRUCT:             return "AST_STRUCT";
     case AST_EXTEND:             return "AST_EXTEND";
     case AST_STRUCT_LITERAL:     return "AST_STRUCT_LITERAL";

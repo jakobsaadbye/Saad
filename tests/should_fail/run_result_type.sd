@@ -1,0 +1,8 @@
+// expect-error: #run
+Point :: struct {
+    x: int;
+}
+
+P :: #run(Point{x: 1});
+
+main :: () {}
