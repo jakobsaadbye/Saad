@@ -1,0 +1,5 @@
+// expect-error: #insert of declarations, at the top of a file or in a struct, isn't there yet
+#insert("x :: 1;");
+
+main :: () {
+}

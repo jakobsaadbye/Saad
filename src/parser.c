@@ -1144,6 +1144,8 @@ AstDeclaration *add_union_member(Parser *parser, AstIdentifier *ident, Type *typ
 }
 
 static Ast *block_statement(Parser *parser, AstBlock *block);
+static bool is_insert_start(Parser *parser, int lookahead);
+static AstInsert *parse_insert(Parser *parser, bool is_statement);
 static AstExpr *parse_run(Parser *parser);
 
 AstBlock *parse_block(Parser *parser, AstBlock *inject_into_scope) {
@@ -1751,6 +1753,12 @@ Ast *parse_statement(Parser *parser) {
         AstRun *run = (AstRun *)(parse_run(parser));
         stmt = (Ast *) run;
         statement_ends_with_semicolon = !(run && !run->thunk->infer_return_type);
+        matched_a_statement = true;
+    }
+
+    else if (token.type == '#' && is_insert_start(parser, 0)) {
+        stmt = (Ast *) parse_insert(parser, true);
+        statement_ends_with_semicolon = true;
         matched_a_statement = true;
     }
 
@@ -5367,6 +5375,188 @@ AstIdentifier *make_identifier_from_token(Parser *parser, Token ident_token, Typ
 }
 
 // Stops parsing the file after a syntax error that was reported: parse_file() returns NULL
+//
+// #insert(text), see AstInsert
+//
+
+static bool is_insert_start(Parser *parser, int lookahead) {
+    Token name = peek_token(parser, lookahead + 1);
+    return peek_token(parser, lookahead).type == '#' && name.type == TOKEN_LITERAL_IDENTIFIER && strcmp(name.as_value.value.identifier.name, "insert") == 0;
+}
+
+static AstInsert *parse_insert(Parser *parser, bool is_statement) {
+    Token hash = peek_next_token(parser);
+    eat_token(parser);   // #
+    eat_token(parser);   // insert
+    Token open = peek_next_token(parser);
+    expect(parser, open, '(');
+    eat_token(parser);
+    bool saved_argument = parser->inside_argument_list;
+    parser->inside_argument_list = true;
+    AstExpr *text = parse_expression(parser, MIN_PRECEDENCE);
+    parser->inside_argument_list = saved_argument;
+    if (!text) return NULL;
+    Token close = peek_next_token(parser);
+    expect(parser, close, ')');
+    eat_token(parser);
+
+    if (is_statement && parser->enclosing_function == NULL) {
+        report_error_token(parser, LABEL_ERROR, hash, "#insert of declarations, at the top of a file or in a struct, isn't there yet");
+        report_error_ast(parser, LABEL_HINT, NULL, "Use it in a function, e.g toJson :: () -> string { #insert(eval jsonWriter(User)); }");
+        return NULL;
+    }
+
+    AstInsert *insert = ast_allocate(parser, sizeof(AstInsert));
+    insert->head.head.kind  = AST_INSERT;
+    insert->head.head.file  = parser->current_file;
+    insert->head.head.start = hash.start;
+    insert->head.head.end   = close.end;
+    insert->text         = text;
+    insert->is_statement = is_statement;
+    insert->scope        = parser->current_scope;
+    insert->function     = parser->enclosing_function;
+    insert->statements   = da_init(4, sizeof(Ast *));
+    return insert;
+}
+
+// Adds the header (comments of where it came from) and the code to build/generated.sd, and lexes the code. Gives the
+// index of its first token, or -1. The tokens are placed at their lines in generated.sd
+int add_generated_code(Parser *parser, const char *header, const char *code) {
+    int header_length = (int) strlen(header);
+    int code_length   = (int) strlen(code);
+    int needed = parser->generated_length + header_length + code_length + 3;
+    if (needed > parser->generated_capacity) {
+        int capacity = parser->generated_capacity ? parser->generated_capacity : 4096;
+        while (capacity < needed) capacity *= 2;
+        parser->generated_text = realloc(parser->generated_text, capacity);
+        parser->generated_capacity = capacity;
+    }
+    if (parser->generated_length == 0) {
+        const char *top = "// The code of every #insert of the last build, with where it came from. See docs/compile_time.md\n\n";
+        int top_length = (int) strlen(top);
+        parser->generated_text = realloc(parser->generated_text, parser->generated_capacity + top_length);
+        parser->generated_capacity += top_length;
+        memcpy(parser->generated_text, top, top_length);
+        parser->generated_length = top_length;
+        parser->generated_lines  = 2;
+    }
+    char *text = parser->generated_text;
+    memcpy(text + parser->generated_length, header, header_length);
+    parser->generated_length += header_length;
+    for (int i = 0; i < header_length; i++) if (header[i] == '\n') parser->generated_lines++;
+
+    int code_start = parser->generated_length;
+    int code_line  = parser->generated_lines;   // Lines before the code
+    memcpy(text + parser->generated_length, code, code_length);
+    parser->generated_length += code_length;
+    for (int i = 0; i < code_length; i++) if (code[i] == '\n') parser->generated_lines++;
+    if (code_length == 0 || code[code_length - 1] != '\n') { text[parser->generated_length++] = '\n'; parser->generated_lines++; }
+    text[parser->generated_length++] = '\n';
+    parser->generated_lines++;
+    text[parser->generated_length] = '\0';
+
+    // build/generated.sd, which errors in the code point into
+    make_directory("build");
+    FILE *out = fopen("build/generated.sd", "wb");
+    if (out) { fwrite(text, 1, parser->generated_length, out); fclose(out); }
+
+    if (parser->generated_file == NULL) {
+        AstFile *file       = ast_allocate(parser, sizeof(AstFile));
+        file->head.kind     = AST_FILE;
+        char *absolute      = get_absolute_path("build/generated.sd");
+        file->absolute_path = absolute ? absolute : "build/generated.sd";
+        file->statements    = da_init(1, sizeof(Ast *));
+        file->imports       = da_init(1, sizeof(AstImport *));
+        file->flattened_function_defns = da_init(4, sizeof(AstFunctionDefn *));
+        file->referenced_roots = da_init(1, sizeof(char *));
+        file->blocks        = da_init(4, sizeof(AstBlock *));
+        AstBlock *scope     = ast_allocate(parser, sizeof(AstBlock));   // Empty: the code sees the names of where it is inserted
+        scope->head.kind    = AST_BLOCK;
+        scope->head.file    = file;
+        scope->kind         = BLOCK_IMPERATIVE;
+        scope->statements   = da_init(1, sizeof(Ast *));
+        scope->identifiers  = da_init(1, sizeof(AstIdentifier *));
+        file->scope         = scope;
+        file->is_parsed     = true;
+        file->check_state   = 2;
+        file->number        = parser->file_number++;
+        parser->generated_file = file;
+    }
+    AstFile *file = parser->generated_file;
+    file->text = text;
+    if (file->line_starts) { free(file->line_starts); file->line_starts = NULL; file->line_count = 0; }
+
+    // Lex the code alone, and move its tokens to where it is in generated.sd
+    char *saved_text = parser->lexer->file_text;
+    char *saved_path = parser->lexer->file_path;
+    parser->lexer->file_text = (char *) code;
+    parser->lexer->file_path = file->absolute_path;
+    int first = parser->lexer->tokens.count;
+    bool ok = lex_file(parser->lexer);
+    parser->lexer->file_text = saved_text;
+    parser->lexer->file_path = saved_path;
+    if (!ok) return -1;
+    Token *tokens = (Token *) parser->lexer->tokens.items;
+    for (int i = first; i < parser->lexer->tokens.count; i++) {
+        tokens[i].start.line += code_line;  tokens[i].start.input_idx += code_start;
+        tokens[i].end.line   += code_line;  tokens[i].end.input_idx   += code_start;
+    }
+    return first;
+}
+
+// Parses the code of an #insert from its first token: statements into the block the #insert is in, or an expression
+bool parse_inserted_code(Parser *parser, AstInsert *insert, int first_token, AstExpr **expression) {
+    int       saved_token_index = parser->current_token_index;
+    AstBlock *saved_scope       = parser->current_scope;
+    AstFile  *saved_file        = parser->current_file;
+    AstFunctionDefn *saved_function = parser->enclosing_function;
+    bool saved_header   = parser->inside_statement_header;
+    bool saved_argument = parser->inside_argument_list;
+    int  saved_split    = parser->split_shift_right_token;
+
+    parser->current_token_index     = first_token;
+    parser->current_scope           = insert->scope;
+    parser->current_file            = parser->generated_file;
+    parser->enclosing_function      = insert->function;
+    parser->inside_statement_header = false;
+    parser->inside_argument_list    = false;
+    parser->split_shift_right_token = 0;
+
+    jmp_buf  on_syntax_error;
+    jmp_buf *saved_syntax_error = parser->syntax_error;
+    parser->syntax_error = &on_syntax_error;
+    volatile bool ok = false;
+    if (setjmp(on_syntax_error) == 0) {
+        if (insert->is_statement) {
+            ok = true;
+            while (peek_next_token(parser).type != TOKEN_END) {
+                Ast *stmt = block_statement(parser, insert->scope);
+                if (!stmt) { ok = false; break; }
+                da_append(&insert->statements, stmt);
+            }
+        } else {
+            AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
+            Token after = peek_next_token(parser);
+            if (expr && after.type != TOKEN_END) {
+                report_error_token(parser, LABEL_ERROR, after, "The code of an #insert in an expression is one expression, and this comes after it");
+            } else if (expr) {
+                *expression = expr;
+                ok = true;
+            }
+        }
+    }
+    parser->syntax_error = saved_syntax_error;
+
+    parser->current_token_index     = saved_token_index;
+    parser->current_scope           = saved_scope;
+    parser->current_file            = saved_file;
+    parser->enclosing_function      = saved_function;
+    parser->inside_statement_header = saved_header;
+    parser->inside_argument_list    = saved_argument;
+    parser->split_shift_right_token = saved_split;
+    return ok;
+}
+
 void stop_parsing(Parser *parser) {
     if (parser->syntax_error) longjmp(*parser->syntax_error, 1);
     exit(1);
@@ -6013,7 +6203,8 @@ AstExpr *parse_leaf(Parser *parser) {
         return parse_run(parser);
     }
 
-    if (t.type == TOKEN_IF) return parse_if_then(parser);   // x := if a > b then a else b;
+    if (t.type == TOKEN_IF) return parse_if_then(parser);
+    if (t.type == '#' && is_insert_start(parser, 0)) return (AstExpr *) parse_insert(parser, false);   // x := #insert(eval f());   // x := if a > b then a else b;
 
     // #type(expr) in an expression: the type it gives, e.g #type(pick()).type or #type(pick()){...}
     if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "type") == 0) {

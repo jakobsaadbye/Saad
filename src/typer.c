@@ -97,6 +97,7 @@ Type *check_enum_defn(Typer *typer, AstEnum *ast_enum);
 Type *check_enum_values(Typer *typer, AstEnum *ast_enum);
 Type *check_function_defn(Typer *typer, AstFunctionDefn *func_defn);
 static Type *check_run(Typer *typer, AstRun *run);
+static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type);
 
 char *type_to_str(Type *type);
 bool types_are_equal(Type *lhs, Type *rhs);
@@ -6476,6 +6477,7 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_BREAK_OR_CONTINUE: return check_break_or_continue(typer, (AstBreakOrContinue *)(stmt));
     case AST_EXPR_STMT:         return check_expr_stmt(typer, (AstExprStmt *)(stmt));
     case AST_RUN:               return check_run(typer, (AstRun *)(stmt)) != NULL; // eval ... at the top of a file
+    case AST_INSERT:            return check_insert(typer, (AstInsert *)(stmt), NULL) != NULL;
     case AST_RETURN:            return check_return(typer, (AstReturn *)(stmt));
     case AST_DEFER:             return check_defer(typer, (AstDefer *)(stmt));
     case AST_TRY:               return check_try(typer, (AstTry *)(stmt));
@@ -6682,6 +6684,13 @@ bool always_returns(Ast *stmt) {
     switch (stmt->kind) {
     case AST_RETURN:
         return true;
+    case AST_INSERT: {   // #insert(...): its statements
+        AstInsert *insert = (AstInsert *)stmt;
+        for (int i = 0; i < insert->statements.count; i++) {
+            if (always_returns(((Ast **)insert->statements.items)[i])) return true;
+        }
+        return false;
+    }
     case AST_BLOCK: {
         AstBlock *block = (AstBlock *)stmt;
         for (int i = 0; i < block->statements.count; i++) {
@@ -9431,6 +9440,7 @@ Type *check_expression(Typer *typer, AstExpr *expr, Type *ctx_type) {
     else if (expr->head.kind == AST_FUNCTION_CALL)  result = check_function_call(typer, (AstFunctionCall *)(expr));
     else if (expr->head.kind == AST_RUN)            result = check_run(typer, (AstRun *)(expr));
     else if (expr->head.kind == AST_TYPE_VALUE)     result = check_type_value(typer, (AstTypeValue *)(expr));
+    else if (expr->head.kind == AST_INSERT)         result = check_insert(typer, (AstInsert *)(expr), ctx_type);
     else if (expr->head.kind == AST_FUNCTION_DEFN)  result = check_lambda_expression(typer, (AstFunctionDefn *)(expr), ctx_type);
     else if (expr->head.kind == AST_STRUCT_LITERAL) result = check_struct_literal(typer, (AstStructLiteral *)(expr), ctx_type);
     else if (expr->head.kind == AST_SWITCH) result = check_switch_expression(typer, (AstSwitch *)(expr), ctx_type);
@@ -11161,6 +11171,119 @@ static char *string_literal_text(const char *bytes, int64_t count, int *length) 
     text[n] = '\0';
     *length = n;
     return text;
+}
+
+//
+// #insert(text): see AstInsert and docs/compile_time.md
+//
+
+int  add_generated_code(Parser *parser, const char *header, const char *code);
+bool parse_inserted_code(Parser *parser, AstInsert *insert, int first_token, AstExpr **expression);
+
+// The bytes of a string literal as the program has them: its escapes, e.g \n, are decoded
+static char *decoded_string_literal(const char *data, int length) {
+    char *out = malloc(length + 1);
+    int n = 0;
+    for (int i = 0; i < length; i++) {
+        if (data[i] != '\\' || i + 1 == length) { out[n++] = data[i]; continue; }
+        char c = data[++i];
+        switch (c) {
+        case 'n':  out[n++] = '\n'; break;
+        case 't':  out[n++] = '\t'; break;
+        case 'r':  out[n++] = '\r'; break;
+        case '0':  out[n++] = '\0'; break;
+        default:   out[n++] = c;    break;   // \\ \" \'
+        }
+    }
+    out[n] = '\0';
+    return out;
+}
+
+// A path as it is written in generated.sd: from the folder of the main file, where the compiler is, if it is in it
+static const char *path_from_project(const char *path) {
+    static char cwd[1024];
+    if (!cwd[0] && !getcwd(cwd, sizeof(cwd))) return path;
+    size_t length = strlen(cwd);
+    if (strncmp(path, cwd, length) == 0 && (path[length] == '/' || path[length] == '\\')) return path + length + 1;
+    return path;
+}
+
+static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
+    Parser *parser = typer->parser;
+    if (insert->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
+    if (insert->inserted) return insert->is_statement ? primitive_type(PRIMITIVE_VOID) : insert->head.replacement->type;
+
+    // The text: a string known while compiling
+    Type *text_type = check_expression(typer, insert->text, NULL);
+    if (!text_type) { insert->head.head.flags |= AST_FLAG_HAS_ERRORS; return NULL; }
+    AstExpr *text = insert->text;
+    while (text->replacement) text = text->replacement;
+    if (text->head.kind != AST_LITERAL || ((AstLiteral *)text)->kind != LITERAL_STRING) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)insert->text, "#insert wants a string known while compiling, and this is %s", text_type->kind == TYPE_STRING ? "a string only known when the program runs" : type_to_str(text_type));
+        report_error_ast(parser, LABEL_HINT, NULL, "Make the code with an eval, e.g #insert(eval jsonWriter(User)), or write it, e.g #insert(\"x := 1;\")");
+        insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        return NULL;
+    }
+    AstLiteral *literal = (AstLiteral *)text;
+    char *code = decoded_string_literal(literal->as.value.string.data, literal->as.value.string.length);
+
+    // Where it came from, above the code in build/generated.sd
+    AstFile *file = insert->head.head.file;
+    const char *path = file && file->absolute_path ? path_from_project(file->absolute_path) : "?";
+    char header[1024];
+    int n = snprintf(header, sizeof(header), "// Generated by #insert at %s:%d", path, insert->head.head.start.line);
+    AstFunctionDefn *func = insert->function;
+    if (func && func->identifier) {
+        AstStruct *owner = func->receiver_struct ? func->receiver_struct->node : func->static_struct;
+        if (owner && owner->identifier) n += snprintf(header + n, sizeof(header) - n, " in %s.%s", owner->identifier->name, func->identifier->name);
+        else                            n += snprintf(header + n, sizeof(header) - n, " in %s", func->identifier->name);
+    }
+    n += snprintf(header + n, sizeof(header) - n, "\n");
+    if (insert->text->head.kind == AST_RUN && file && file->text) {
+        Pos start = insert->text->head.start, end = insert->text->head.end;
+        int length = end.input_idx - start.input_idx;
+        if (length > 200) length = 200;
+        const char *source = file->text + start.input_idx;
+        int shown = 0;
+        while (shown < length && source[shown] != '\n') shown++;
+        n += snprintf(header + n, sizeof(header) - n, "// from %.*s at %s:%d\n", shown, source, path, start.line);
+    }
+
+    int diagnostics_before = diagnostics.count;
+    int first = add_generated_code(parser, header, code);
+    free(code);
+    AstExpr *expression = NULL;
+    bool parsed = first >= 0 && parse_inserted_code(parser, insert, first, &expression);
+    bool syntax_error = false;   // One the parser went on after counts too
+    for (int i = diagnostics_before; i < diagnostics.count; i++) if (diagnostics.items[i].label == LABEL_ERROR) syntax_error = true;
+    if (!parsed || syntax_error) {
+        report_error_ast(parser, LABEL_NOTE, (Ast *)insert, "In the code of this #insert, which is in build/generated.sd");
+        insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        return NULL;
+    }
+    insert->inserted = true;
+
+    // Checked like code written where the #insert is
+    if (insert->is_statement) {
+        bool ok = true;
+        for (int i = 0; i < insert->statements.count; i++) {
+            if (!check_statement(typer, ((Ast **)insert->statements.items)[i])) ok = false;
+        }
+        if (!ok) {
+            report_error_ast(parser, LABEL_NOTE, (Ast *)insert, "In the code of this #insert, which is in build/generated.sd");
+            insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
+            return NULL;
+        }
+        return primitive_type(PRIMITIVE_VOID);
+    }
+    Type *type = check_expression(typer, expression, ctx_type);
+    if (!type) {
+        report_error_ast(parser, LABEL_NOTE, (Ast *)insert, "In the code of this #insert, which is in build/generated.sd");
+        insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        return NULL;
+    }
+    insert->head.replacement = expression;
+    return type;
 }
 
 static Type *check_run(Typer *typer, AstRun *run) {

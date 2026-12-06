@@ -1,0 +1,5 @@
+// expect-error: #insert wants a string known while compiling, and this is a string only known when the program runs
+main :: () {
+    code := "x := 1;";
+    #insert(code);
+}

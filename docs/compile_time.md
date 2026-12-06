@@ -217,6 +217,9 @@ extend User {
 
 * The inserted code is checked where it is inserted, with the names seen there, like code written there. An error in
   it shows the generated code, with the place of the `#insert` and of the `eval` that made it.
+* **Today** (see the steps below): statements in a function and an expression, e.g
+  `answer := #insert("total + 2");`. A function whose body is an `#insert` that returns needs no other return.
+  Lesson 32 (`examples/32_insert.sd`) writes a `describe` method from the members of a struct.
 * **All generated code is in one file you can read:** a build writes every `#insert` to `build/generated.sd`. Above
   each piece is a comment with where it came from: the file and line of the `#insert`, its function, and the `eval` that
   made it. An error in inserted code points into `generated.sd` (which an editor opens like any file), with a note at
@@ -437,7 +440,12 @@ Some special cases are better done without compile-time code, as interfaces of t
    callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). `#type(expr)` uses a `*Type` known while
    compiling as a type, also in a type alias, an expression and a generic function. Still to do: types that aren't
    names as values, e.g `[256]u8` or `List<int>` (for now `typeInfo<[256]u8>()`).
-4. **`#insert` of strings,** and `extend enum E`. Move the default `hash` and `count`/`names`/`values` out.
+4. **Partly done:** `#insert(text)` of a string known while compiling, as statements in a function and as an
+   expression. The code is checked where it is written, and written to `build/generated.sd` under the file, line and
+   function of its `#insert` and the `eval` that made it. Errors in it point into `generated.sd`, with a note at the
+   `#insert`. Still to do: `#insert` of declarations (at the top of a file and in a struct), a debugger stepping through
+   `generated.sd` (for now it shows the line of the `#insert`), and `extend enum E`. Then move the default `hash` and
+   `count`/`names`/`values` out.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
 6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.
 
