@@ -1,6 +1,10 @@
 # Compile-time execution
 
-**Status: a design, not implemented.** `#if` (see `docs/compile_time_if.md`) is the only compile-time feature today.
+**Status:** `#run(expr)` of numbers, `bool` and strings works (step 1 below). The rest is a design. `#if` (see
+`docs/compile_time_if.md`) was the first compile-time feature.
+
+The compile-time built-ins are written like calls, `#run(...)`, `#insert(...)`, `#type(...)`, so that it is plain where
+the compiler does something while compiling.
 
 The goal: any Saad code can run while the program is compiled, can treat types as values, and can produce code. With
 that, things the compiler does by hand today become library code: the default `hash` of a struct, `count`, `names` and
@@ -8,7 +12,7 @@ that, things the compiler does by hand today become library code: the default `h
 
 ```odin
 // A table computed while compiling, stored in the program's data
-SIN_TABLE :: #run makeSinTable(256);
+SIN_TABLE :: #run(makeSinTable(256));
 
 // Code made from a type: the hash of each member, combined
 hashOf :: (#T: Type) -> string {
@@ -22,7 +26,7 @@ hashOf :: (#T: Type) -> string {
 }
 
 Hashable :: interface {
-    hash :: () -> u64 { #insert #run hashOf(Self); }
+    hash :: () -> u64 { #insert(#run(hashOf(Self))); }
 }
 ```
 
@@ -32,20 +36,20 @@ Five features, each useful by itself, in the order they can be built:
 
 | Feature | What it gives | Written |
 | --- | --- | --- |
-| `#run` | Calls code while compiling, and keeps its result as a constant | `N :: #run f(x);`, `#run { ... }` |
+| `#run` | Calls code while compiling, and keeps its result as a constant | `N :: #run(f(x));`, `#run({ ... })` |
 | Types as values | A type name where a value is wanted is its descriptor, a `*Type`, also while compiling | `t := Vector2;`, `T.asStruct().members` |
 | Compile-time parameters | A parameter whose value is known while compiling: the function is made for each value, like a generic for each type | `(#n: int)`, `(#T: Type)` |
-| `#insert` | Code from a string (later from a `Code` value) where it is written | `#insert "x := 1;";` |
-| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: #code T)`, `#insert b` |
+| `#insert` | Code from a string (later from a `Code` value) where it is written | `#insert("x := 1;");` |
+| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: #code T)`, `#insert(b)` |
 
 ## 1. `#run`
 
-`#run expr` runs `expr` while compiling. Its value becomes a constant of the program, as if it was written there.
+`#run(expr)` runs `expr` while compiling. Its value becomes a constant of the program, as if it was written there.
 
 ```odin
-SIN_TABLE :: #run makeSinTable(256);        // [256]f32 in the data of the program
-VERSION   :: #run readFile("VERSION").trim(); // a string read at build time
-PRIMES    :: #run primesBelow(1000);        // [..]int: a slice of the data
+SIN_TABLE :: #run(makeSinTable(256));         // [256]f32 in the data of the program
+VERSION   :: #run(readFile("VERSION").trim()); // a string read at build time
+PRIMES    :: #run(primesBelow(1000));         // [..]int: a slice of the data
 
 makeSinTable :: (#n: int) -> [n]f32 {
     table: [n]f32;
@@ -60,7 +64,7 @@ makeSinTable :: (#n: int) -> [n]f32 {
   those. What the result points to (a string's bytes, a slice's elements) is copied into the data of the program, so a
   `#run` can build a list on the heap and return it. A pointer to anything else (an allocator, a file, a function made
   while compiling) is an error: it doesn't exist when the program runs.
-* **`#run { ... }`** at the top of a file is a block that runs for what it does: checks, writing a generated file,
+* **`#run({ ... })`** at the top of a file is a block that runs for what it does: checks, writing a generated file,
   printing during the build. Its errors are errors of the build.
 * **What it can call:** any function of the program and the standard library, also generic ones, also methods. A
   `#run` can't use the global variables of the program as they are when it runs: it starts with their initial values.
@@ -71,7 +75,7 @@ makeSinTable :: (#n: int) -> [n]f32 {
   of the calls that were running. A `#run` that runs longer than a limit (10 s by default, `--run-timeout`) stops with
   an error, also in the language server.
 * **Order:** a `#run` is run when its value is needed, after the declarations it uses are checked. A `#run` that needs
-  its own value, e.g `A :: #run f();` where `f` uses `A`, is an error that shows the cycle.
+  its own value, e.g `A :: #run(f());` where `f` uses `A`, is an error that shows the cycle.
 
 ### How it runs
 
@@ -102,7 +106,7 @@ t.is<Vector2>();                        // true
 ```
 
 * **A value as a type:** `#type expr` uses a `*Type` that is known while compiling as a type, e.g
-  `buffer: #type (if BIG then [4096]u8 else [256]u8);`.
+  `buffer: #type(if BIG then [4096]u8 else [256]u8);`.
 * `*Type` values are compared with `==` (one descriptor per type); a `switch` on them is a `switch` on types.
 * While compiling, a `*Type` points to the compiler's own type, so `#type` and `#insert` see exactly the type the
   program has. When the program runs, it is the descriptor it has today.
@@ -122,12 +126,12 @@ identity :: (#N: int) -> Matrix(N, N) { ... }
   value is wanted): `max :: <T>(a: T, b: T) -> T` is the same as `max :: (#T: Type, a: T, b: T) -> T`
   with `T` inferred. `<T>` stays as the short way to write it; the compiler has one kind of thing to make instances of.
 * An argument for it must be known while compiling: a constant, or a `#run`.
-* `Self` in an interface's method with a body is a compile-time parameter of the method, so `#run hashOf(Self)` runs
+* `Self` in an interface's method with a body is a compile-time parameter of the method, so `#run(hashOf(Self))` runs
   once for each type that implements the interface.
 
 ## 4. `#insert`
 
-`#insert expr` puts code where it is written. `expr` is a string known while compiling (usually a `#run`). It is parsed
+`#insert(expr)` puts code where it is written. `expr` is a string known while compiling (usually a `#run(...)`). It is parsed
 as statements in a function, as declarations at the top of a file or inside a struct, or as an expression where one is
 wanted.
 
@@ -136,37 +140,47 @@ Color :: enum { red, green, blue }
 
 // count, names and values of an enum, as library code instead of the compiler's
 extend enum E {
-    @static count  :: #run E.asEnum().values.count;
-    @static names  :: #run namesOf(E);       // [count]string
+    @static count  :: #run(E.asEnum().values.count);
+    @static names  :: #run(namesOf(E));       // [count]string
 }
 
 // A struct's own toJson, written from its members
 extend User {
-    toJson :: () -> string { #insert #run jsonWriter(User); }
+    toJson :: () -> string { #insert(#run(jsonWriter(User))); }
 }
 ```
 
 * The inserted code is checked where it is inserted, with the names seen there, like code written there. An error in
   it shows the generated code, with the place of the `#insert` and of the `#run` that made it.
-* `saad build --show-inserted` writes the inserted code of each `#insert`, to read what was generated.
+* **All generated code is in one file you can read:** a build writes every `#insert` to `build/generated.sd`. Above
+  each piece is a comment with where it came from: the file and line of the `#insert`, its function, and the `#run` that
+  made it. An error in inserted code points into `generated.sd` (which an editor opens like any file), with a note at
+  the `#insert`. The debug information does the same, so a debugger steps through the generated code.
+
+  ```odin
+  // Generated by #insert at src/user.sd:14 in User.toJson
+  // from #run(jsonWriter(User)) at src/user.sd:14
+  sb := newStringBuilder();
+  ...
+  ```
 * `extend enum E { ... }` is a new kind of extend block (like `extend enumflags F`): its functions are added to every
   enum, with `E` the enum. It is what moves `count`, `names` and `values` out of the compiler.
 
 ## 5. `Code` values
 
-A parameter written `name: #code T` takes the code of its argument instead of its value. `#insert name` puts it where
+A parameter written `name: #code T` takes the code of its argument instead of its value. `#insert(name)` puts it where
 it is written, so it runs there, as often as it is inserted: zero times, once, or in a loop.
 
 ```odin
 // ?? as library code: b only runs when a is empty
 operator ?? :: <T>(a: ?T, b: #code T) -> T {
     if a.present { return a.item; }
-    return #insert b;
+    return #insert(b);
 }
 
 // assert with the text of its condition, from its code
 assert :: (#code condition: bool) {
-    if !(#insert condition) { panic("Assertion failed: %", condition.text()); }
+    if !#insert(condition) { panic("Assertion failed: %", condition.text()); }
 }
 ```
 
@@ -180,7 +194,7 @@ assert :: (#code condition: bool) {
 
 | Special case today | Where | Becomes |
 | --- | --- | --- |
-| The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `#insert #run` |
+| The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `#insert(#run(...))` |
 | `E.count`, `E.names`, `E.values` of an enum | `src/typer.c` and `src/ir_lower.c` (static enum members) | `extend enum E` with `#run` |
 | The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `#code` parameter |
 | Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | A `#run` check of a constant argument, in `fmt` |
@@ -207,10 +221,10 @@ Some special cases are better done without compile-time code, as interfaces of t
 
 ## An order to build it in
 
-1. **The IR interpreter and `#run` of numbers, `bool` and strings.** Test: every test program's `main` also runs in
-   the interpreter, with the same output as the compiled program.
+1. **Done:** the IR interpreter and `#run(...)` of numbers, `bool` and strings. Still to do for it: a test where every
+   test program's `main` also runs in the interpreter, with the same output as the compiled program.
 2. **Results of structs, arrays, slices and lists**, copied into the data. `print` and file reading in a `#run`.
-   `#run { ... }` at the top of a file.
+   `#run({ ... })` at the top of a file.
 3. **Types as values while compiling:** a type name as its `*Type`, descriptors in the interpreter, `#type`.
 4. **`#insert` of strings,** and `extend enum E`. Move the default `hash` and `count`/`names`/`values` out.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
@@ -220,7 +234,7 @@ Each step is a pull request with its tests, and each step that moves something o
 
 ## Open
 
-* The syntax: `#run`, `#insert`, `#type`, `#code` and `#name:` follow `#if`. Jai writes compile-time parameters with
+* The syntax: `#run(...)`, `#insert(...)` and `#type(...)` are written like calls; `#code` and `#name:` follow `#if`. Jai writes compile-time parameters with
   `$`, which Saad doesn't use yet.
 * Whether a `#run` may write files only into the build directory.
 * What the language server does with a slow `#run`: wait (with the time limit), or use the last result it had.

@@ -1,0 +1,8 @@
+// expect-error: #run can't call the C function 'system'
+extern "C" {
+    system :: (command: *u8) -> i32;
+}
+
+N :: #run(system(null));
+
+main :: () {}

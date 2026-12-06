@@ -6,6 +6,7 @@
 #include <math.h>
 #include "ir.c"
 #include "ir_lower.c"
+#include "ir_interp.c"
 #include "ir_args.c"
 #include "regalloc.c"
 #include "x64_asm.c"
