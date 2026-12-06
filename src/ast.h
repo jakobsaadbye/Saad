@@ -81,6 +81,7 @@ typedef enum AstKind {
     AST_OPTIONAL_CHAIN, // a?.b and a?.m(), made by the typer
     AST_OPTIONAL_VALUE, // The value inside the optional of an AST_OPTIONAL_CHAIN
     AST_RUN,            // eval expr: the expression runs while compiling, and its value is a constant. See docs/compile_time.md
+    AST_TYPE_VALUE,     // A type where a value is wanted, e.g t := User;: its descriptor, a *Type
     AST_EXTEND,         // An extend block. Its methods are statements of the file, the block itself isn't one
 } AstKind;
 
@@ -558,6 +559,13 @@ typedef struct AstTypeof {
 
 // eval expr: a function of no parameters that gives the expression, run while compiling. The typer puts the literal of its
 // value in its place (head.replacement)
+// A type where a value is wanted, e.g 't := User;' or 'int': its descriptor, a *Type (see docs/compile_time.md)
+typedef struct AstTypeValue {
+    AstExpr  head;
+    Type    *type;
+    bool     is_name;   // Written as the name of a type, e.g int in int.type, so on the left of '.' it is the type
+} AstTypeValue;
+
 typedef struct AstRun {
     AstExpr          head;
     AstFunctionDefn *thunk;

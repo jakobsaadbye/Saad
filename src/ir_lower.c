@@ -3018,6 +3018,7 @@ static Value lower_expr(Lowerer *L, AstExpr *expr) {
         AstEnumLiteral *lit = (AstEnumLiteral *) expr;
         return value_scalar(emit_const(L, ir_type_of(expr->type), lit->enum_member->value), expr->type);
     }
+    case AST_TYPE_VALUE: return value_scalar(emit_global_addr(L, type_info_global(L, ((AstTypeValue *)expr)->type)), expr->type);
     case AST_RUN: {
         AstRun *run = (AstRun *) expr;
         if (expr->type == NULL || expr->type->kind == TYPE_VOID) return (Value){ .kind = VALUE_NONE }; // It ran while compiling

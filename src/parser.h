@@ -68,6 +68,7 @@ typedef struct Parser {
 
     jmp_buf *syntax_error; // Where parse_file() continues after a syntax error, see stop_parsing()
     int          skipped_statements; // How many statements with syntax errors were skipped
+    DynamicArray type_statics;   // of AstFunctionDefn *. The @static functions of extend blocks of types that aren't structs, e.g 'extend int { @static zero :: ... }'
     DynamicArray poisoned_names; // of char *. Names declared by statements with syntax errors. See is_poisoned_name()
 
     // Every name declared in a scope of the parsed files, e.g locals, parameters and types. A set with open addressing.

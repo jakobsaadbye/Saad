@@ -1,0 +1,135 @@
+// Lesson 31: eval
+//
+// 'eval expr' runs code while the program is compiled, and its value is put in the program, as if you had written
+// it there. Any code can run: your functions, the standard library, C. The program that runs only sees the result.
+//
+// Use it for what can be worked out before the program runs: tables, constants that come from a formula, files that
+// belong to the build, and checks that should stop the build when they fail. See docs/compile_time.md
+
+use fmt;
+use os;
+
+// 1. A lookup table, computed while compiling
+//
+// CRC-32 needs a table of 256 numbers. Written by hand it is 256 magic numbers; here it is the loop that makes them,
+// and the program gets the numbers in its data, so nothing is computed when it starts
+
+CrcTable :: struct {
+    values: [256]u32;
+}
+
+makeCrcTable :: () -> CrcTable {
+    table: CrcTable;
+    for n in 0..256 {
+        c := n as u32;
+        for k in 0..8 {
+            if c & 1 == 1 {
+                c = 0xEDB88320 ^ (c >> 1);
+            } else {
+                c = c >> 1;
+            }
+        }
+        table.values[n] = c;
+    }
+    return table;
+}
+
+CRC_TABLE :: eval makeCrcTable();
+
+crc32 :: (text: string) -> u32 {
+    crc: u32 = 0xFFFFFFFF;
+    for i in 0..text.len {
+        crc = CRC_TABLE.values[(crc ^ text[i] as u32) & 0xFF] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFF;
+}
+
+// 2. Constants from their formula
+//
+// The 64 round constants of SHA-256 are the first 32 bits of the fractions of the cube roots of the first 64 primes.
+// With eval the program can say that, instead of listing 64 numbers
+
+primes :: (count: int) -> [..]int {
+    result: [..]int;
+    candidate := 2;
+    while result.count < count {
+        isPrime := true;
+        for p in result {
+            if candidate % p == 0 {
+                isPrime = false;
+                break;
+            }
+        }
+        if isPrime {
+            result.add(candidate);
+        }
+        candidate += 1;
+    }
+    return result;
+}
+
+cubeRoot :: (x: f64) -> f64 {
+    guess := x / 3.0;
+    for i in 0..100 {
+        guess = guess - (guess * guess * guess - x) / (3.0 * guess * guess);
+    }
+    return guess;
+}
+
+roundConstants :: () -> [..]u32 {
+    result: [..]u32;
+    for p in primes(64) {
+        root := cubeRoot(p as f64);
+        fraction := root - (root as u64) as f64;
+        result.add((fraction * 4294967296.0) as u32);
+    }
+    return result;
+}
+
+ROUND_CONSTANTS :: eval roundConstants();
+
+// 3. A file of the build, in the program
+//
+// The file is read while compiling, so the program doesn't need it when it runs. A relative path is from the folder
+// of the main file
+
+firstLine :: (path: string) -> string {
+    text, err := os.readFile(path as os.Path);
+    if err != null {
+        panic("eval couldn't read the file");
+    }
+    end := 0;
+    while end < text.len && text[end] != 10 {
+        end += 1;
+    }
+    return text.slice(0, end);
+}
+
+TITLE :: eval firstLine("README.md");
+
+// 4. Checks that stop the build
+//
+// 'eval { ... }' runs a block for what it does. A failed assert in it is a compile error, so a wrong table never
+// becomes a program
+
+eval {
+    assert(ROUND_CONSTANTS.count == 64);
+    assert(ROUND_CONSTANTS[0] == 0x428a2f98);   // The first constant of the standard
+    assert(CRC_TABLE.values[1] == 0x77073096);
+}
+
+main :: () {
+    print("crc32(\"hello\") = %\n", crc32("hello"));
+    print("The first round constants: % %\n", ROUND_CONSTANTS[0], ROUND_CONSTANTS[1]);
+    print("Built with %\n", TITLE);
+
+    // eval works in a function too. Here fib(25) is a number in the program: the program doesn't call fib at all
+    print("fib(25) = %\n", eval fib(25));
+}
+
+fib :: (n: int) -> int {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}

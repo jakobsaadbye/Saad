@@ -1,0 +1,73 @@
+// Types as values. A type known while compiling (a name, or a constant 'T :: User;') is the type: its static functions,
+// T{...}, x: T, and T.type, its descriptor. A *Type in a variable ('t := User;') is only the descriptor
+use fmt;
+
+User :: struct {
+    name: string;
+    age:  int;
+
+    @static make :: (name: string) -> User { return User{name: name}; }
+}
+
+Color :: enum {
+    red,
+    green,
+    blue,
+}
+
+extend int {
+    @static zero :: () -> int { return 0; }
+}
+
+extend Color {
+    @static first :: () -> Color { return .red; }
+}
+
+memberCount :: (t: *TypeStruct) -> i64 {
+    return t.members.count;
+}
+
+describe :: (t: *Type) -> string {
+    return t.name;
+}
+
+T :: User;
+
+MEMBERS :: eval memberCount(User.type);
+COLORS :: eval Color.type.values.count;
+
+main :: () {
+    // T.type: *TypeStruct of a struct, *TypeEnum of an enum, else *Type
+    assert(User.type.members.count == 2);
+    assert(User.type.members[1].name == "age");
+    assert(Color.type.values.count == 3);
+    assert(int.type.size == 4);
+    assert(string.type.name == "string");
+
+    // Static functions, also of int and of an enum
+    assert(User.make("a").name == "a");
+    assert(int.zero() == 0);
+    assert(Color.first() == .red);
+
+    // A constant is the type
+    u := T.make("b");
+    v: T = T{name: "c"};
+    assert(u.name == "b" && v.name == "c");
+    assert(T.type.members.count == 2);
+
+    // A variable is the descriptor
+    t := User;
+    assert(t == typeInfo<User>());
+    assert(t.name == "User");
+    assert(t.asStruct().members.count == 2);
+
+    types := [int, string, User];
+    assert(types[0].size == 4);
+    assert(describe(types[1]) == "string");
+    assert(types[2] == typeInfo<User>());
+
+    assert(MEMBERS == 2);
+    assert(COLORS == 3);
+    assert(eval describe(User) == "User");
+    print("types as values: ok\n");
+}

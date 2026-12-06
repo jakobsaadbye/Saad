@@ -51,6 +51,7 @@ saad run examples/01_hello.sd
 | [28_standard_library.sd](28_standard_library.sd) | `json`, `time`, `os` and `random` |
 | [29_extend_and_implements.sd](29_extend_and_implements.sd) | `extend` for types declared elsewhere, interface methods with a body, and `@implements` |
 | [30_custom_collection.sd](30_custom_collection.sd) | A collection of your own that implements `Sequence` (and so `Iterable`) |
+| [31_eval.sd](31_eval.sd) | `eval`: tables, constants, files and checks computed while compiling |
 
 ## Bigger programs
 
