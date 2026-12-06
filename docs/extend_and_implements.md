@@ -69,7 +69,9 @@ extend enumflags F { ... }                              // Every enum flags, wit
 * The methods are the type's methods: `v.normalize()` anywhere the block is part of the program. A name that the type
   already has is an error.
 * The blocks are registered with the methods of their file, so order and files don't matter.
-* An `extend` block has methods only: members, constants and `@static` functions are declared in the type itself.
+* An `extend` block has methods and `@static` functions, e.g `extend Point { @static origin :: () -> Point { ... } }`
+  gives `Point.origin()`. `@static` is for a struct without type parameters. Members and constants are declared in the
+  type itself.
 
 ## 3. Interfaces with methods, and @implements
 

@@ -10,7 +10,7 @@ namespace collections;
 //     zip := user?.address?.zip;  // empty when user or its address is empty
 //     if age == null { ... }      // the same as !age.hasValue()
 //
-// An empty optional has the zero value of T, so == compares two optionals by their values
+// Two optionals are equal when both are empty, or both have values that are equal with the == of T
 Optional :: struct <T> {
     item:    T;
     present: bool;
@@ -33,3 +33,17 @@ Optional :: struct <T> {
         return fallback;
     }
 }
+
+// age == null: it is empty. Any T, also one that can't be compared
+operator == :: <T>(a: ?T, b: null) -> bool { return !a.present; }
+operator == :: <T>(a: null, b: ?T) -> bool { return !b.present; }
+
+// age == other: both empty, or both with equal values
+operator == :: <T>(a: ?T, b: ?T) -> bool {
+    if a.present != b.present { return false; }
+    return !a.present || a.item == b.item;
+}
+
+// age == 36: it has the value 36
+operator == :: <T>(a: ?T, b: T) -> bool { return a.present && a.item == b; }
+operator == :: <T>(a: T, b: ?T) -> bool { return b.present && a == b.item; }

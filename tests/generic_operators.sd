@@ -1,0 +1,40 @@
+// An operator can be generic: it fits by the shape of its parameters, e.g Vec<T>, and its call makes an instance like
+// the call of a generic function. An operator of the exact types wins over a generic one
+use fmt;
+
+Vec :: struct <T> {
+    x: T;
+    y: T;
+}
+
+operator +:: <T>(a: Vec<T>, b: Vec<T>) -> Vec<T> { return Vec<T>{a.x + b.x, a.y + b.y}; }
+operator *:: <T>(a: Vec<T>, k: T) -> Vec<T> { return Vec<T>{a.x * k, a.y * k}; }
+operator == :: <T>(a: Vec<T>, b: Vec<T>) -> bool { return a.x == b.x && a.y == b.y; }
+
+// Exact types win over the generic one
+operator +:: (a: Vec<string>, b: Vec<string>) -> Vec<string> { return Vec<string>{"joined", "joined"}; }
+
+V :: struct {
+    n: int;
+}
+
+main :: () {
+    a := Vec<int>{1, 2} +Vec<int>{3, 4};
+    assert(a == Vec<int>{4, 6} && a != Vec<int>{0, 0});
+    b := Vec<f64>{1.5, 2} +Vec<f64>{1, 1};
+    assert(b.x == 2.5 && b.y == 3);
+    c := Vec<int>{1, 2} *3;
+    assert(c == Vec<int>{3, 6});
+    s := Vec<string>{"a", "b"} +Vec<string>{"c", "d"};
+    assert(s.x == "joined");
+
+    // == of optionals is a generic operator of the prelude, see collections/optional.sd
+    age: ?int = 36;
+    none: ?int;
+    assert(age == 36 && age != 37 && none == null && age != null && null != age && age != none);
+    price: ?f64 = 3.25;
+    assert(price == 3.25);
+    v: ?V = V{1};
+    assert(v == V{1} && v != V{2});
+    print("ok");
+}

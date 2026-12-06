@@ -193,7 +193,7 @@ AstIdentifier *add_declaration_to_scope(Parser *parser, AstBlock *scope, AstDecl
     for (int i = 0; i < decl->idents.count; i++) {
         AstIdentifier *ident = ((AstIdentifier **)decl->idents.items)[i];
 
-        if (ident->flags & IDENTIFIER_IS_STRUCT_METHOD) {
+        if (ident->flags & (IDENTIFIER_IS_STRUCT_METHOD | IDENTIFIER_IS_EXTEND_STATIC)) {
             // Skip, as the identifier will be added to the receiving struct scope in typechecking
             continue;
         }

@@ -35,8 +35,14 @@ function: `a + b` of two `Vec2` is a call of `operator + (Vec2, Vec2)`.
 * **Types:** at least one parameter is a struct, an enum or a newtype. The operators of numbers, strings and pointers are those
   of the language. An operator of a newtype wins over the operators of the type it is made of.
 * **One per operands:** two operators with the same parameter types are an error, also in different files.
-* **Where:** at the top of a file, not inside a struct or a function. An operator isn't generic, but a generic function uses
-  the operators of its type arguments, e.g `total += x` in a `sum<T>` called with `Vec2`.
+* **Where:** at the top of a file, not inside a struct or a function. A generic function uses the operators of its type
+  arguments, e.g `total += x` in a `sum<T>` called with `Vec2`.
+* **Generic operators:** `operator + :: <T>(a: Vec<T>, b: Vec<T>) -> Vec<T> { ... }` fits any `Vec<int>`, `Vec<f64>`, ...
+  by the shape of its parameters, and the call makes an instance like the call of a generic function, so it is a direct
+  call. An operator of the exact types wins over a generic one, and a parameter with a shape (`Vec<T>`, `?T`) or an exact
+  type (`null`, `int`) wins over a bare `T`. Every type parameter must be given by an operand. `null` can be written as a
+  parameter type, e.g `operator == :: <T>(a: ?T, b: null) -> bool`. The `==` of optionals is declared this way in
+  `std/prelude/collections/optional.sd`.
 * **Visible:** like a method: an operator of a namespace that the program uses is there without importing more. `@private`
   keeps it to its namespace, or its file if it has none. It can't be called by a name.
 

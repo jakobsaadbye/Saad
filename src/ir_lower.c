@@ -1971,25 +1971,6 @@ static int lower_comparison(Lowerer *L, AstBinary *bin) {
     Type *left  = bin->left->type;
     Type *right = bin->right->type;
 
-    // An optional compared with null, a value or an optional. An empty optional is all zeros, so optionals are equal when their memory is
-    if (is_optional_type(left) || is_optional_type(right)) {
-        AstExpr *optional = is_optional_type(left) ? bin->left : bin->right;
-        AstExpr *other    = optional == bin->left ? bin->right : bin->left;
-        Type    *type     = optional->type;
-
-        int equal;
-        IrAddr a = value_to_place(L, lower_expr(L, optional)).addr;
-        if (is_null_type(other->type)) {
-            int present = emit_load(L, IR_I8, addr_add(a, optional_present_offset(type)));
-            equal = emit_binop(L, IR_XOR, IR_I8, present, emit_const(L, IR_I8, 1));
-        } else {
-            IrAddr b = value_to_place(L, convert_aggregate(L, lower_expr(L, other), type, (Ast *) bin)).addr;
-            equal = emit_values_equal(L, a, b, type);
-        }
-        if (bin->operator == TOKEN_NOT_EQUAL) return emit_binop(L, IR_XOR, IR_I8, equal, emit_const(L, IR_I8, 1));
-        return equal;
-    }
-
     // An interface with null: if it has a value
     if (is_interface_type(left) != is_interface_type(right) && (is_interface_type(left) || is_interface_type(right))) {
         AstExpr *interface = is_interface_type(left) ? bin->left : bin->right;

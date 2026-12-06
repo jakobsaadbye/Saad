@@ -1,0 +1,20 @@
+// An extend block can have @static functions, which are called with the type, e.g Point.origin()
+use fmt;
+
+Point :: struct {
+    x: int;
+    y: int;
+}
+
+extend Point {
+    @static origin :: () -> Point { return Point{0, 0}; }
+    @static make :: (x: int, y: int) -> Point { return Point{x, y}; }
+
+    sum :: () -> int { return self.x + self.y; }
+}
+
+main :: () {
+    p := Point.make(3, 4);
+    assert(p.sum() == 7 && Point.origin().x == 0);
+    print("ok");
+}

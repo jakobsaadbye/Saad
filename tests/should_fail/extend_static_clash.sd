@@ -1,0 +1,11 @@
+// expect-error: Point already has a member 'x'
+
+Point :: struct {
+    x: int;
+}
+
+extend Point {
+    @static x :: () -> int { return 0; }
+}
+
+main :: () {}
