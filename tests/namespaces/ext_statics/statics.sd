@@ -1,0 +1,10 @@
+namespace ext_statics;
+
+// @static functions this namespace adds to List, seen where ext_statics is imported or used
+extend List<T> {
+    @static single :: (value: T) -> List<T> {
+        xs: List<T>;
+        xs.add(value);
+        return xs;
+    }
+}

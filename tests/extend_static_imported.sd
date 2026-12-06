@@ -1,0 +1,10 @@
+// A @static function of an extend block in a namespace is seen where the namespace is imported, like its methods
+use fmt;
+import ext_statics;
+
+main :: () {
+    xs := List.single(3);
+    ys := List<string>.single("a");
+    assert(xs[0] == 3 && ys[0] == "a");
+    print("ok");
+}

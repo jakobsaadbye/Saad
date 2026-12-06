@@ -3290,6 +3290,28 @@ static bool file_sees(AstFile *file, AstFile *other) {
 // namespace declares, e.g 'xz :: method (v: raylib.Vector3)' in a namespace game, is an extension of the type: it is
 // called where that namespace is seen, in its own files and the files that import or use it. The prelude's methods
 // are seen everywhere
+// A @static function of an extend block is seen like a method of one: in its own file and the files that import or use
+// it, or its namespace, or everywhere when it is declared with its type or by the prelude
+static bool report_if_extend_static_not_seen(Typer *typer, AstIdentifier *ident, AstStruct *type, Ast *site) {
+    AstFile *declared = ident->head.file;
+    AstFile *from     = typer->current_file;
+    if (declared == NULL || from == NULL || is_prelude_identifier(typer, ident)) return true;
+    if (type && same_home(type->head.file, declared)) return true;
+    if (file_sees(from, declared)) return true;
+
+    const char *type_name = type && type->identifier ? type->identifier->name : "the type";
+    if (declared->ns) {
+        report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is a function that the namespace '%s' gives %s, so it is only seen where '%s' is",
+                         ident->name, declared->ns->name, type_name, declared->ns->name);
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "Import the namespace, e.g 'import %s;'", declared->ns->name);
+    } else {
+        report_error_ast(typer->parser, LABEL_ERROR, site, "'%s' is a function that %s gives %s, so it is only seen in that file and the files that import it",
+                         ident->name, declared->absolute_path, type_name);
+    }
+    report_error_ast(typer->parser, LABEL_NOTE, (Ast *)ident, "Here is the function");
+    return false;
+}
+
 bool report_if_extension_not_seen(Typer *typer, AstFunctionDefn *method, Ast *site) {
     AstFunctionDefn *declared = method->generic_function ? method->generic_function : method;
     AstFile *method_file = declared->head.head.file;
@@ -10270,6 +10292,7 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
                 AstIdentifier *constant = find_identifier_in_scope(struct_type->node->static_members, member_name);
                 // A @static function of an extend block, e.g List.filled<int>(3, 0) of 'extend List<T>': one generic function
                 if (constant && (constant->flags & IDENTIFIER_IS_EXTEND_STATIC)) {
+                    if (!report_if_extend_static_not_seen(typer, constant, struct_type->node, (Ast *)rhs)) return NULL;
                     ma->access_kind   = MEMBER_ACCESS_STATIC_STRUCT_MEMBER;
                     ma->struct_member = constant;
                     index_identifier_use((Ast *)rhs, constant);
@@ -10299,11 +10322,15 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
             if (!member && struct_type->node->generic_struct) {
                 AstIdentifier *shared = find_identifier_in_scope(struct_type->node->generic_struct->static_members, member_name);
                 if (shared && (shared->flags & IDENTIFIER_IS_EXTEND_STATIC)) {
+                    if (!report_if_extend_static_not_seen(typer, shared, struct_type->node->generic_struct, (Ast *)rhs)) return NULL;
                     if (!check_declaration_of(typer, shared)) return NULL;
                     member = shared;
                 }
             }
             ma->access_kind = MEMBER_ACCESS_STATIC_STRUCT_MEMBER;
+            // e.g Point.origin() of 'extend Point' in another file
+            if (member && (member->flags & IDENTIFIER_IS_EXTEND_STATIC) && !struct_type->node->generic_struct &&
+                !report_if_extend_static_not_seen(typer, member, struct_type->node, (Ast *)rhs)) return NULL;
             if (member && struct_type->node->generic_struct && !check_instance_constant(typer, struct_type->node, member, (Ast *)ma)) return NULL;
         } 
         else if (struct_type->node->is_union && strcmp(member_name, "kind") == 0) {
