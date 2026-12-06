@@ -1,4 +1,4 @@
-// expect-error: The value of #run has a pointer to memory that the program won't have
+// expect-error: The value of eval has a pointer to memory that the program won't have
 Holder :: struct {
     pointer: *int;
 }
@@ -12,6 +12,6 @@ holder :: () -> Holder {
     return Holder{pointer: keep(&x)};
 }
 
-H :: #run(holder());
+H :: eval(holder());
 
 main :: () {}

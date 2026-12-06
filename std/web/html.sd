@@ -1156,7 +1156,7 @@ renderTemplate :: method (r: *TemplateRenderer, template: *Template) {
     for macro in template.macros { r.variables.add(TemplateVariable{macro.name, Value{macro: macro}}); }
     if template.extends != null {
         r.chain.add(template);
-        name := textOf(r.eval(template.extends));
+        name := textOf(r.evaluate(template.extends));
         parent := r.load(name);
         r.renderTemplate(parent);
         return;
@@ -1173,10 +1173,10 @@ renderNodes :: method (r: *TemplateRenderer, nodes: []*TemplateNode) {
 renderNode :: method (r: *TemplateRenderer, node: *TemplateNode) {
     switch node.kind {
         case .text { r.out.addString(node.text); }
-        case .output { r.write(r.eval(node.expr)); }
+        case .output { r.write(r.evaluate(node.expr)); }
         case .if {
             for branch in node.branches {
-                if isTrue(r.eval(branch.condition)) {
+                if isTrue(r.evaluate(branch.condition)) {
                     r.renderNodes(branch.body);
                     return;
                 }
@@ -1184,7 +1184,7 @@ renderNode :: method (r: *TemplateRenderer, node: *TemplateNode) {
             r.renderNodes(node.orElse);
         }
         case .for {
-            items := itemsOf(r.eval(node.expr));
+            items := itemsOf(r.evaluate(node.expr));
             if items.count == 0 {
                 r.renderNodes(node.orElse);
                 return;
@@ -1206,10 +1206,10 @@ renderNode :: method (r: *TemplateRenderer, node: *TemplateNode) {
             r.variables.count = count;
         }
         case .set {
-            r.variables.add(TemplateVariable{node.names[0], r.eval(node.expr)});
+            r.variables.add(TemplateVariable{node.names[0], r.evaluate(node.expr)});
         }
         case .include {
-            name := textOf(r.eval(node.expr));
+            name := textOf(r.evaluate(node.expr));
             r.enter(node.line);
             template := r.load(name);
             chain := r.chain;
@@ -1274,19 +1274,19 @@ lookup :: method (r: *TemplateRenderer, name: string) -> Value {
 }
 
 @private
-eval :: method (r: *TemplateRenderer, e: *TemplateExpr) -> Value {
+evaluate :: method (r: *TemplateRenderer, e: *TemplateExpr) -> Value {
     switch e.kind {
         case .literal { return e.value; }
         case .name { return r.lookup(e.name); }
-        case .member { return memberValue(r.eval(e.left), e.name); }
-        case .index { return indexValue(r.eval(e.left), r.eval(e.right)); }
+        case .member { return memberValue(r.evaluate(e.left), e.name); }
+        case .index { return indexValue(r.evaluate(e.left), r.evaluate(e.right)); }
         case .list {
             list := new(ValueList);
-            for item in e.args { list.items.add(r.eval(item)); }
+            for item in e.args { list.items.add(r.evaluate(item)); }
             return Value{list: list};
         }
         case .unary {
-            value := r.eval(e.left);
+            value := r.evaluate(e.left);
             if e.name == "not" { return Value{boolean: !isTrue(value)}; }
             switch v in value {
                 case .integer { return Value{integer: -v}; }
@@ -1300,7 +1300,7 @@ eval :: method (r: *TemplateRenderer, e: *TemplateExpr) -> Value {
             if filter == null { throw errors.make("line %: there is no filter %", e.line, e.name, kind: TemplateError); }
             call := r.newCall(e);
             f := filter.value();
-            return f(&call, r.eval(e.left));
+            return f(&call, r.evaluate(e.left));
         }
         case .call {
             if e.left.kind == .name {
@@ -1315,7 +1315,7 @@ eval :: method (r: *TemplateRenderer, e: *TemplateExpr) -> Value {
                 }
                 return r.callMacro(value, e);
             }
-            return r.callMacro(r.eval(e.left), e);
+            return r.callMacro(r.evaluate(e.left), e);
         }
     }
 }
@@ -1326,7 +1326,7 @@ newCall :: method (r: *TemplateRenderer, e: *TemplateExpr) -> Call {
     call.context = r.context;
     call.templates = r.templates;
     args: [..]Value;
-    for arg in e.args { args.add(r.eval(arg)); }
+    for arg in e.args { args.add(r.evaluate(arg)); }
     call.args = args;
     return call;
 }
@@ -1356,7 +1356,7 @@ callMacro :: method (r: *TemplateRenderer, value: Value, e: *TemplateExpr) -> Va
             position += 1;
             if index >= macro.params.count { throw errors.make("line %: the macro % takes % arguments", e.line, macro.name, macro.params.count, kind: TemplateError); }
         }
-        values[index] = r.eval(arg);
+        values[index] = r.evaluate(arg);
         given[index] = true;
     }
     r.enter(e.line);
@@ -1368,7 +1368,7 @@ callMacro :: method (r: *TemplateRenderer, value: Value, e: *TemplateExpr) -> Va
     count := r.variables.count;
     r.barrier = count;
     for param, j in macro.params {
-        if !given[j] && param.value != null { values[j] = r.eval(param.value); }
+        if !given[j] && param.value != null { values[j] = r.evaluate(param.value); }
         r.variables.add(TemplateVariable{param.name, values[j]});
     }
     r.renderNodes(macro.body);
@@ -1383,17 +1383,17 @@ callMacro :: method (r: *TemplateRenderer, value: Value, e: *TemplateExpr) -> Va
 @private
 evalBinary :: method (r: *TemplateRenderer, e: *TemplateExpr) -> Value {
     if e.name == "and" {
-        left := r.eval(e.left);
+        left := r.evaluate(e.left);
         if !isTrue(left) { return left; }
-        return r.eval(e.right);
+        return r.evaluate(e.right);
     }
     if e.name == "or" {
-        left := r.eval(e.left);
+        left := r.evaluate(e.left);
         if isTrue(left) { return left; }
-        return r.eval(e.right);
+        return r.evaluate(e.right);
     }
-    a := r.eval(e.left);
-    b := r.eval(e.right);
+    a := r.evaluate(e.left);
+    b := r.evaluate(e.right);
     op := e.name;
     if op == "~" { return Value{text: fmt.sprint("%%", textOf(a), textOf(b))}; }
     if op == "==" { return Value{boolean: equalValues(a, b)}; }

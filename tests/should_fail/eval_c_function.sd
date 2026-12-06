@@ -1,0 +1,8 @@
+// expect-error: eval can't find the C function 'noSuchFunctionAnywhere'
+extern "C" {
+    noSuchFunctionAnywhere :: () -> i32;
+}
+
+N :: eval(noSuchFunctionAnywhere());
+
+main :: () {}

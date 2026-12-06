@@ -1,9 +1,0 @@
-// expect-error: #run threw an error: Assertion failed: n > 10
-check :: (n: int) -> int {
-    assert(n > 10);
-    return n;
-}
-
-N :: #run(check(3));
-
-main :: () {}

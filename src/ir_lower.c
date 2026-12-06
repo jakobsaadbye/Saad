@@ -705,12 +705,12 @@ static int lower_run_value(Lowerer *L, RunValue *value, int *globals_out);
 static void add_run_relocs(Lowerer *L, IrGlobal *global, int offset, RunValue *value, RunBlob *blob, int *globals);
 
 static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *expr, Type *type) {
-    // The value of a #run: its bytes, and pointers to the globals of what it points to
+    // The value of an eval: its bytes, and pointers to the globals of what it points to
     if (expr->head.kind == AST_RUN) {
         AstRun *run = (AstRun *) expr;
         if (expr->replacement) { write_constant(L, global, offset, expr->replacement, type); return; }
         RunValue *value = run->value;
-        if (value == NULL) lower_fail(L, (Ast *) expr, "Compiler Error: #run has no value");
+        if (value == NULL) lower_fail(L, (Ast *) expr, "Compiler Error: eval has no value");
         int *globals = malloc(value->blobs.count * sizeof(int));
         lower_run_value(L, value, globals);
         RunBlob *root = &value->blobs.items[0];
@@ -3021,7 +3021,7 @@ static Value lower_expr(Lowerer *L, AstExpr *expr) {
     case AST_RUN: {
         AstRun *run = (AstRun *) expr;
         if (expr->type == NULL || expr->type->kind == TYPE_VOID) return (Value){ .kind = VALUE_NONE }; // It ran while compiling
-        if (run->value == NULL) lower_fail(L, (Ast *) expr, "Compiler Error: #run has no value");
+        if (run->value == NULL) lower_fail(L, (Ast *) expr, "Compiler Error: eval has no value");
         return value_place(addr_global(lower_run_value(L, run->value, NULL), 0), expr->type);
     }
     case AST_STRUCT_LITERAL: {
@@ -3958,7 +3958,7 @@ typedef struct PendingThunk {
 static IrArray(PendingThunk) pending_thunks;
 
 //
-// The value of a #run (RunValue in ir.h): a global for each of its blobs, with the zeros before it, and their pointers
+// The value of an eval (RunValue in ir.h): a global for each of its blobs, with the zeros before it, and their pointers
 // to each other and to the globals of the program
 //
 
@@ -3974,7 +3974,7 @@ static void add_run_relocs(Lowerer *L, IrGlobal *global, int offset, RunValue *v
             case IR_SOURCE_FUNCTION:        reloc.target = function_global(L, r.source); break;
             case IR_SOURCE_TYPE_INFO:       reloc.target = type_info_global(L, r.source); break;
             case IR_SOURCE_INTERFACE_TABLE: reloc.target = interface_table_global(L, r.source, r.source2, NULL); break;
-            default: lower_fail(L, NULL, "Compiler Error: a pointer of the value of #run to nothing");
+            default: lower_fail(L, NULL, "Compiler Error: a pointer of the value of eval to nothing");
         }
         // The global is written after it is made: a global made meanwhile may have moved the list
         ir_array_push(L->module->globals.items[global->index]->relocs, reloc);
@@ -3996,7 +3996,7 @@ static int lower_run_value(Lowerer *L, RunValue *value, int *globals_out) {
             IrGlobal *global = ir_global_data(L->module, i == 0 ? "run_value" : "run_data", NULL, size > 0 ? (int) size : 1, blob->align > 0 ? blob->align : 1, false);
             if (blob->size > 0) memcpy(global->data + blob->prefix, blob->data, blob->size);
             globals[i] = global->index;
-            if (i > 0 && globals[i] != globals[i - 1] + 1) lower_fail(L, NULL, "Compiler Error: the globals of a #run value aren't in order");
+            if (i > 0 && globals[i] != globals[i - 1] + 1) lower_fail(L, NULL, "Compiler Error: the globals of an eval value aren't in order");
         }
         ptr_map_put(&L->run_values, value, globals[0]);
         for (int i = 0; i < count; i++) {
@@ -4096,14 +4096,14 @@ static void lower_thunk(Lowerer *L, PendingThunk *thunk) {
     ir_function_finalize(func);
 }
 
-// While lowering for a #run: checks a function before it is lowered, as the typer may not have come to it yet
+// While lowering for an eval: checks a function before it is lowered, as the typer may not have come to it yet
 static bool (*run_ensure_checked)(void *context, AstFunctionDefn *func) = NULL;
-static AstFunctionDefn *run_thunk_defn = NULL; // The thunk of a #run sets up the blocks of the @threadLocal globals, like main
+static AstFunctionDefn *run_thunk_defn = NULL; // The thunk of an eval sets up the blocks of the @threadLocal globals, like main
 static void  *run_ensure_context = NULL;
 
 static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
     if (run_ensure_checked && !run_ensure_checked(run_ensure_context, func_defn)) {
-        lower_fail(L, (Ast *)func_defn, "#run calls %s, which has errors", func_defn->identifier ? func_defn->identifier->name : "a function");
+        lower_fail(L, (Ast *)func_defn, "eval calls %s, which has errors", func_defn->identifier ? func_defn->identifier->name : "a function");
     }
     int global = ptr_map_get(&pending_functions.queued, func_defn);
     IrFunction *func = ir_function_new(L->module, L->module->globals.items[global]->name);
@@ -4235,9 +4235,9 @@ IrModule *lower_program(Parser *parser, AstFile *main_file) {
     return L->module;
 }
 
-// The IR of a #run: its function of no parameters ('thunk') and the functions it calls, in a module of their own. The
+// The IR of an eval: its function of no parameters ('thunk') and the functions it calls, in a module of their own. The
 // index of the global of the thunk is set. NULL when a function can't be lowered, which is reported
-// thrown_offset: where thrownError is in the block of the @threadLocal globals, to read the message of an error the #run throws
+// thrown_offset: where thrownError is in the block of the @threadLocal globals, to read the message of an error the eval throws
 IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *thunk_global_index, int *thrown_offset, int *run_data_allocator_global) {
     Lowerer *L = calloc(1, sizeof(Lowerer));
     L->parser = parser;

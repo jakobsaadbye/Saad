@@ -1,10 +1,10 @@
 //////////////////////////////////////////////////////////////////////////////////////////
 //
-// The interpreter of the IR, for #run (see docs/compile_time.md)
+// The interpreter of the IR, for eval (see docs/compile_time.md)
 //
 // It runs the IR that the backends get, so a function does the same while compiling as when the program runs. The
 // memory of the interpreted program is the memory of the compiler: a pointer is a pointer of this process, laid out like
-// the x64 target (8 byte pointers, little endian), so the value of a #run can be read as it is.
+// the x64 target (8 byte pointers, little endian), so the value of an eval can be read as it is.
 //
 //   * A vreg holds 64 bits. An integer is kept sign extended from the width of its type, so a comparison or a
 //     conversion only has to look at the width when it is unsigned.
@@ -12,7 +12,7 @@
 //     addresses of the copies.
 //   * A function has an address of its own (a byte of memory), so a pointer to it can be stored and called.
 //   * A C function is called directly: one of the C library, or of the library its extern block names, which is
-//     loaded. The blocks of memory that malloc, realloc and mmap give are kept track of, so the value of a #run can be
+//     loaded. The blocks of memory that malloc, realloc and mmap give are kept track of, so the value of an eval can be
 //     copied out with what it points to (run_bake).
 //
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -40,10 +40,10 @@ typedef struct Interp {
     jmp_buf    on_error;
     IrFunction *current;     // For the error: the function that was running
     int         line;
-    void       *thread_block; // The block of the @threadLocal globals: a #run is one thread, with one key
+    void       *thread_block; // The block of the @threadLocal globals: an eval is one thread, with one key
 
-    // The blocks of memory the #run got from C (malloc, realloc, mmap, ...), by their address: what a pointer in the
-    // value of the #run can point to. A hash table of 1 + the index of the block, linear probing
+    // The blocks of memory the eval got from C (malloc, realloc, mmap, ...), by their address: what a pointer in the
+    // value of the eval can point to. A hash table of 1 + the index of the block, linear probing
     IrArray(struct InterpBlock) blocks;
     uintptr_t  *block_keys;
     int        *block_index;
@@ -53,7 +53,7 @@ typedef struct Interp {
 typedef struct InterpBlock {
     uint8_t *start;
     int64_t  size;
-    bool     from_malloc;  // Given back with free when the #run is done; not memory of mmap or of a heap of Windows
+    bool     from_malloc;  // Given back with free when the eval is done; not memory of mmap or of a heap of Windows
 } InterpBlock;
 
 #ifdef __GNUC__
@@ -304,15 +304,15 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
     const char *name = global->name;
     if (strcmp(name, "runtime_compare_strings") == 0) return interp_compare_strings((uint8_t *) args[0], (uint8_t *) args[1]);
     if (strcmp(name, "runtime_builtin_assert") == 0) {
-        if ((args[0] & 0xff) == 0) interp_fail(I, "An assert failed in #run, at line %lld", (long long) args[2]);
+        if ((args[0] & 0xff) == 0) interp_fail(I, "An assert failed in eval, at line %lld", (long long) args[2]);
         return 0;
     }
     if (strcmp(name, "exit") == 0 || strcmp(name, "_exit") == 0 || strcmp(name, "ExitProcess") == 0) {
-        interp_fail(I, "#run ended the program with exit(%lld)", (long long) args[0]);
+        interp_fail(I, "eval ended the program with exit(%lld)", (long long) args[0]);
     }
-    if (strcmp(name, "abort") == 0) interp_fail(I, "#run aborted");
+    if (strcmp(name, "abort") == 0) interp_fail(I, "eval aborted");
 
-    // The key of the @threadLocal blocks (std/prelude/thread_blocks.sd): a #run has one thread, so one block
+    // The key of the @threadLocal blocks (std/prelude/thread_blocks.sd): an eval has one thread, so one block
     if (strcmp(name, "pthread_key_create") == 0) { if (args[0]) *(uint32_t *) args[0] = 1; return 0; }
     if (strcmp(name, "FlsAlloc") == 0)           return 1;
     if (strcmp(name, "pthread_getspecific") == 0 || strcmp(name, "FlsGetValue") == 0) return (int64_t) I->thread_block;
@@ -323,8 +323,8 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
 
     void *address = I->addresses[global->index];
     if (address == NULL) {
-        if (global->library) interp_fail(I, "#run can't find the C function '%s' in the library '%s'", name, global->library);
-        interp_fail(I, "#run can't find the C function '%s'", name);
+        if (global->library) interp_fail(I, "eval can't find the C function '%s' in the library '%s'", name, global->library);
+        interp_fail(I, "eval can't find the C function '%s'", name);
     }
 
     bool variadic = false;
@@ -334,7 +334,7 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
     for (int i = 0; i < call->arg_count; i++) {
         if (call->arg_is_vararg && call->arg_is_vararg[i]) variadic = true;
         if (ir_type_is_float(arg_types[i])) {
-            if (float_count == 8) interp_fail(I, "#run can't call '%s', which takes more than 8 floats", name);
+            if (float_count == 8) interp_fail(I, "eval can't call '%s', which takes more than 8 floats", name);
             double d = 0;
             bool through_dots = call->arg_is_vararg && call->arg_is_vararg[i];
             if (arg_types[i] == IR_F32 && through_dots) { float f; uint32_t bits = (uint32_t) args[i]; memcpy(&f, &bits, 4); d = f; } // Made a double, like C does
@@ -342,13 +342,13 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
             else memcpy(&d, &args[i], 8);
             floats[float_count++] = d;
         } else {
-            if (int_count == 6) interp_fail(I, "#run can't call '%s', which takes more than 6 integers", name);
+            if (int_count == 6) interp_fail(I, "eval can't call '%s', which takes more than 6 integers", name);
             ints[int_count++] = args[i];
         }
     }
 #ifdef _WIN32
-    if (float_count > 0) interp_fail(I, "#run can't call the C function '%s' with floats on Windows yet", name);
-    if (ir_type_is_float(call->return_type)) interp_fail(I, "#run can't call the C function '%s', which gives a float, on Windows yet", name);
+    if (float_count > 0) interp_fail(I, "eval can't call the C function '%s' with floats on Windows yet", name);
+    if (ir_type_is_float(call->return_type)) interp_fail(I, "eval can't call the C function '%s', which gives a float, on Windows yet", name);
     int64_t result = as_function_int(address)(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], 0, 0, 0, 0, 0, 0, 0, 0);
     interp_track_memory(I, name, args, result);
     return result;
@@ -389,17 +389,17 @@ static uint8_t *interp_address_of(Interp *I, int64_t *regs, uint8_t **slots, IrA
     case IR_ADDR_SLOT:   return slots[addr.base] + addr.offset;
     case IR_ADDR_GLOBAL: {
         uint8_t *base = I->addresses[addr.base];
-        if (base == NULL) interp_fail(I, "#run uses '%s', which isn't in the compiler", I->module->globals.items[addr.base]->name);
+        if (base == NULL) interp_fail(I, "eval uses '%s', which isn't in the compiler", I->module->globals.items[addr.base]->name);
         return base + addr.offset;
     }
-    default: interp_fail(I, "Compiler Error: an address without a kind in #run");
+    default: interp_fail(I, "Compiler Error: an address without a kind in eval");
     }
 }
 
 static int64_t interp_call_instruction(Interp *I, IrFunction *func, int64_t *regs, IrCall *call) {
     int64_t args[64];
     IrType  types[64];
-    if (call->arg_count > 64) interp_fail(I, "#run can't make a call with more than 64 arguments");
+    if (call->arg_count > 64) interp_fail(I, "eval can't make a call with more than 64 arguments");
     for (int i = 0; i < call->arg_count; i++) {
         args[i]  = regs[call->args[i]];
         types[i] = ir_vreg_type(func, call->args[i]);
@@ -410,14 +410,14 @@ static int64_t interp_call_instruction(Interp *I, IrFunction *func, int64_t *reg
         global = I->module->globals.items[call->callee];
     } else {
         global = interp_function_at(I, (uint8_t *) regs[call->callee]);
-        if (global == NULL) interp_fail(I, "#run called a pointer that isn't a function");
+        if (global == NULL) interp_fail(I, "eval called a pointer that isn't a function");
     }
     if (global->kind == IR_GLOBAL_FUNCTION) return interp_call(I, global->function, args, call->arg_count);
     return interp_call_c_function(I, global, call, args, types);
 }
 
 static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_count) {
-    if (++I->depth > INTERP_MAX_DEPTH) interp_fail(I, "#run called more than %d functions in each other, e.g a recursion that doesn't end", INTERP_MAX_DEPTH);
+    if (++I->depth > INTERP_MAX_DEPTH) interp_fail(I, "eval called more than %d functions in each other, e.g a recursion that doesn't end", INTERP_MAX_DEPTH);
     IrFunction *saved_current = I->current;
     I->current = func;
 
@@ -437,7 +437,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
     uint8_t **slots = malloc((func->slots.count + 1) * sizeof(uint8_t *));
     for (int i = 0; i < func->slots.count; i++) slots[i] = aligned + offsets[i];
 
-    if (arg_count != func->params.count) interp_fail(I, "Compiler Error: %s got %d arguments in #run, and takes %d", func->name, arg_count, func->params.count);
+    if (arg_count != func->params.count) interp_fail(I, "Compiler Error: %s got %d arguments in eval, and takes %d", func->name, arg_count, func->params.count);
     for (int i = 0; i < arg_count; i++) regs[func->params.items[i]] = args[i];
 
     int64_t result = 0;
@@ -445,7 +445,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
     while (true) {
         for (int n = 0; n < block->insts.count; n++) {
             IrInst *inst = &block->insts.items[n];
-            if (++I->steps > INTERP_MAX_STEPS) interp_fail(I, "#run ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS);
+            if (++I->steps > INTERP_MAX_STEPS) interp_fail(I, "eval ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS);
             if (inst->line) I->line = inst->line;
             IrType  type = inst->type;
             int64_t a = inst->a >= 0 ? regs[inst->a] : 0;
@@ -460,19 +460,19 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
             case IR_SLOT_ADDR:   value = (int64_t) slots[inst->imm]; break;
             case IR_GLOBAL_ADDR: {
                 uint8_t *address = I->addresses[inst->imm];
-                if (address == NULL) interp_fail(I, "#run uses '%s', which isn't in the compiler", I->module->globals.items[inst->imm]->name);
+                if (address == NULL) interp_fail(I, "eval uses '%s', which isn't in the compiler", I->module->globals.items[inst->imm]->name);
                 value = (int64_t) address;
                 break;
             }
             case IR_LOAD: {
                 uint8_t *at = interp_address_of(I, regs, slots, inst->addr);
-                if (at == NULL || (uintptr_t) at < 4096) interp_fail(I, "#run read through a null pointer");
+                if (at == NULL || (uintptr_t) at < 4096) interp_fail(I, "eval read through a null pointer");
                 value = interp_load_value(type, at);
                 break;
             }
             case IR_STORE: {
                 uint8_t *at = interp_address_of(I, regs, slots, inst->addr);
-                if (at == NULL || (uintptr_t) at < 4096) interp_fail(I, "#run wrote through a null pointer");
+                if (at == NULL || (uintptr_t) at < 4096) interp_fail(I, "eval wrote through a null pointer");
                 interp_store_value(type, at, a);
                 continue;
             }
@@ -484,19 +484,19 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
             case IR_SUB: value = interp_canonical(type, (int64_t)((uint64_t) a - (uint64_t) b)); break;
             case IR_MUL: value = interp_canonical(type, (int64_t)((uint64_t) a * (uint64_t) b)); break;
             case IR_SDIV:
-                if (b == 0) interp_fail(I, "#run divided by zero");
+                if (b == 0) interp_fail(I, "eval divided by zero");
                 value = (b == -1) ? interp_canonical(type, (int64_t)(0 - (uint64_t) a)) : interp_canonical(type, a / b);
                 break;
             case IR_SREM:
-                if (b == 0) interp_fail(I, "#run divided by zero");
+                if (b == 0) interp_fail(I, "eval divided by zero");
                 value = (b == -1) ? 0 : interp_canonical(type, a % b);
                 break;
             case IR_UDIV:
-                if (interp_unsigned_bits(type, b) == 0) interp_fail(I, "#run divided by zero");
+                if (interp_unsigned_bits(type, b) == 0) interp_fail(I, "eval divided by zero");
                 value = interp_canonical(type, (int64_t)(interp_unsigned_bits(type, a) / interp_unsigned_bits(type, b)));
                 break;
             case IR_UREM:
-                if (interp_unsigned_bits(type, b) == 0) interp_fail(I, "#run divided by zero");
+                if (interp_unsigned_bits(type, b) == 0) interp_fail(I, "eval divided by zero");
                 value = interp_canonical(type, (int64_t)(interp_unsigned_bits(type, a) % interp_unsigned_bits(type, b)));
                 break;
             case IR_AND:  value = a & b; break;
@@ -529,7 +529,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
                 case IR_CMP_ULE: r = ua <= ub; break;
                 case IR_CMP_UGT: r = ua >  ub; break;
                 case IR_CMP_UGE: r = ua >= ub; break;
-                default: interp_fail(I, "Compiler Error: a float comparison in an icmp in #run");
+                default: interp_fail(I, "Compiler Error: a float comparison in an icmp in eval");
                 }
                 value = r;
                 break;
@@ -545,7 +545,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
                 case IR_CMP_OLE: r = !unordered && fa <= fb; break;
                 case IR_CMP_OGT: r = !unordered && fa >  fb; break;
                 case IR_CMP_OGE: r = !unordered && fa >= fb; break;
-                default: interp_fail(I, "Compiler Error: an integer comparison in an fcmp in #run");
+                default: interp_fail(I, "Compiler Error: an integer comparison in an fcmp in eval");
                 }
                 value = r;
                 break;
@@ -575,7 +575,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
                 break;
             }
             default:
-                interp_fail(I, "Compiler Error: #run can't run the IR operation %d", inst->op);
+                interp_fail(I, "Compiler Error: eval can't run the IR operation %d", inst->op);
             }
             if (inst->dst >= 0) regs[inst->dst] = value;
         }
@@ -584,7 +584,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
         if (term->kind == IR_TERM_JMP) { block = term->target; continue; }
         if (term->kind == IR_TERM_BR)  { block = (regs[term->cond] & 0xff) ? term->target : term->else_target; continue; }
         if (term->kind == IR_TERM_RET) { result = term->value >= 0 ? regs[term->value] : 0; break; }
-        interp_fail(I, "Compiler Error: a block without an end in #run");
+        interp_fail(I, "Compiler Error: a block without an end in eval");
     }
 
     free(regs);
@@ -597,7 +597,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
 }
 
 // The memory of the globals: a copy of the data of each, with its pointers to the others, a byte for each function as
-// its address, and the C functions and data of this process that a #run may use
+// its address, and the C functions and data of this process that an eval may use
 static void interp_place_globals(Interp *I) {
     IrModule *module = I->module;
     I->addresses = calloc(module->globals.count + 1, sizeof(uint8_t *));
@@ -630,14 +630,14 @@ static void interp_place_globals(Interp *I) {
     }
 }
 
-// Runs the function of a #run, and writes its value into 'out': a scalar, or the bytes of an aggregate (e.g a string).
-// An error is reported at the #run
+// Runs the function of an eval, and writes its value into 'out': a scalar, or the bytes of an aggregate (e.g a string).
+// An error is reported at the eval
 //
-// The value of a #run, copied out (run_bake): the value, and what it points to, by its type. A pointer into a block of
+// The value of an eval, copied out (run_bake): the value, and what it points to, by its type. A pointer into a block of
 // C memory, or into data of the compiler's own (a string literal), copies the block, as elements of the type it points
 // to, and each element is copied in turn. A pointer to a variable, a function, the descriptor of a type or the table of
 // an interface becomes a pointer to the same of the program. A pointer to anything else, e.g a local variable of the
-// #run, is an error: it doesn't exist when the program runs
+// eval, is an error: it doesn't exist when the program runs
 //
 
 typedef struct BakeRegion {
@@ -724,7 +724,7 @@ static void bake_pointer_count(Baker *B, Type *pointee, int blob, int64_t offset
     BakeRegion *r = bake_region_of(B, p);
     if (r == NULL) {
         if (B->speculative > 0) { memset(B->value->blobs.items[blob].data + offset, 0, 8); return; }
-        interp_fail(B->I, "The value of #run has a pointer to memory that the program won't have, e.g of a local variable of the #run");
+        interp_fail(B->I, "The value of eval has a pointer to memory that the program won't have, e.g of a local variable of the eval");
     }
     int64_t addend = p - r->start;
 
@@ -735,7 +735,7 @@ static void bake_pointer_count(Baker *B, Type *pointee, int blob, int64_t offset
         return;
     }
     if (global && global->kind != IR_GLOBAL_DATA) {
-        interp_fail(B->I, "The value of #run has a pointer to '%s', which the program won't have", global->name);
+        interp_fail(B->I, "The value of eval has a pointer to '%s', which the program won't have", global->name);
     }
 
     // A copy of the block, with zeros before it (see RunData in allocator.sd)
@@ -842,7 +842,7 @@ static void bake_value(Baker *B, Type *type, int blob, int64_t offset) {
             if (!value || !table) return;
             if (bake_read(B, blob, offset + table->member_offset) == 0) return;
 
-            // The memory of the #run that an Allocator points to is copied into the data of the program, which it
+            // The memory of the eval that an Allocator points to is copied into the data of the program, which it
             // can't allocate from: the allocator of that memory there is RunData
             bool is_allocator = ts->identifier && strcmp(ts->identifier->name, "Allocator") == 0 && ts->node->head.file == B->parser->allocator_file;
             if (is_allocator && B->has_run_data_allocator) {
@@ -914,7 +914,7 @@ static RunValue *run_bake(Interp *I, Parser *parser, Type *type, uint8_t *bytes,
     return value;
 }
 
-// Runs the thunk of a #run (a function without parameters that gives the value) and gives its value: its bytes in
+// Runs the thunk of an eval (a function without parameters that gives the value) and gives its value: its bytes in
 // 'out' (at least 16), and copied out with what it points to in *value when value isn't NULL
 bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value_out) {
     RunValue **value = (RunValue **) value_out;
@@ -928,7 +928,7 @@ bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*en
 
     IrFunction *func = module->globals.items[thunk_global]->function;
     if (func == NULL) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "Compiler Error: the function of #run wasn't lowered");
+        report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "Compiler Error: the function of eval wasn't lowered");
         return false;
     }
 
@@ -943,7 +943,7 @@ bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*en
     // A function writes its results through the pointers of its first parameters, and gives 0, or an error it throws
     bool has_result = type && type->kind != TYPE_VOID;
     if (func->params.count != (has_result ? 1 : 0)) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "Compiler Error: the function of #run takes %d parameters", func->params.count);
+        report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "Compiler Error: the function of eval takes %d parameters", func->params.count);
         return false;
     }
     int64_t size = has_result && type->size > 16 ? type->size : 16;
@@ -958,13 +958,13 @@ bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*en
             uint8_t *err = *(uint8_t **)((uint8_t *) I->thread_block + thrown_offset);
             if (err) { text = *(const char **) err; count = *(int64_t *)(err + 8); }
         }
-        if (text && count > 0) report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "#run threw an error: %.*s", (int) count, text);
-        else                   report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "#run threw an error");
+        if (text && count > 0) report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "eval threw an error: %.*s", (int) count, text);
+        else                   report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "eval threw an error");
         return false;
     }
     memcpy(out, result, 16);
     if (type && type->kind == TYPE_STRING) {
-        // Its bytes outlive the memory of the #run
+        // Its bytes outlive the memory of the eval
         char *data; int64_t count;
         memcpy(&data, result, 8);
         memcpy(&count, result + 8, 8);
@@ -978,7 +978,7 @@ bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*en
         *value = run_bake(I, parser, type, result, run_data);
     }
 
-    // What the #run allocated is copied out: its memory is given back
+    // What the eval allocated is copied out: its memory is given back
     for (int i = 0; i < I->blocks.count; i++) {
         if (I->blocks.items[i].from_malloc && I->blocks.items[i].start != I->thread_block) free(I->blocks.items[i].start);
     }

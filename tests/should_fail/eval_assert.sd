@@ -1,0 +1,9 @@
+// expect-error: eval threw an error: Assertion failed: n > 10
+check :: (n: int) -> int {
+    assert(n > 10);
+    return n;
+}
+
+N :: eval(check(3));
+
+main :: () {}

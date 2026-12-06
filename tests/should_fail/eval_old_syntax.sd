@@ -1,0 +1,4 @@
+// expect-error: #run is written eval now
+N :: #run(1 + 2);
+
+main :: () {}

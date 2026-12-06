@@ -1,4 +1,4 @@
-// #run(expr) runs expr while compiling (src/ir_interp.c) and its value becomes a constant of the program
+// eval(expr) runs expr while compiling (src/ir_interp.c) and its value becomes a constant of the program
 use fmt;
 
 fib :: (n: int) -> int {
@@ -36,14 +36,14 @@ length2 :: (p: Point) -> int {
     return p.x * p.x + p.y * p.y;
 }
 
-FIB_20   :: #run(fib(20));
-SQUARES  :: #run(sumOfSquares(10));
-NEGATIVE :: #run(-7 / 2);
-HALF     :: #run(1.0 / 2.0);
-BIG      :: #run(fib(10) > 50);
-GREETING :: #run(sprint("Hello, %! % \\ ok", "compile time", 42));
-MAX      :: #run(biggest(3, 9));
-LENGTH   :: #run(length2(Point{x: 3, y: 4}));
+FIB_20   :: eval (fib(20));
+SQUARES  :: eval (sumOfSquares(10));
+NEGATIVE :: eval (-7 / 2);
+HALF     :: eval (1.0 / 2.0);
+BIG      :: eval (fib(10) > 50);
+GREETING :: eval (sprint("Hello, %! % \\ ok", "compile time", 42));
+MAX      :: eval (biggest(3, 9));
+LENGTH   :: eval (length2(Point{x: 3, y: 4}));
 
 main :: () {
     assert(FIB_20 == 6765);
@@ -56,7 +56,7 @@ main :: () {
     assert(LENGTH == 25);
 
     // In a function: the value is a literal there
-    x := #run(fib(15)) + 1;
+    x := eval (fib(15)) + 1;
     assert(x == 611);
     print("% %\n", FIB_20, GREETING);
 }

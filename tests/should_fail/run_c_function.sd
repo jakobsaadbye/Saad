@@ -1,8 +1,0 @@
-// expect-error: #run can't find the C function 'noSuchFunctionAnywhere'
-extern "C" {
-    noSuchFunctionAnywhere :: () -> i32;
-}
-
-N :: #run(noSuchFunctionAnywhere());
-
-main :: () {}

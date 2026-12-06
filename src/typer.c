@@ -3843,7 +3843,7 @@ bool check_declaration(Typer *typer, AstDeclaration *decl) {
             AstExpr *value = *value_ptr;
             Type *expr_type = check_expression(typer, value, NULL);
             if (!expr_type) return false;
-            if (value->head.kind == AST_RUN && value->replacement) {   // N :: #run(f()) is the constant of its value
+            if (value->head.kind == AST_RUN && value->replacement) {   // N :: eval(f()) is the constant of its value
                 value = *value_ptr = value->replacement;
             }
 
@@ -6435,7 +6435,7 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_WHILE:             return check_while(typer, (AstWhile *)(stmt));
     case AST_BREAK_OR_CONTINUE: return check_break_or_continue(typer, (AstBreakOrContinue *)(stmt));
     case AST_EXPR_STMT:         return check_expr_stmt(typer, (AstExprStmt *)(stmt));
-    case AST_RUN:               return check_run(typer, (AstRun *)(stmt)) != NULL; // #run(...) at the top of a file
+    case AST_RUN:               return check_run(typer, (AstRun *)(stmt)) != NULL; // eval(...) at the top of a file
     case AST_RETURN:            return check_return(typer, (AstReturn *)(stmt));
     case AST_DEFER:             return check_defer(typer, (AstDefer *)(stmt));
     case AST_TRY:               return check_try(typer, (AstTry *)(stmt));
@@ -10918,13 +10918,13 @@ static Type *check_optional_default(Typer *typer, AstBinary *binary, Type *ctx_t
 }
 
 //
-// #run(expr): the expression runs while compiling, in the interpreter of the IR (ir_interp.c), and the literal of its value
+// eval(expr): the expression runs while compiling, in the interpreter of the IR (ir_interp.c), and the literal of its value
 // takes its place. See docs/compile_time.md
 //
 
 bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value);
 
-// A function that a #run calls is checked before it is lowered, also when its file is checked later
+// A function that an eval calls is checked before it is lowered, also when its file is checked later
 static bool ensure_checked_for_run(void *context, AstFunctionDefn *func) {
     Typer *typer = context;
     // The checked flag is set before the body is checked (for recursion); the symbol name is given after it
@@ -10936,7 +10936,7 @@ static bool ensure_checked_for_run(void *context, AstFunctionDefn *func) {
             if (((AstFunctionDefn **)typer->enclosing_function_stack.items)[i] == func) in_flight = true;
         }
         if (!in_flight) return false; // Its body had errors, reported there
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func, "This function is used by a #run inside its own body, before its body is checked");
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func, "This function is used by an eval inside its own body, before its body is checked");
         return false;
     }
     Typer saved_state = *typer;
@@ -10950,7 +10950,7 @@ static bool ensure_checked_for_run(void *context, AstFunctionDefn *func) {
     return ok && func->symbol_name;
 }
 
-// The value of a #run may be a number, a bool or a string, so far
+// The value of an eval may be a number, a bool or a string, so far
 static bool is_runnable_result(Type *type) {
     if (type->newtype) return false;
     return type->kind == TYPE_INTEGER || type->kind == TYPE_FLOAT || type->kind == TYPE_BOOL || type->kind == TYPE_STRING;
@@ -10980,7 +10980,7 @@ static Type *check_run(Typer *typer, AstRun *run) {
     Type *type = run->thunk->return_types.count > 0 ? ((Type **)run->thunk->return_types.items)[0] : primitive_type(PRIMITIVE_VOID);
     if (is_untyped_type(type)) type = type->kind == TYPE_FLOAT ? primitive_type(PRIMITIVE_F64) : primitive_type(PRIMITIVE_INT);
     if (type->kind == TYPE_TUPLE) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)run, "#run gives several values, and it can give only one");
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)run, "eval gives several values, and it can give only one");
         run->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
     }

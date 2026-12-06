@@ -1,8 +1,8 @@
-// expect-error: #run threw an error
+// expect-error: eval threw an error
 divide :: (a: int, b: int) -> int {
     return a / b;
 }
 
-N :: #run(divide(1, 0));
+N :: eval(divide(1, 0));
 
 main :: () {}

@@ -275,7 +275,7 @@ typedef struct IrFunction {
 typedef struct IrReloc {
     int offset;        // Byte offset within the global's data where a pointer goes
     int target;        // Global the pointer points to
-    int64_t addend;    // Bytes past the start of the target, e.g a pointer into the middle of a block a #run made
+    int64_t addend;    // Bytes past the start of the target, e.g a pointer into the middle of a block an eval made
 } IrReloc;
 
 typedef enum IrGlobalKind {
@@ -305,13 +305,13 @@ typedef struct IrGlobal {
     bool          is_saad;   // A function of the program, not of C. It gives its name to a C function with the same name
     char         *library;   // EXTERN: the library it is in, e.g "kernel32.dll". NULL for the C runtime
 
-    // What of the program the global is, so a pointer to it in the value of a #run points to the same in the program
+    // What of the program the global is, so a pointer to it in the value of an eval points to the same in the program
     IrGlobalSource source_kind;
     void         *source;    // The AstIdentifier of a variable, AstFunctionDefn of a function, Type of a descriptor
     void         *source2;   // The TypeStruct of the interface of an interface table (source is the type)
 } IrGlobal;
 
-// The value of a #run, copied out of the interpreter (src/ir_interp.c): blobs of bytes, the first one the value
+// The value of an eval, copied out of the interpreter (src/ir_interp.c): blobs of bytes, the first one the value
 // itself and the others what it points to, e.g the bytes of a string or the elements of a list. A pointer in a blob is
 // a relocation to another blob, or to a global of the program: a variable, a function, the descriptor of a type or the
 // table of an interface. The lowering makes a global of each blob (lower_run_value in ir_lower.c)
