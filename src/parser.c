@@ -1545,9 +1545,9 @@ Ast *parse_attributed_declaration(Parser *parser) {
 
     // @static: a function inside a type that belongs to the type instead of being a method. parse_function_defn takes it
     bool in_type = parser->current_scope && parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE;
-    if (is_static && parser->current_extend && (parser->current_extend->type_params.count > 0 || parser->current_extend->is_slice || parser->current_extend->is_flags)) {
-        report_error_token(parser, LABEL_ERROR, first, "Only an extend block of a type without type parameters has @static functions");
-        report_error_ast(parser, LABEL_HINT, NULL, "Declare the function in the type itself, or as a function of the file");
+    if (is_static && parser->current_extend && (parser->current_extend->is_slice || parser->current_extend->is_flags)) {
+        report_error_token(parser, LABEL_ERROR, first, "Slices and enum flags have no @static functions, as they have no name to call them with");
+        report_error_ast(parser, LABEL_HINT, NULL, "Declare it as a function of the file");
         return NULL;
     }
     if (is_static && !in_type && !parser->current_extend) {
@@ -4097,6 +4097,20 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
         func_defn->static_of     = parser->current_extend;
         func_defn->static_target = reparse_extend_type(parser, parser->current_extend);
         if (!func_defn->static_target) return NULL;
+
+        // Of a generic type, e.g extend List<T>, it is one function of the generic struct, with the type parameters of the
+        // block first: List.filled<int>(3, 0), or List.filled(3, 0) with them inferred
+        DynamicArray *block_params = &parser->current_extend->type_params;
+        if (block_params->count > 0) {
+            DynamicArray params = da_init(block_params->count + func_defn->type_params.count, sizeof(AstIdentifier *));
+            for (int i = 0; i < block_params->count; i++) {
+                AstIdentifier *param = ast_allocate(parser, sizeof(AstIdentifier));
+                memcpy(param, ((AstIdentifier **)block_params->items)[i], sizeof(AstIdentifier));
+                da_append(&params, param);
+            }
+            for (int i = 0; i < func_defn->type_params.count; i++) da_append(&params, ((AstIdentifier **)func_defn->type_params.items)[i]);
+            func_defn->type_params = params;
+        }
     }
 
     if (self_is_mutable && !self_struct && !extend) {
@@ -4306,6 +4320,13 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     parser->reparse_self_struct     = generic->self_struct;
     parser->reparse_extend          = generic->extend_of;
 
+    // A @static function of an extend block, e.g of extend List<T>, gets the type parameters of the block again
+    AstExtend *saved_extend = parser->current_extend;
+    if (generic->static_of) {
+        parser->current_extend = generic->static_of;
+        parser->next_is_static = true;
+    }
+
     // A syntax error in it was reported when the file was parsed, so it isn't reported again
     jmp_buf  on_syntax_error;
     jmp_buf *saved_syntax_error = parser->syntax_error;
@@ -4319,6 +4340,8 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     if (parser->skipped_statements != skipped) instance = NULL; // It isn't whole, so it isn't checked
     diagnostics.muted -= 1;
     parser->syntax_error = saved_syntax_error;
+    parser->current_extend          = saved_extend;
+    parser->next_is_static          = false;
     parser->reparse_self_struct     = NULL;
     parser->reparse_extend          = NULL;
 

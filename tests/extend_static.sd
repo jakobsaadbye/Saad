@@ -1,4 +1,6 @@
-// An extend block can have @static functions, which are called with the type, e.g Point.origin()
+// An extend block can have @static functions, which are called with the type, e.g Point.origin(). One of a generic type,
+// e.g extend List<T>, is one function of the generic struct, with the type parameters of the block: List.repeated<int>(3, 7),
+// List.repeated(3, 7) or List<int>.repeated(3, 7)
 use fmt;
 
 Point :: struct {
@@ -13,8 +15,24 @@ extend Point {
     sum :: () -> int { return self.x + self.y; }
 }
 
+extend List<T> {
+    @static repeated :: (count: i64, value: T) -> List<T> {
+        xs: List<T>;
+        for 0..count { xs.add(value); }
+        return xs;
+    }
+
+    // With type parameters of its own too
+    @static zipped :: <U>(a: T, b: U) -> string { return "zipped"; }
+}
+
 main :: () {
     p := Point.make(3, 4);
     assert(p.sum() == 7 && Point.origin().x == 0);
+    a := List.repeated<int>(3, 7);
+    b := List.repeated(2, "hi");
+    c := List<f64>.repeated(1, 2);
+    assert(a.count == 3 && a[2] == 7 && b[1] == "hi" && c[0] == 2.0);
+    assert(List.zipped(1, "x") == "zipped");
     print("ok");
 }

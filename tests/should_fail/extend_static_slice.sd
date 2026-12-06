@@ -1,0 +1,7 @@
+// expect-error: Slices and enum flags have no @static functions
+
+extend []T {
+    @static empty :: () -> int { return 0; }
+}
+
+main :: () {}

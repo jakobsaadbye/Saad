@@ -1892,9 +1892,18 @@ static bool register_extend_static(Typer *typer, AstFile *file, AstFunctionDefn 
     Type *target = func->static_target;
     AstIdentifier *type_ident = target && target->kind == TYPE_NAME ? receiver_type_identifier(typer, file, target->name) : NULL;
     AstStruct *node = type_ident && type_ident->type && type_ident->type->kind == TYPE_STRUCT ? ((TypeStruct *)type_ident->type)->node : NULL;
-    if (node == NULL || node->is_interface || node->type_params.count > 0) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func->identifier, "A @static function of an extend block is for a struct without type parameters, and %s isn't one",
-                         target ? type_to_str(target) : "the type");
+    Type *target_name = target;
+    if (target && target->kind == TYPE_GENERIC_INSTANCE) {
+        target_name = target;   // e.g List<T>: of the generic struct List
+        AstIdentifier *generic_ident = receiver_type_identifier(typer, file, target->name);
+        type_ident = generic_ident;
+        node = type_ident && type_ident->type && type_ident->type->kind == TYPE_STRUCT ? ((TypeStruct *)type_ident->type)->node : NULL;
+        if (node && node->type_params.count != func->static_of->type_params.count) node = NULL;
+    }
+    int block_params = func->static_of->type_params.count;
+    if (node == NULL || node->is_interface || node->type_params.count != block_params) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)func->identifier, "A @static function of an extend block is for a struct, with the type parameters of the struct, and %s isn't one",
+                         target_name ? type_to_str(target_name) : "the type");
         func->identifier->flags |= IDENTIFIER_IS_POISONED;
         return false;
     }
@@ -10259,6 +10268,14 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
                 // 'makeStatic :: <U>(...) -> List<U>', is the same for every instance, so it is a function of the
                 // generic struct itself
                 AstIdentifier *constant = find_identifier_in_scope(struct_type->node->static_members, member_name);
+                // A @static function of an extend block, e.g List.filled<int>(3, 0) of 'extend List<T>': one generic function
+                if (constant && (constant->flags & IDENTIFIER_IS_EXTEND_STATIC)) {
+                    ma->access_kind   = MEMBER_ACCESS_STATIC_STRUCT_MEMBER;
+                    ma->struct_member = constant;
+                    index_identifier_use((Ast *)rhs, constant);
+                    if (!check_declaration_of(typer, constant)) return NULL;
+                    return constant->type;
+                }
                 bool is_function = constant && constant->decl && (constant->decl->head.flags & AST_FLAG_DECL_IS_CONSTANT_FUNCTION_DEFN);
                 char *used = is_function ? declaration_uses_type_param(constant->decl, struct_type->node->type_params) : NULL;
                 if (is_function && used == NULL) {
@@ -10278,6 +10295,14 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
                 return NULL;
             }
             member = find_identifier_in_scope(struct_type->node->static_members, member_name);
+            // Of an instance, e.g List<int>.filled(3, 0): the @static function of 'extend List<T>', of the generic struct
+            if (!member && struct_type->node->generic_struct) {
+                AstIdentifier *shared = find_identifier_in_scope(struct_type->node->generic_struct->static_members, member_name);
+                if (shared && (shared->flags & IDENTIFIER_IS_EXTEND_STATIC)) {
+                    if (!check_declaration_of(typer, shared)) return NULL;
+                    member = shared;
+                }
+            }
             ma->access_kind = MEMBER_ACCESS_STATIC_STRUCT_MEMBER;
             if (member && struct_type->node->generic_struct && !check_instance_constant(typer, struct_type->node, member, (Ast *)ma)) return NULL;
         } 

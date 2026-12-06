@@ -17,6 +17,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 - `==` and `!=` of optionals are generic operators of `collections/optional.sd`; the compiler's comparison of optionals is
   gone. `x == y` of two `?T` now uses the `==` of `T`, e.g an `operator ==` of the program
 - An `extend` block can have `@static` functions, e.g `extend Point { @static origin :: () -> Point { ... } }`
+- `@static` functions in an `extend` block of a generic type, e.g `extend List<T> { @static repeated :: ... }`, called as
+  `List.repeated<int>(3, 7)`, `List.repeated(3, 7)` or `List<int>.repeated(3, 7)`
 - `for x in c`, passing `c` as a `[]T` and printing it through `elements()` need `@implements(Iterable<T>)` now, not just
   a method named `elements`. The call stays static: it is the type's own `elements()`
 - A library method with the name of a prelude method on the same type, e.g `has` in `extend enumflags F`, is reported

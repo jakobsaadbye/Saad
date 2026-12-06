@@ -70,8 +70,10 @@ extend enumflags F { ... }                              // Every enum flags, wit
   already has is an error.
 * The blocks are registered with the methods of their file, so order and files don't matter.
 * An `extend` block has methods and `@static` functions, e.g `extend Point { @static origin :: () -> Point { ... } }`
-  gives `Point.origin()`. `@static` is for a struct without type parameters. Members and constants are declared in the
-  type itself.
+  gives `Point.origin()`. Of a generic type, e.g `extend List<T> { @static repeated :: (count: i64, value: T) -> List<T> }`,
+  it is one function of the generic struct, with the block's type parameters first: `List.repeated<int>(3, 7)`,
+  `List.repeated(3, 7)` or `List<int>.repeated(3, 7)`. Another library can add such functions to any struct, e.g to
+  `List`; a name the struct already has is an error. Members and constants are declared in the type itself.
 
 ## 3. Interfaces with methods, and @implements
 
