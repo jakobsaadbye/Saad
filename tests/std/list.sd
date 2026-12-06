@@ -62,7 +62,7 @@ main :: () {
         // [..]T and List<T> are the same type
         zs: List<int> = ys;
         assert(zs.last() == 7);
-        assert(typeof(ys) == "List<int>");
+        assert(typeof(ys).name == "List<int>");
     }
     {
         // Inserting and removing

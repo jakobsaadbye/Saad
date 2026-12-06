@@ -28,7 +28,7 @@ main :: () {
         other: struct { name: string; age: int; };
         other = person;
         assert(other == person);
-        assert(typeof(person) == "struct { name: string; age: int; }");
+        assert(typeof(person).name == "struct { name: string; age: int; }");
 
         // Designated initializers work too
         named := struct { name: string; age: int; } {age: 5, name: "bo"};
@@ -43,7 +43,7 @@ main :: () {
         assert(status == .closed);
         status = .open;
         assert(status == .open);
-        assert(typeof(status) == "enum { open, closed }");
+        assert(typeof(status).name == "enum { open, closed }");
 
         same: enum { open, closed } = .closed;
         assert(same != status);

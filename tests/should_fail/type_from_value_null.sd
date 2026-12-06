@@ -1,6 +1,6 @@
-// expect-error: #type got a *Type that is null
+// expect-error: This eval gave a *Type that is null
 none :: () -> *Type { return null; }
 
 main :: () {
-    a: #type(none());
+    a: eval none();
 }

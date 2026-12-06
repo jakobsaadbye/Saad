@@ -7,8 +7,8 @@ The compile-time built-ins are written like calls, so it is plain where the comp
 One rule decides how each is spelled:
 
 * **A keyword computes a value:** `eval expr` runs code while compiling and is its value, like any expression.
-* **`#` changes the code that is compiled:** `#if` picks code, `insertcode ...` adds code, `#type(...)` makes a type from
-  a value. These read differently on purpose, as what follows them isn't ordinary code.
+* **Keywords for the rest:** `insertcode ...` adds code, and `eval ...` where a type is written makes a type from a
+  value. Only `#if`, which picks the code that is compiled at all, keeps a `#`.
 
 The goal: any Saad code can run while the program is compiled, can treat types as values, and can produce code. With
 that, things the compiler does by hand today become library code: the default `hash` of a struct, `count`, `names` and
@@ -156,7 +156,8 @@ int.parse("42");
 Color.first();
 ```
 
-* **A value as a type:** `#type(expr)` runs `expr` while compiling, like `eval`, and uses the `*Type` it gives as a type:
+* **A value as a type:** `eval expr` where a type is written runs `expr` while compiling and uses the `*Type` it gives
+  as the type:
 
   ```odin
   pick :: (big: bool) -> *Type {
@@ -164,16 +165,31 @@ Color.first();
       return typeInfo<[256]u8>();
   }
 
-  buffer: #type(pick(BIG));                 // a [4096]u8 when BIG
-  Index :: #type(if BIG then i64 else i32); // a type alias picked while compiling
-  #type(pick(false)).type.size;             // 256: #type(...) is a type name, also in an expression
-  copy: #type(T) = value;                   // in a generic function too
+  buffer: eval pick(BIG);                  // a [4096]u8 when BIG
+  Index :: eval if BIG then i64 else i32;  // a type picked while compiling: i: Index = 5;
+  Index.size;                              // 8: as a value, Index is its *Type
   ```
 
-  Only what is inside the parentheses runs, so `#type(T).type` is the descriptor of the type. A value that isn't a
-  `*Type` (or a `*TypeStruct`, `*TypeEnum`, ...) is an error, and so is a null one.
+  A value that isn't a `*Type` (or a `*TypeStruct`, `*TypeEnum`, ...) is an error, and so is a null one.
+* **`typeof(x)`** is the type of `x`. Where a type is written it is that type, and as a value it is its `*Type`:
+
+  ```odin
+  copy: typeof(value) = value;   // also in a generic function
+  typeof(x) == int;              // compare types
+  typeof(x).name;                // "int", the name
+  typeof(User) == User;          // of a type name, the type itself
+
+  describe :: <T>(value: T) -> string {
+      return switch typeof(value) {   // a switch on types
+          case int    => "a number";
+          case User   => "a user";
+          else        => "something else";
+      };
+  }
+  ```
+
 * `*Type` values are compared with `==` (one descriptor per type); a `switch` on them is a `switch` on types.
-* While compiling, a `*Type` points to the compiler's own type, so `#type` and `insertcode` see exactly the type the
+* While compiling, a `*Type` points to the compiler's own type, so a type made with `eval` and `insertcode` see exactly the type the
   program has. When the program runs, it is the descriptor it has today.
 
 ## 3. Compile-time parameters
@@ -376,10 +392,10 @@ What it is for:
   eval { assert(User.asStruct().members.count <= 32); }     // a limit of the format it is stored in
   ```
 
-* **Choosing a type:** `#type(...)` turns a type value back into a type, e.g a buffer whose type depends on a constant:
+* **Choosing a type:** `eval` turns a type value back into a type, e.g a buffer whose type depends on a constant:
 
   ```odin
-  Buffer :: #type(if BIG then typeInfo<[4096]u8>() else typeInfo<[256]u8>());
+  Buffer :: eval if BIG then typeInfo<[4096]u8>() else typeInfo<[256]u8>();
   ```
 
 * **Tables of a type,** e.g the names of an enum: `@static names :: eval namesOf(E);` instead of the compiler making
@@ -437,8 +453,8 @@ Some special cases are better done without compile-time code, as interfaces of t
    `T :: User;` is the type itself. `T.type` is the descriptor of any named type (`*TypeStruct`, `*TypeEnum` or
    `*Type`), and `extend int { @static ... }` gives static functions to `int`, `string` and enums. All of it works in an
    `eval`, e.g `N :: eval User.type.members.count;`. A type name stays the type on the left of `.` (`Color.red`), as a
-   callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). `#type(expr)` uses a `*Type` known while
-   compiling as a type, also in a type alias, an expression and a generic function. Still to do: types that aren't
+   callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). `eval expr` where a type is written uses a
+   `*Type` known while compiling as the type, and `typeof(x)` is the type of `x`, as a type and as its `*Type`. Still to do: types that aren't
    names as values, e.g `[256]u8` or `List<int>` (for now `typeInfo<[256]u8>()`).
 4. **Partly done:** `insertcode text` of a string known while compiling, as statements in a function and as an
    expression. The code is checked where it is written, and written to `build/generated.sd` under the file, line and
@@ -453,8 +469,7 @@ Each step is a pull request with its tests, and each step that moves something o
 
 ## Open
 
-* The syntax: `eval ...` is a keyword; `insertcode ...`, `#type(...)`, `#code` and `#name:` change the code and follow
-  `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
+* The syntax: `eval`, `insertcode` and `typeof` are keywords; `#code` and `#name:` may follow `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
   `$`, which Saad doesn't use yet.
 * Whether an `eval` may write files only into the build directory.
 * What the language server does with a slow `eval`: wait (with the time limit), or use the last result it had.

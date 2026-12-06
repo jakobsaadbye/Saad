@@ -48,7 +48,7 @@ hash :: method (id: UserId) -> u64 { return (id as i64).hash(); }
 ```
 
 * **Generics:** a newtype is a type like any other, e.g `List<UserId>` or `biggest(a, b)` with `T = Meters`.
-* **Printing and reflection:** `typeof(d)` is `"Meters"`, and a value prints like the type it is made of, e.g `2.000000`. A
+* **Printing and reflection:** `typeof(d)` is `Meters` (and `typeof(d).name` is `"Meters"`), and a value prints like the type it is made of, e.g `2.000000`. A
   newtype of a struct prints with its own name, e.g `Position{x: 1.000000, y: 2.000000}`. JSON reads and writes it like the
   type it is made of.
 

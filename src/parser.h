@@ -19,7 +19,6 @@ typedef struct Parser {
     bool inside_parameter_list;
     bool unnamed_parameters; // The next parameter list is of a function type with only the types of its parameters e.g (T) -> U
     bool inside_argument_list;
-    bool run_in_parentheses;   // The expression of parse_run is only what is inside (...), e.g of #type(T), so #type(T).type is of the type
     bool inside_extern_block;
     char *extern_library;  // The library of the extern block that is parsed, e.g "kernel32.dll". NULL for extern "C"
     bool reported_error;

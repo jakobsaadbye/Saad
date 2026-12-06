@@ -75,7 +75,7 @@ main :: () {
     print("%", pet);
     printMembers(target);
 
-    // typeInfo<T>() is the type itself, without a value, and typeof(x) the name of the type of x
+    // typeInfo<T>() is the type itself, without a value, and typeof(x).name the name of the type of x
     print("A Pet has % members, and a Kind % values", typeInfo<Pet>().asStruct().members.count, typeInfo<Kind>().asEnum().values.count);
-    assert(typeof(pet) == "Pet");
+    assert(typeof(pet).name == "Pet");
 }

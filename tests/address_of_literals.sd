@@ -36,7 +36,7 @@ main :: () {
 
     // Numbers, strings, bools, enums and arrays
     n := &5;
-    assert(*n == 5 && typeof(n) == "*int");
+    assert(*n == 5 && typeof(n).name == "*int");
     f: *f32 = &2.5;
     assert(*f == 2.5);
     s := &"text";

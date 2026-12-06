@@ -32,10 +32,10 @@ main :: () {
     assert(a.capacity == 4 && a.count == 0 && a.items != null);
 
     b := Stack.withCapacity<string>(16);
-    assert(b.capacity == 16 && typeof(b) == "Stack<string>");
+    assert(b.capacity == 16 && typeof(b).name == "Stack<string>");
 
     c := Stack<f64>.withCapacity<u8>(2);   // Through an instance, as before
-    assert(c.capacity == 2 && typeof(c) == "Stack<u8>");
+    assert(c.capacity == 2 && typeof(c).name == "Stack<u8>");
 
     assert(Stack.describe() == "a stack");
     assert(Stack<int>.zero() == 0);

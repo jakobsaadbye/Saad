@@ -44,7 +44,7 @@ main :: () {
     d += 0.5;
     d = d * 2 - 1;
     d = -d;
-    assert(d == -4.0 && typeof(d) == "Meters");
+    assert(d == -4.0 && typeof(d).name == "Meters");
     assert(walk(2) == 3.5);
     assert(walk(d) < 0.0);
     assert(biggest(d, 1 as Meters) == 1.0);

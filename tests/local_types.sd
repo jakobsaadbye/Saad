@@ -41,7 +41,7 @@ main :: () {
     a := Hit{.left, 1, null};
     b := Hit{.right, 2, &a};
     assert(b.next.side == .left && b.next.at == 1);
-    assert(typeof(b) == "Hit");
+    assert(typeof(b).name == "Hit");
     assert(fmt.sprint("%", Side.right) == ".right");
 
     // In collections, with methods declared outside of it, and through reflection

@@ -1,4 +1,4 @@
-// #type(expr): expr runs while compiling and gives a *Type, which is used as a type
+// eval where a type is written: it runs while compiling and gives a *Type, which is the type. typeof(x) is the type of x
 use fmt;
 
 BIG :: true;
@@ -16,33 +16,53 @@ pick :: (big: bool) -> *Type {
 }
 
 // A type alias of a type that is picked while compiling
-Index :: #type(switch BIG {
+Index :: eval switch BIG {
     case true => i64;
     else      => i32;
-});
+};
 
 sizeOf :: <T>(value: T) -> i64 {
-    copy: #type(T) = value;
-    return typeInfo<#type(T) > ().size;
+    copy: typeof(value) = value;
+    return typeof(copy).size;
+}
+
+// A switch on types: typeof gives a *Type, and a type name in a case is its *Type
+describe :: <T>(value: T) -> string {
+    return switch typeof(value) {
+        case int    => "a number";
+        case string => "some text";
+        case User   => "a user";
+        else        => "something else";
+    };
 }
 
 main :: () {
-    buffer: #type(pick(BIG));
+    buffer: eval pick(BIG);
     assert(buffer.count == 64);
-    small: #type(pick(false));
+    small: eval pick(false);
     assert(small.count == 16);
 
     i: Index = 5;
-    assert(Index.type.size == 8 && i == 5);
+    assert(Index.size == 8 && Index == i64 && i == 5);   // As a value, Index is its *Type
 
-    u: #type(User) = User{name: "a"};
+    u: typeof(User{}) = User{name: "a"};
     assert(u.name == "a");
     T :: User;
-    v: #type(T) = User{name: "b"};
+    v: eval T = User{name: "b"};
     assert(v.name == "b");
 
-    assert(#type(pick(false)).type.size == 16);
+    assert((eval pick(false)).size == 16);
+
+    // typeof(x): the type of x, as a type and as a value
+    n := 5;
+    m: typeof(n) = 6;
+    assert(typeof(m) == int && typeof(n).name == "int" && typeof(1.5) == float);
+    assert(typeof(u) == User && typeof(&u).name == "*User" && typeof(User) == User);
+    Copy :: typeof(u);
+    w: Copy = User{name: "c"};
+    assert(w.name == "c");
     assert(sizeOf(7) == 4);
     assert(sizeOf(u) == User.type.base.size);
-    print("#type: ok\n");
+    assert(describe(1) == "a number" && describe("hi") == "some text" && describe(User{}) == "a user" && describe(1.5) == "something else");
+    print("eval as a type: ok\n");
 }

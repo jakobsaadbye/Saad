@@ -2617,6 +2617,8 @@ Type *resolve_anonymous_type(Typer *typer, Type *type) {
 }
 
 static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type);
+static bool is_descriptor_pointer(Typer *typer, Type *type);
+static AstExpr *make_type_value(Typer *typer, Type *type, Ast *site);
 
 Type *resolve_type(Typer *typer, Type *type) {
     if (is_primitive_type(type->kind)) {
@@ -2745,6 +2747,18 @@ Type *resolve_type(Typer *typer, Type *type) {
         }
 
         index_type_name_use((Ast *)type, ident);
+
+        // A constant made by eval that gives a *Type is that type, e.g Buffer :: eval pickType(); then b: Buffer
+        if (ident->decl && (ident->decl->flags & DECLARATION_CONSTANT) && ident->decl->values.count == 1 && is_descriptor_pointer(typer, ident->type)) {
+            AstExpr *value = ((AstExpr **)ident->decl->values.items)[0];
+            if (value->head.kind == AST_RUN) {
+                TypeFromValue from = {0};
+                from.head.head = type->head;
+                from.head.kind = TYPE_FROM_VALUE;
+                from.run       = (AstRun *)value;
+                return resolve_type_from_value(typer, &from);
+            }
+        }
 
         if (ident->type == NULL || !identifier_is_type(ident)) {
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(type), "'%s' is not a type", type->name);
@@ -9354,11 +9368,28 @@ Type *check_array_access(Typer *typer, AstArrayAccess *array_ac) {
     return elem_type;
 }
 
+// The type of a value, without the untyped of a literal, e.g int of typeof(1)
+static Type *typeof_type(Type *type) {
+    if (type && type->kind == TYPE_INTEGER && ((TypePrimitive *)type)->kind == PRIMITIVE_UNTYPED_INT)   return primitive_type(PRIMITIVE_INT);
+    if (type && type->kind == TYPE_FLOAT   && ((TypePrimitive *)type)->kind == PRIMITIVE_UNTYPED_FLOAT) return primitive_type(PRIMITIVE_FLOAT);
+    return type;
+}
+
+// The type typeof(expr) is of: of a type name, the type itself (typeof(User) is User, not *Type), else the type of the value
+static Type *typeof_operand_type(AstExpr *expr, Type *expr_type) {
+    AstExpr *value = expr->replacement ? expr->replacement : expr;
+    if (value->head.kind == AST_TYPE_VALUE && (((AstTypeValue *)value)->is_name || expr->head.kind == AST_LITERAL)) return ((AstTypeValue *)value)->type;
+    return typeof_type(expr_type);
+}
+
+// typeof(x): the type of x as a value, its *Type, e.g typeof(x).name or typeof(x) == int
 Type *check_typeof(Typer *typer, AstTypeof *ast_typeof) {
     Type *expr_type = check_expression(typer, ast_typeof->expr, NULL);
     if (!expr_type) return NULL;
 
-    return (Type *) type_defn_string;
+    AstExpr *value = make_type_value(typer, typeof_operand_type(ast_typeof->expr, expr_type), (Ast *)ast_typeof);
+    ast_typeof->head.replacement = value;
+    return value->type;
 }
 
 Type *check_sizeof(Typer *typer, AstSizeof *ast_sizeof) {
@@ -11128,6 +11159,10 @@ static bool is_descriptor_pointer(Typer *typer, Type *type) {
 
 // #type(expr): expr runs while compiling and gives a *Type. The type it describes takes the place of #type(...)
 static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type) {
+    if (type->of) {   // typeof(expr)
+        Type *of = check_expression(typer, type->of, NULL);
+        return of ? resolve_type(typer, typeof_operand_type(type->of, of)) : NULL;
+    }
     if (type->resolved) return type->resolved;
     AstRun *run = type->run;
     if (run->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
@@ -11136,8 +11171,8 @@ static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type) {
     if (!thunk_type) { run->head.head.flags |= AST_FLAG_HAS_ERRORS; return NULL; }
     Type *given = run->thunk->return_types.count > 0 ? ((Type **)run->thunk->return_types.items)[0] : NULL;
     if (!is_descriptor_pointer(typer, given)) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "#type wants a *Type, and got %s", given ? type_to_str(given) : "nothing");
-        report_error_ast(typer->parser, LABEL_HINT, NULL, "A type name is its *Type, e.g #type(User), #type(pick()) of pick :: () -> *Type, or #type(typeInfo<[256]u8>())");
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "A type written with eval is a *Type, and this gives %s", given ? type_to_str(given) : "nothing");
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "A type name is its *Type, e.g eval pick() of pick :: () -> *Type, or eval typeInfo<[256]u8>()");
         run->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
     }
@@ -11150,7 +11185,7 @@ static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type) {
     }
     Type *held = run_type_value();
     if (!held) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "#type got a *Type that is null, or doesn't describe a type of the program");
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "This eval gave a *Type that is null, or doesn't describe a type of the program");
         run->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
     }

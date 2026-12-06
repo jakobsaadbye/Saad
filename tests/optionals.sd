@@ -38,7 +38,7 @@ main :: () {
         assert(a.hasValue() && a != null && a.value() == 36);
         a = null;
         assert(a == null && a.valueOr(7) == 7);
-        assert(typeof(a) == "?int");
+        assert(typeof(a).name == "?int");
     }
 
     // ?? gives the value, or the right side, which is only computed when it is needed
@@ -48,7 +48,7 @@ main :: () {
         x := half(6) ?? fallback();
         y := half(5) ?? fallback();
         assert(x == 3 && y == 99 && calls == 1);
-        assert(typeof(half(4) ?? 0) == "int");
+        assert(typeof(half(4) ?? 0).name == "int");
 
         // ?? binds tighter than comparisons and looser than arithmetic
         assert(half(8) ?? 0 > 3);
@@ -58,7 +58,7 @@ main :: () {
         z := half(1) ?? half(3) ?? 11;
         assert(z == 11);
         w := half(1) ?? half(4);
-        assert(w == 2 && typeof(w) == "?int");
+        assert(w == 2 && typeof(w).name == "?int");
     }
 
     // Comparing with a value is true when it has that value
@@ -85,7 +85,7 @@ main :: () {
         maybe.add(null);
         maybe.add(half(8));
         assert(maybe.count == 3 && maybe[1] == null && maybe[2] == 4);
-        assert(typeof(maybe) == "List<?int>");
+        assert(typeof(maybe).name == "List<?int>");
 
         assert(unwrapOr(half(7), 42) == 42);
         assert(unwrapOr(5, 0) == 5);
@@ -103,8 +103,8 @@ main :: () {
         assert(someone?.name == "Cy");
         assert(someone?.address?.zip ?? 0 == 7);
         assert(someone?.greet() ?? "" == "Hi Cy");
-        assert(typeof(someone?.address?.zip) == "?int");
-        assert(typeof(someone?.age) == "?int"); // Not ??int
+        assert(typeof(someone?.address?.zip).name == "?int");
+        assert(typeof(someone?.age).name == "?int"); // Not ??int
 
         user := User{name: "Di"};
         assert(user.manager?.name ?? "no manager" == "no manager");

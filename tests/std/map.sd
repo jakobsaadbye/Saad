@@ -32,7 +32,7 @@ main :: () {
         // A literal gives a Map<string, int>
         ages := ["alice": 31, "bob": 27];
         assert(ages.count == 2);
-        assert(typeof(ages) == "Map<string, int>");
+        assert(typeof(ages).name == "Map<string, int>");
         assert(ages["alice"] == 31 && ages["bob"] == 27);
 
         // m[k] = v adds or changes

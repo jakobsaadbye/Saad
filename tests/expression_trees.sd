@@ -107,7 +107,7 @@ main :: () {
     assert(q.filter(u => u.age * 2 + 1 > minAge) == "(((u.age * 2) + 1) > 18)");
     text, row := q.pick(u => {name: u.name, older: u.age + 1});
     assert(text == "{name: u.name, older: (u.age + 1)}");
-    assert(typeof(row) == "struct { name: string; older: int; }");
+    assert(typeof(row).name == "struct { name: string; older: int; }");
 
     e: Expr<(User) -> bool> = x => x.name == "Ada";
     assert(e.parameters.count == 1 && e.parameters[0] == "x");

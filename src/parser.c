@@ -1145,6 +1145,7 @@ AstDeclaration *add_union_member(Parser *parser, AstIdentifier *ident, Type *typ
 
 static Ast *block_statement(Parser *parser, AstBlock *block);
 static bool is_insert_start(Parser *parser, int lookahead);
+static bool is_old_type_directive(Parser *parser, int lookahead);
 static AstInsert *parse_insert(Parser *parser, bool is_statement);
 static AstExpr *parse_run(Parser *parser);
 
@@ -2293,24 +2294,26 @@ TypeFunction *parse_function_signature(Parser *parser) {
 Type *parse_type(Parser *parser) {
     Token next = peek_next_token(parser);
 
-    // #type(expr): a *Type known while compiling, as a type
-    if (next.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "type") == 0) {
-        eat_token(parser);   // #, and parse_run eats 'type'
-        if (peek_token(parser, 1).type != '(') {
-            report_error_token(parser, LABEL_ERROR, peek_token(parser, 1), "Expected '(' after #type, e.g #type(T)");
-            return NULL;
-        }
-        parser->run_in_parentheses = true;
-        AstExpr *run = parse_run(parser);
-        parser->run_in_parentheses = false;
-        if (!run) return NULL;
+    if (is_old_type_directive(parser, 0)) {
+        report_error_token(parser, LABEL_ERROR, next, "#type(...) is written eval now, e.g buffer: eval pickType(); or Buffer :: eval pickType();");
+        return NULL;
+    }
+
+    // eval expr: a *Type known while compiling, as a type. typeof(expr): the type of the expression
+    if (next.type == TOKEN_EVAL || next.type == TOKEN_TYPEOF) {
+        AstExpr *run = NULL;
+        AstTypeof *of = NULL;
+        if (next.type == TOKEN_EVAL) run = parse_run(parser);
+        else                         of  = parse_typeof(parser);
+        if (!run && !of) return NULL;
         TypeFromValue *type = ast_allocate(parser, sizeof(TypeFromValue));
         type->head.head.kind  = AST_TYPE;
         type->head.head.file  = parser->current_file;
         type->head.head.start = next.start;
-        type->head.head.end   = run->head.end;
+        type->head.head.end   = run ? run->head.end : of->head.head.end;
         type->head.kind       = TYPE_FROM_VALUE;
         type->run             = (AstRun *)run;
+        type->of              = of ? of->expr : NULL;
         return (Type *)type;
     }
 
@@ -2593,6 +2596,12 @@ Type *parse_type(Parser *parser) {
 // Returns true if the tokens from the lookahead can only be a type, making 'Name :: <tokens>' a type alias e.g Byte :: u8; IntPtr :: *int;
 // Ints :: []int; IntList :: List<int>; Callback :: (x: int) -> int;
 // A single name e.g 'Alias :: Point;' could also be a constant, so the typer decides what that is
+// #type(...), which is written eval now
+static bool is_old_type_directive(Parser *parser, int lookahead) {
+    Token name = peek_token(parser, lookahead + 1);
+    return peek_token(parser, lookahead).type == '#' && name.type == TOKEN_LITERAL_IDENTIFIER && strcmp(name.as_value.value.identifier.name, "type") == 0;
+}
+
 bool starts_type_alias(Parser *parser, int lookahead) {
     Token token = peek_token(parser, lookahead);
 
@@ -2606,8 +2615,8 @@ bool starts_type_alias(Parser *parser, int lookahead) {
 
     if (is_primitive_type_token(token))                       return true;
     if (token.type == TOKEN_STRING || token.type == TOKEN_ANY) return true;
-    if (token.type == '#' && peek_token(parser, lookahead + 1).type == TOKEN_LITERAL_IDENTIFIER &&
-        strcmp(peek_token(parser, lookahead + 1).as_value.value.identifier.name, "type") == 0) return true;   // e.g Index :: #type(...);
+    if (is_old_type_directive(parser, lookahead))              return true;   // An error, see parse_type()
+    if (token.type == TOKEN_TYPEOF)                           return true;   // e.g Copy :: typeof(original);
     if (token.type == '*')                                    return true; // Dereferencing is never constant, so this is a pointer type
     if (token.type == '?')                                    return true; // An optional e.g MaybeInt :: ?int;
 
@@ -5886,22 +5895,9 @@ static AstExpr *parse_run(Parser *parser) {
     // eval binds like a unary operator: eval fib(15) + 1 is (eval fib(15)) + 1
     func_defn->body = new_block(parser, BLOCK_IMPERATIVE);
     AstExpr *expr = NULL;
-    if (parser->run_in_parentheses) {   // #type(expr)
-        parser->run_in_parentheses = false;
-        Token open = peek_next_token(parser);
-        expect(parser, open, '(');
-        eat_token(parser);
-        expr = parse_expression(parser, MIN_PRECEDENCE);
-        if (!expr) return NULL;
-        Token close = peek_next_token(parser);
-        expect(parser, close, ')');
-        eat_token(parser);
-        end = close.end;
-    } else {
-        expr = parse_expression(parser, get_operator_precedence(OP_UNARY_MINUS));
-        if (!expr) return NULL;
-        end = expr->head.end;
-    }
+    expr = parse_expression(parser, get_operator_precedence(OP_UNARY_MINUS));
+    if (!expr) return NULL;
+    end = expr->head.end;
 
     AstReturn *ast_return = ast_allocate(parser, sizeof(AstReturn));
     ast_return->head.kind  = AST_RETURN;
@@ -6205,18 +6201,9 @@ AstExpr *parse_leaf(Parser *parser) {
     if (t.type == TOKEN_IF) return parse_if_then(parser);
     if ((t.type == TOKEN_INSERTCODE || t.type == '#') && is_insert_start(parser, 0)) return (AstExpr *) parse_insert(parser, false);   // x := insertcode eval f();
 
-    // #type(expr) in an expression: the type it gives, e.g #type(pick()).type or #type(pick()){...}
-    if (t.type == '#' && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER && strcmp(peek_token(parser, 1).as_value.value.identifier.name, "type") == 0) {
-        Type *type = parse_type(parser);
-        if (!type) return NULL;
-        AstTypeValue *value = ast_allocate(parser, sizeof(AstTypeValue));
-        value->head.head.kind  = AST_TYPE_VALUE;
-        value->head.head.file  = parser->current_file;
-        value->head.head.start = type->head.start;
-        value->head.head.end   = type->head.end;
-        value->type    = type;
-        value->is_name = true;
-        return (AstExpr *) value;
+    if (is_old_type_directive(parser, 0)) {
+        report_error_token(parser, LABEL_ERROR, t, "#type(...) is written eval now, e.g eval pickType() gives the *Type");
+        return NULL;
     }
 
     // A built-in type as a value, e.g 'int' in print(int): its descriptor

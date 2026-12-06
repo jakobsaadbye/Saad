@@ -78,7 +78,7 @@ main :: () {
         a: Box<int>;
         b: Box<f64>;
         assert(a.value == 1 && a.count == 2 && a.label == "box");
-        assert(b.value == 1.0 && typeof(b.value) == "f64");
+        assert(b.value == 1.0 && typeof(b.value).name == "f64");
         c := Box<i64>{value: 9};
         assert(c.value == 9 && c.count == 2);
     }
@@ -86,7 +86,7 @@ main :: () {
         // Anonymous structs, where the defaults are a part of the type
         stats := struct { hp: int = 100; mp: int; } {mp: 5};
         assert(stats.hp == 100 && stats.mp == 5);
-        assert(typeof(stats) == "struct { hp: int = 100; mp: int; }");
+        assert(typeof(stats).name == "struct { hp: int = 100; mp: int; }");
 
         empty: struct { hp: int = 100; mp: int; };
         assert(empty.hp == 100);
