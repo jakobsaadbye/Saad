@@ -129,9 +129,9 @@
     "directives": {
       "patterns": [
         {
-          "comment": "#if, code for some targets only",
+          "comment": "#if, code for some targets only. #insert and #type, code and types made while compiling",
           "name": "keyword.control.directive.saad",
-          "match": "#\\s*if\\b"
+          "match": "#\\s*(if|insert|type)\\b"
         },
         {
           "comment": "The names of the condition of an #if",

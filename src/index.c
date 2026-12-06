@@ -379,6 +379,11 @@ void index_identifier_use(Ast *site, AstIdentifier *ident) {
     index_name_use(site, site->start, site->end, ident);
 }
 
+void index_spelled_use(Ast *site, AstIdentifier *ident, const char *spelled) {
+    if (!program_index.enabled || !has_position(site) || ident == NULL) return;
+    add_reference(site->file, site->start, site->end, index_identifier(ident), spelled);
+}
+
 void index_enumerator_use(Ast *site, AstEnumerator *etor) {
     if (!program_index.enabled || !has_position(site) || etor == NULL) return;
     add_reference(site->file, site->start, site->end, index_enumerator(etor), etor->name);
@@ -645,6 +650,11 @@ static char *attributes_text(AstFile *file, Pos name) {
         char *text = file->text + starts[l - 1];
         while (*text == ' ' || *text == '\t') text++;
         if (text[0] != '@') break;
+        // A declaration with attributes on its line isn't attributes of the name below it, e.g '@embed base: Type;'
+        char *end = text;
+        while (*end && *end != '\n' && *end != '\r') end++;
+        while (end > text && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (end > text && (end[-1] == ';' || end[-1] == '{' || end[-1] == '}')) break;
         first = l;
     }
 

@@ -46,8 +46,19 @@ typedef struct Segment {
 typedef struct Target {
     Namespace     *ns;
     AstIdentifier *type_name;
+    Type          *primitive;   // A built-in type by its name, e.g the int of int.zero() or string.type
     Type          *type;
 } Target;
+
+// The built-in type of the name, e.g int or string, or NULL
+static Type *primitive_named(Typer *typer, const char *name) {
+    if (strcmp(name, "string") == 0) return typer->type_string ? (Type *)typer->type_string : NULL;
+    for (int kind = PRIMITIVE_INVALID + 1; kind <= PRIMITIVE_VOID; kind++) {
+        Type *type = primitive_type((PrimitiveKind)kind);
+        if (type && type->kind != TYPE_VOID && strcmp(type_to_str(type), name) == 0) return type;
+    }
+    return NULL;
+}
 
 static bool is_name_char(char c) {
     return isalnum((unsigned char)c) || c == '_';
@@ -392,6 +403,14 @@ static bool resolve_chain(Typer *typer, AstBlock *scope, Segment *segments, int 
         goto rest;
     }
 
+    // A built-in type, e.g int of int.zero() or int.type
+    Type *primitive = segments[0].call || segments[0].index ? NULL : primitive_named(typer, segments[0].name);
+    if (primitive) {
+        *target = (Target){ .primitive = primitive };
+        next = 1;
+        goto rest;
+    }
+
     // A namespace, which can have dots in its name, e.g game.physics
     AstIdentifier *first = lookup_visible(scope, segments[0].name);
     if (!first || (first->flags & IDENTIFIER_IS_NAMESPACE)) {
@@ -427,6 +446,20 @@ rest:
             AstIdentifier *ident = find_namespace_declaration(target->ns, segment->name);
             if (!ident || !target_of_identifier(typer, ident, segment, target)) return false;
             continue;
+        }
+        if (target->type_name || target->primitive) {
+            Type *named = target->primitive ? target->primitive : named_type(target->type_name);
+            if (named && strcmp(segment->name, "type") == 0 && !segment->call) {   // T.type, the descriptor of T
+                *target = (Target){ .type = type_member_type(typer, named) };
+                if (!target->type) return false;
+                continue;
+            }
+            AstFunctionDefn *type_static = named && named->kind != TYPE_STRUCT ? find_type_static(typer, named, segment->name) : NULL;
+            if (type_static) {   // e.g int.zero() of 'extend int { @static zero :: ... }'
+                if (!target_of_identifier(typer, type_static->identifier, segment, target)) return false;
+                continue;
+            }
+            if (target->primitive) return false;
         }
         if (target->type_name) {
             Type *type = named_type(target->type_name);
@@ -658,6 +691,21 @@ static void add_members(Typer *typer, Type *type) {
     }
 }
 
+// What every type written by its name has: T.type, its descriptor, and the @static functions of the extend blocks of a
+// type that isn't a struct, e.g int.zero()
+static void add_type_members(Type *type, DynamicArray *seen) {
+    Typer *typer = completing_typer;
+    if (typer == NULL || type == NULL) return;
+    Type *descriptor = type_member_type(typer, type);
+    if (descriptor && !already_added(seen, "type")) add_item("type", "constant", type_to_str(descriptor), "The descriptor of the type, e.g User.type.members");
+    if (type->kind == TYPE_STRUCT) return;
+    DynamicArray *statics = &typer->parser->type_statics;
+    for (int i = 0; i < statics->count; i++) {
+        AstFunctionDefn *func = ((AstFunctionDefn **)statics->items)[i];
+        if (find_type_static(typer, type, func->identifier->name) == func && !already_added(seen, func->identifier->name)) add_identifier(func->identifier);
+    }
+}
+
 // Writing a type by its name, e.g the values of an enum, the variants of a union or the constants of a struct
 static void add_static_members(AstIdentifier *type_name) {
     DynamicArray seen = da_init(32, sizeof(char *));
@@ -682,7 +730,6 @@ static void add_static_members(AstIdentifier *type_name) {
         add_item("values", "constant", detail, "The values, in the order they are declared");
         snprintf(detail, sizeof(detail), "(n: int) -> ?%s", name);
         add_item("from", "function", detail, "The value with the number, or empty when no value has it, e.g E.from(n) ?? .first");
-        return;
     }
     if (type->kind == TYPE_STRUCT) {
         AstStruct *node = ((TypeStruct *)type)->node;
@@ -694,6 +741,7 @@ static void add_static_members(AstIdentifier *type_name) {
         }
         if (node->static_members) add_scope_identifiers(node->static_members, &seen);
     }
+    add_type_members(type, &seen); // After the values, which are what you want most often
 }
 
 // The public declarations of a namespace, and the private ones for a file of the same namespace
@@ -1687,6 +1735,10 @@ void complete_program(Typer *typer, DynamicArray files) {
     if (target.ns && in_attribute) add_namespace_attributes(target.ns, file);
     else if (target.ns)        add_namespace_declarations(target.ns, file);
     else if (target.type_name) add_static_members(target.type_name);
+    else if (target.primitive) {
+        DynamicArray seen = da_init(8, sizeof(char *));
+        add_type_members(target.primitive, &seen);
+    }
     else                       add_members(typer, struct_of_unchecked_type(scope, target.type));
 }
 

@@ -10162,6 +10162,11 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
             AstTypeValue *value = (AstTypeValue *)make_type_value(typer, named, (Ast *)ma);
             value->head.type = type_member_type(typer, named);
             if (!value->head.type) return NULL;
+            // For an editor: the 'type' is the descriptor struct, e.g TypeStruct, so hover and go to definition show it
+            Type *descriptor = ((TypePointer *)value->head.type)->pointer_to;
+            if (descriptor->kind == TYPE_STRUCT && ((TypeStruct *)descriptor)->node && ((TypeStruct *)descriptor)->node->identifier) {
+                index_spelled_use((Ast *)ma->right, ((TypeStruct *)descriptor)->node->identifier, "type");
+            }
             ma->head.replacement = (AstExpr *)value;
             return value->head.type;
         }
@@ -10174,6 +10179,7 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
             typer->checking_callee = callee;
             if (!type) return NULL;
             ma->head.replacement = (AstExpr *)literal;
+            index_identifier_use((Ast *)ma->right, type_static->identifier);   // The literal is the whole int.zero
             return type;
         }
         if (named && left->head.kind == AST_TYPE_VALUE) {
@@ -11208,6 +11214,18 @@ static const char *path_from_project(const char *path) {
     return path;
 }
 
+// The code of an #insert has an error, reported in build/generated.sd. The #insert gets one too, so the file it is in shows
+// it, e.g in an editor. The names its code declares are poisoned, so their uses aren't errors as well
+static void insert_failed(Typer *typer, AstInsert *insert, int names_before) {
+    AstFile *generated = typer->parser->generated_file;
+    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)insert, "The code of this #insert has an error, in %s", generated ? generated->absolute_path : "build/generated.sd");
+    insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
+    if (!insert->scope) return;
+    for (int i = names_before; i < insert->scope->identifiers.count; i++) {
+        ((AstIdentifier **)insert->scope->identifiers.items)[i]->flags |= IDENTIFIER_IS_POISONED;
+    }
+}
+
 static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
     Parser *parser = typer->parser;
     if (insert->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
@@ -11250,6 +11268,7 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
     }
 
     int diagnostics_before = diagnostics.count;
+    int names_before = insert->scope ? insert->scope->identifiers.count : 0;
     int first = add_generated_code(parser, header, code);
     free(code);
     AstExpr *expression = NULL;
@@ -11257,8 +11276,7 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
     bool syntax_error = false;   // One the parser went on after counts too
     for (int i = diagnostics_before; i < diagnostics.count; i++) if (diagnostics.items[i].label == LABEL_ERROR) syntax_error = true;
     if (!parsed || syntax_error) {
-        report_error_ast(parser, LABEL_NOTE, (Ast *)insert, "In the code of this #insert, which is in build/generated.sd");
-        insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        insert_failed(typer, insert, names_before);
         return NULL;
     }
     insert->inserted = true;
@@ -11270,16 +11288,14 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
             if (!check_statement(typer, ((Ast **)insert->statements.items)[i])) ok = false;
         }
         if (!ok) {
-            report_error_ast(parser, LABEL_NOTE, (Ast *)insert, "In the code of this #insert, which is in build/generated.sd");
-            insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
+            insert_failed(typer, insert, names_before);
             return NULL;
         }
         return primitive_type(PRIMITIVE_VOID);
     }
     Type *type = check_expression(typer, expression, ctx_type);
     if (!type) {
-        report_error_ast(parser, LABEL_NOTE, (Ast *)insert, "In the code of this #insert, which is in build/generated.sd");
-        insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
+        insert_failed(typer, insert, names_before);
         return NULL;
     }
     insert->head.replacement = expression;
@@ -12612,6 +12628,7 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
 
         if (needs_ordering_check) {
             bool unresolved = !(ident->flags && IDENTIFIER_IS_RESOLVED);
+            if (unresolved && is_poisoned(ident)) return NULL;   // e.g declared by an #insert whose code has an error, which is reported
             if (is_a_before_b((Ast *) literal, (Ast *) ident) || unresolved) {
                 report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(literal), "'%s' is used before its declared", ident->name);
                 report_error_ast(typer->parser, LABEL_NOTE, (Ast *)(ident), "'%s' is being declared here", ident->name);
