@@ -21,7 +21,10 @@
 #include <stdarg.h>
 #include <math.h>
 #ifdef _WIN32
-#include <windows.h>
+// Not <windows.h>: it declares names of its own that the compiler has too, e.g TokenType
+__declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
+__declspec(dllimport) void *__stdcall LoadLibraryA(const char *name);
+__declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
 #else
 #include <dlfcn.h>
 #endif
@@ -128,12 +131,10 @@ static void *interp_find_c_function(const char *name, const char *library) {
 #ifdef _WIN32
     const char *modules[] = { library, "msvcrt.dll", "ucrtbase.dll", "kernel32.dll", "user32.dll", NULL };
     for (int i = library ? 0 : 1; modules[i]; i++) {
-        HMODULE module = GetModuleHandleA(modules[i]);
+        void *module = GetModuleHandleA(modules[i]);
         if (!module) module = LoadLibraryA(modules[i]);
         if (module) {
-            FARPROC procedure = GetProcAddress(module, name);
-            void *address = NULL;
-            memcpy(&address, &procedure, sizeof(address));
+            void *address = GetProcAddress(module, name);
             if (address) return address;
         }
     }
@@ -294,9 +295,11 @@ typedef float   (*InterpFloatFunction)(int64_t, int64_t, int64_t, int64_t, int64
 // with '...' (printf) needs to find them
 typedef int64_t (*InterpVariadicFunction)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
 static InterpIntFunction    as_function_int(void *p)    { InterpIntFunction f;    memcpy(&f, &p, sizeof(f)); return f; }
+#ifndef _WIN32   // Floats aren't passed to C functions on Windows yet
 static InterpDoubleFunction as_function_double(void *p) { InterpDoubleFunction f; memcpy(&f, &p, sizeof(f)); return f; }
 static InterpFloatFunction  as_function_float(void *p)  { InterpFloatFunction f;  memcpy(&f, &p, sizeof(f)); return f; }
 static InterpVariadicFunction as_function_variadic(void *p) { InterpVariadicFunction f; memcpy(&f, &p, sizeof(f)); return f; }
+#endif
 
 // Calls a C function with the arguments of their IR types. On System V, the integers go in their registers and the floats
 // in theirs, each in order, so one signature of 6 integers and 8 doubles fits every function of up to that many
@@ -347,6 +350,7 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
         }
     }
 #ifdef _WIN32
+    (void)floats; (void)variadic;
     if (float_count > 0) interp_fail(I, "eval can't call the C function '%s' with floats on Windows yet", name);
     if (ir_type_is_float(call->return_type)) interp_fail(I, "eval can't call the C function '%s', which gives a float, on Windows yet", name);
     int64_t result = as_function_int(address)(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], 0, 0, 0, 0, 0, 0, 0, 0);

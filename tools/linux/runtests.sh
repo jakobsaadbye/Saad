@@ -245,6 +245,24 @@ if command -v objcopy > /dev/null && command -v ld > /dev/null; then
     fi
 fi
 
+# The compiler builds for Windows like make.bat does, without errors or warnings, when MinGW is installed
+# (apt install gcc-mingw-w64-x86-64). Only compiled, not run
+if command -v x86_64-w64-mingw32-gcc > /dev/null; then
+    printf "%-56s " "windows build (x86_64-w64-mingw32-gcc, like make.bat)"
+    windir=$(mktemp -d)
+    if output=$( (cd "$REPO" && for f in ast lexer parser scope; do x86_64-w64-mingw32-gcc -Wall -Wextra -pedantic -O0 -c src/$f.c -o "$windir/$f.o" || exit 1; done &&
+                x86_64-w64-mingw32-gcc -Wall -Wextra -pedantic -O0 -o "$windir/saad.exe" "$windir"/ast.o "$windir"/lexer.o "$windir"/parser.o "$windir"/scope.o src/main.c) 2>&1) &&
+       ! echo "$output" | grep -q "warning\|error"; then
+        echo "${GREEN}OK${RESET}"
+        passed=$((passed + 1))
+    else
+        echo "${RED}FAILED${RESET}"
+        echo "$output" | grep "warning\|error" | head -5 | sed 's/^/    /'
+        failed=$((failed + 1))
+    fi
+    rm -rf "$windir"
+fi
+
 # Debugging like the VS Code extension does, with CodeLLDB, when SAAD_CODELLDB is the folder of an unpacked CodeLLDB
 # (the 'extension' folder of codelldb-linux-x64.vsix) and node is installed
 if [ -n "$SAAD_CODELLDB" ] && command -v node > /dev/null; then
