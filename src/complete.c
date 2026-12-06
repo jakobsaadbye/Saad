@@ -628,15 +628,16 @@ static void add_members(Typer *typer, Type *type) {
         add_given_methods(typer, (TypeStruct *)type, type, &seen);
         if (element_type_of(typer, type)) {
             bool sequence = struct_implements(typer, (TypeStruct *)type, "Sequence");
-            for (int i = 0; i < typer->slice_methods.count; i++) {
-                AstFunctionDefn *method = ((AstFunctionDefn **)typer->slice_methods.items)[i];
-                if (!method->identifier || already_added(&seen, method->identifier->name)) continue;
-                const char *owner = interface_giving(typer, method->identifier->name);
+            AstBlock *slice_methods = typer->slice_method_holder ? typer->slice_method_holder->node->methods : NULL;
+            for (int i = 0; slice_methods && i < slice_methods->identifiers.count; i++) {
+                AstIdentifier *ident = ((AstIdentifier **)slice_methods->identifiers.items)[i];
+                if (already_added(&seen, ident->name)) continue;
+                const char *owner = interface_giving(typer, ident->name);
                 if (owner == NULL || (strcmp(owner, "Sequence") == 0 && !sequence)) continue;
                 item_doc_prefix = strcmp(owner, "Sequence") == 0
                     ? "A method of Sequence, which the collection implements: it works on the slice its elements() gives"
                     : "A method of Iterable, which the collection implements: it works on the slice its elements() gives";
-                add_identifier(method->identifier);
+                add_identifier(ident);
                 item_doc_prefix = NULL;
             }
         }
@@ -644,10 +645,7 @@ static void add_members(Typer *typer, Type *type) {
     if (type->kind == TYPE_ARRAY) {
         if (!already_added(&seen, "count")) add_item("count", "field", "i64", "The number of elements");
         if (!already_added(&seen, "data")) add_item("data", "field", "pointer to the first element", NULL);
-        for (int i = 0; i < typer->slice_methods.count; i++) {
-            AstFunctionDefn *method = ((AstFunctionDefn **)typer->slice_methods.items)[i];
-            if (method->identifier && !already_added(&seen, method->identifier->name)) add_identifier(method->identifier);
-        }
+        if (typer->slice_method_holder) add_scope_identifiers(typer->slice_method_holder->node->methods, &seen);
     }
     if (type->kind == TYPE_ANY && ((TypeAny *)type)->struct_defn) {
         add_scope_identifiers(((TypeAny *)type)->struct_defn->node->members, &seen);   // data and type, of the struct Any
@@ -1032,13 +1030,11 @@ static bool call_at(Typer *typer, AstFile *file, AstBlock *scope, int offset, Ca
             call->on_value = true;
             // A method on slices is a function, and the slice is its first argument
             if (!function && value_type_of(target.type)->kind == TYPE_ARRAY) {
-                for (int i = 0; i < typer->slice_methods.count; i++) {
-                    AstFunctionDefn *method = ((AstFunctionDefn **)typer->slice_methods.items)[i];
-                    if (method->identifier && strcmp(method->identifier->name, name) == 0) {
-                        call->ident = method->identifier;
-                        call->func  = method;
-                        return true;
-                    }
+                AstFunctionDefn *method = find_slice_method(typer, name);
+                if (method) {
+                    call->ident = method->identifier;
+                    call->func  = method;
+                    return true;
                 }
             }
         }

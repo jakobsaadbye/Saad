@@ -53,7 +53,7 @@ typedef struct Typer {
     bool checking_member_default; // Set while checking the members of a struct and their default values e.g 'age: int = 30;'
     bool wants_all_results;       // Set before checking a value whose results are all taken, e.g of 'a, err := f()'. Else an error result that isn't taken is thrown
 
-    DynamicArray slice_methods; // of *AstFunctionDefn. The generic methods on []T, see register_slice_method()
+    TypeStruct  *slice_method_holder; // The methods of slices, e.g those of 'extend []T'. Fixed arrays and lists of [..]T have them too
 
     DynamicArray anonymous_types; // of *Type. One anonymous struct or enum for each set of members e.g struct { age: int; }, so that the same members are the same type
 
@@ -162,7 +162,7 @@ AstArgument *generate_argument_from_expr(Typer *typer, AstExpr *expr);
 bool struct_is_comparable(TypeStruct *struct_type, AstIdentifier **bad_member);
 bool register_slice_method(Typer *typer, AstFunctionDefn *generic);
 AstFunctionDefn *find_slice_method(Typer *typer, const char *name);
-bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call);
+bool rewrite_flags_call(Typer *typer, AstFunctionCall *call);
 const char *interface_giving(Typer *typer, const char *name);
 bool implements_collection_interface(Typer *typer, TypeStruct *type, const char *name);
 bool register_generic_method(Typer *typer, AstFunctionDefn *generic);
@@ -228,7 +228,6 @@ Typer typer_init(Parser *parser, ConstEvaluator *ce) {
     typer.inside_declaration  = NULL;
     typer.struct_wait_list    = da_init(8, sizeof(AstIdentifier *));
     typer.anonymous_types     = da_init(8, sizeof(Type *));
-    typer.slice_methods       = da_init(8, sizeof(AstFunctionDefn *));
 
     return typer;
 }
@@ -1494,6 +1493,14 @@ TypeStruct *method_holder_of(Typer *typer, Type *type) {
         }
         return enum_type->method_holder;
     }
+    case TYPE_ARRAY:
+    case TYPE_VARIADIC: {
+        // One holder for the methods of all slices: they are generic methods on []T, made for each T where they are called
+        if (typer->slice_method_holder == NULL) {
+            typer->slice_method_holder = generate_empty_struct_type(typer->parser, "[]T");
+        }
+        return typer->slice_method_holder;
+    }
     case TYPE_ANY: {
         if (typer->any_method_holder == NULL) {
             typer->any_method_holder = generate_empty_struct_type(typer->parser, "any");
@@ -1547,27 +1554,18 @@ bool register_slice_method(Typer *typer, AstFunctionDefn *generic) {
         return false;
     }
 
-    for (int i = 0; i < typer->slice_methods.count; i++) {
-        AstFunctionDefn *existing = ((AstFunctionDefn **)typer->slice_methods.items)[i];
-        if (strcmp(existing->identifier->name, generic->identifier->name) == 0) {
-            report_error_ast(parser, LABEL_ERROR, (Ast *)generic->identifier, "Redeclaration of method '%s' on slices", generic->identifier->name);
-            report_error_ast(parser, LABEL_NOTE, (Ast *)existing->identifier, "Here is the previous declaration");
-            return false;
-        }
-    }
-
-    generic->is_slice_method      = true;
-    generic->is_registered_method = true;
-    da_append(&typer->slice_methods, generic);
-    return true;
+    // Added to the methods of slices, like a generic method of a struct that isn't generic: an instance is a plain function
+    TypeStruct *holder = method_holder_of(typer, receiver->type);
+    generic->method_struct = holder;
+    return register_method(typer, generic, holder);
 }
 
+// The method of slices of the name, or NULL
 AstFunctionDefn *find_slice_method(Typer *typer, const char *name) {
-    for (int i = 0; i < typer->slice_methods.count; i++) {
-        AstFunctionDefn *method = ((AstFunctionDefn **)typer->slice_methods.items)[i];
-        if (strcmp(method->identifier->name, name) == 0) return method;
-    }
-    return NULL;
+    if (typer->slice_method_holder == NULL) return NULL;
+    AstIdentifier *ident = get_struct_method(typer->slice_method_holder->node, (char *)name);
+    if (ident == NULL || ident->type == NULL || ident->type->kind != TYPE_FUNCTION) return NULL;
+    return ((TypeFunction *)ident->type)->node;
 }
 
 // A generic method e.g 'set :: method <K, V>(m: *Map<K, V>, key: K, value: V)' is added to the methods of the generic struct.
@@ -1974,7 +1972,7 @@ AstFunctionDefn *instantiate_generic_function(Typer *typer, AstFunctionDefn *gen
 
     // An instance of a method on slices is a plain function, as slices have no struct to hold methods. So is an instance of a
     // generic method of a struct that isn't generic, as the struct has the generic method under that name already
-    if (generic->is_slice_method || generic->method_struct) instance->is_method = false;
+    if (generic->method_struct) instance->is_method = false;
 
     AstIdentifier *ident = ast_allocate(parser, sizeof(AstIdentifier));
     memcpy(ident, generic->identifier, sizeof(AstIdentifier));
@@ -6777,40 +6775,13 @@ bool implements_collection_interface(Typer *typer, TypeStruct *type, const char 
     return false;
 }
 
-// xs.sort() on a slice or a fixed array is the call sort(xs) of the method on slices
-bool rewrite_slice_method_call(Typer *typer, AstFunctionCall *call) {
+// The methods of enum flags, e.g flags.has(.bold), are functions of the prelude
+bool rewrite_flags_call(Typer *typer, AstFunctionCall *call) {
     AstMemberAccess *ma = (AstMemberAccess *)call->expression;
     if (!is_literal_identifier(ma->right)) return true;
-
     char *name = ((AstLiteral *)ma->right)->as.value.identifier.name;
     bool rewritten = false;
-    if (!rewrite_flags_method_call(typer, call, ma, name, &rewritten)) return false;
-    if (rewritten) return true;
-    AstFunctionDefn *method = find_slice_method(typer, name);
-    if (method == NULL) return true;
-
-    Type *type = check_expression(typer, ma->left, NULL);
-    if (!type) return false;
-
-    // A collection is also reached through a pointer, e.g self in its own methods, or a *List<int>: p.sort() is
-    // sort(p.elements())
-    bool through_pointer = type->kind == TYPE_POINTER && ((TypePointer *)type)->pointer_to && ((TypePointer *)type)->pointer_to->kind == TYPE_STRUCT;
-    if (through_pointer) type = ((TypePointer *)type)->pointer_to;
-
-    // A struct has them as methods of the interfaces it implements (given_method), so only slices and arrays are rewritten
-    if (type->kind != TYPE_ARRAY || through_pointer) {
-        return true;
-    }
-
-    // For an editor: the name goes to the method on slices, e.g the 'filter' of xs.filter(f) to filter :: method <T>(xs: []T, ...)
-    index_identifier_use((Ast *)ma->right, method->identifier);
-
-    call->expression = (AstExpr *)make_resolved_identifier_literal(typer, method->identifier, (Ast *)ma->right);
-    call->is_slice_method_call = true;
-    AstExpr *slice = through_pointer ? (AstExpr *)generate_method_call(typer, ma->left, "elements", NULL, 0) : ma->left;
-    AstArgument *receiver = generate_argument_from_expr(typer, slice);
-    da_insert(&call->arguments, receiver, 0);
-    return true;
+    return rewrite_flags_method_call(typer, call, ma, name, &rewritten);
 }
 
 
@@ -7140,7 +7111,7 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
     }
 
     if (call->expression->head.kind == AST_MEMBER_ACCESS) {
-        if (!rewrite_slice_method_call(typer, call)) return NULL;
+        if (!rewrite_flags_call(typer, call)) return NULL;
     }
 
     typer->checking_callee = is_literal_identifier(call->expression);
@@ -10191,6 +10162,18 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
         }
         if (!method && !struct_type->node->is_interface && !get_struct_member(struct_type->node, member_name)) {
             method = given_method(typer, struct_type, (Type *)struct_type, member_name);
+        }
+        // The methods of slices, e.g xs.sort(), on a slice, a fixed array or a [..]T that isn't a List
+        if (!method && (type_lhs->kind == TYPE_ARRAY || type_lhs->kind == TYPE_VARIADIC) && !get_struct_member(struct_type->node, member_name)) {
+            TypeStruct *holder = method_holder_of(typer, type_lhs);
+            method = get_struct_method(holder->node, member_name);
+            if (method) {
+                index_identifier_use((Ast *)rhs, method);
+                ma->struct_type   = holder;
+                ma->access_kind   = MEMBER_ACCESS_STRUCT_MEMBER;
+                ma->struct_member = method;
+                return method->type;
+            }
         }
         if (method) {
             member = method;
