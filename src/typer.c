@@ -2617,6 +2617,8 @@ Type *resolve_anonymous_type(Typer *typer, Type *type) {
 }
 
 static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type);
+static bool is_descriptor_pointer(Typer *typer, Type *type);
+static AstExpr *make_type_value(Typer *typer, Type *type, Ast *site);
 
 Type *resolve_type(Typer *typer, Type *type) {
     if (is_primitive_type(type->kind)) {
@@ -2745,6 +2747,18 @@ Type *resolve_type(Typer *typer, Type *type) {
         }
 
         index_type_name_use((Ast *)type, ident);
+
+        // A constant made by eval that gives a *Type is that type, e.g Buffer :: eval pickType(); then b: Buffer
+        if (ident->decl && (ident->decl->flags & DECLARATION_CONSTANT) && ident->decl->values.count == 1 && is_descriptor_pointer(typer, ident->type)) {
+            AstExpr *value = ((AstExpr **)ident->decl->values.items)[0];
+            if (value->head.kind == AST_RUN) {
+                TypeFromValue from = {0};
+                from.head.head = type->head;
+                from.head.kind = TYPE_FROM_VALUE;
+                from.run       = (AstRun *)value;
+                return resolve_type_from_value(typer, &from);
+            }
+        }
 
         if (ident->type == NULL || !identifier_is_type(ident)) {
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(type), "'%s' is not a type", type->name);
@@ -6684,7 +6698,7 @@ bool always_returns(Ast *stmt) {
     switch (stmt->kind) {
     case AST_RETURN:
         return true;
-    case AST_INSERT: {   // #insert(...): its statements
+    case AST_INSERT: {   // insertcode ...: its statements
         AstInsert *insert = (AstInsert *)stmt;
         for (int i = 0; i < insert->statements.count; i++) {
             if (always_returns(((Ast **)insert->statements.items)[i])) return true;
@@ -9354,11 +9368,28 @@ Type *check_array_access(Typer *typer, AstArrayAccess *array_ac) {
     return elem_type;
 }
 
+// The type of a value, without the untyped of a literal, e.g int of typeof(1)
+static Type *typeof_type(Type *type) {
+    if (type && type->kind == TYPE_INTEGER && ((TypePrimitive *)type)->kind == PRIMITIVE_UNTYPED_INT)   return primitive_type(PRIMITIVE_INT);
+    if (type && type->kind == TYPE_FLOAT   && ((TypePrimitive *)type)->kind == PRIMITIVE_UNTYPED_FLOAT) return primitive_type(PRIMITIVE_FLOAT);
+    return type;
+}
+
+// The type typeof(expr) is of: of a type name, the type itself (typeof(User) is User, not *Type), else the type of the value
+static Type *typeof_operand_type(AstExpr *expr, Type *expr_type) {
+    AstExpr *value = expr->replacement ? expr->replacement : expr;
+    if (value->head.kind == AST_TYPE_VALUE && (((AstTypeValue *)value)->is_name || expr->head.kind == AST_LITERAL)) return ((AstTypeValue *)value)->type;
+    return typeof_type(expr_type);
+}
+
+// typeof(x): the type of x as a value, its *Type, e.g typeof(x).name or typeof(x) == int
 Type *check_typeof(Typer *typer, AstTypeof *ast_typeof) {
     Type *expr_type = check_expression(typer, ast_typeof->expr, NULL);
     if (!expr_type) return NULL;
 
-    return (Type *) type_defn_string;
+    AstExpr *value = make_type_value(typer, typeof_operand_type(ast_typeof->expr, expr_type), (Ast *)ast_typeof);
+    ast_typeof->head.replacement = value;
+    return value->type;
 }
 
 Type *check_sizeof(Typer *typer, AstSizeof *ast_sizeof) {
@@ -11128,6 +11159,10 @@ static bool is_descriptor_pointer(Typer *typer, Type *type) {
 
 // #type(expr): expr runs while compiling and gives a *Type. The type it describes takes the place of #type(...)
 static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type) {
+    if (type->of) {   // typeof(expr)
+        Type *of = check_expression(typer, type->of, NULL);
+        return of ? resolve_type(typer, typeof_operand_type(type->of, of)) : NULL;
+    }
     if (type->resolved) return type->resolved;
     AstRun *run = type->run;
     if (run->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
@@ -11136,8 +11171,8 @@ static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type) {
     if (!thunk_type) { run->head.head.flags |= AST_FLAG_HAS_ERRORS; return NULL; }
     Type *given = run->thunk->return_types.count > 0 ? ((Type **)run->thunk->return_types.items)[0] : NULL;
     if (!is_descriptor_pointer(typer, given)) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "#type wants a *Type, and got %s", given ? type_to_str(given) : "nothing");
-        report_error_ast(typer->parser, LABEL_HINT, NULL, "A type name is its *Type, e.g #type(User), #type(pick()) of pick :: () -> *Type, or #type(typeInfo<[256]u8>())");
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "A type written with eval is a *Type, and this gives %s", given ? type_to_str(given) : "nothing");
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "A type name is its *Type, e.g eval pick() of pick :: () -> *Type, or eval typeInfo<[256]u8>()");
         run->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
     }
@@ -11150,7 +11185,7 @@ static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type) {
     }
     Type *held = run_type_value();
     if (!held) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "#type got a *Type that is null, or doesn't describe a type of the program");
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "This eval gave a *Type that is null, or doesn't describe a type of the program");
         run->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
     }
@@ -11180,7 +11215,7 @@ static char *string_literal_text(const char *bytes, int64_t count, int *length) 
 }
 
 //
-// #insert(text): see AstInsert and docs/compile_time.md
+// insertcode text: see AstInsert and docs/compile_time.md
 //
 
 int  add_generated_code(Parser *parser, const char *header, const char *code);
@@ -11214,11 +11249,11 @@ static const char *path_from_project(const char *path) {
     return path;
 }
 
-// The code of an #insert has an error, reported in build/generated.sd. The #insert gets one too, so the file it is in shows
+// The code of an insertcode has an error, reported in build/generated.sd. The insertcode gets one too, so the file it is in shows
 // it, e.g in an editor. The names its code declares are poisoned, so their uses aren't errors as well
 static void insert_failed(Typer *typer, AstInsert *insert, int names_before) {
     AstFile *generated = typer->parser->generated_file;
-    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)insert, "The code of this #insert has an error, in %s", generated ? generated->absolute_path : "build/generated.sd");
+    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)insert, "The code of this insertcode has an error, in %s", generated ? generated->absolute_path : "build/generated.sd");
     insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
     if (!insert->scope) return;
     for (int i = names_before; i < insert->scope->identifiers.count; i++) {
@@ -11237,8 +11272,8 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
     AstExpr *text = insert->text;
     while (text->replacement) text = text->replacement;
     if (text->head.kind != AST_LITERAL || ((AstLiteral *)text)->kind != LITERAL_STRING) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)insert->text, "#insert wants a string known while compiling, and this is %s", text_type->kind == TYPE_STRING ? "a string only known when the program runs" : type_to_str(text_type));
-        report_error_ast(parser, LABEL_HINT, NULL, "Make the code with an eval, e.g #insert(eval jsonWriter(User)), or write it, e.g #insert(\"x := 1;\")");
+        report_error_ast(parser, LABEL_ERROR, (Ast *)insert->text, "insertcode wants a string known while compiling, and this is %s", text_type->kind == TYPE_STRING ? "a string only known when the program runs" : type_to_str(text_type));
+        report_error_ast(parser, LABEL_HINT, NULL, "Make the code with an eval, e.g insertcode eval jsonWriter(User), or write it, e.g insertcode \"x := 1;\"");
         insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
         return NULL;
     }
@@ -11249,7 +11284,7 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
     AstFile *file = insert->head.head.file;
     const char *path = file && file->absolute_path ? path_from_project(file->absolute_path) : "?";
     char header[1024];
-    int n = snprintf(header, sizeof(header), "// Generated by #insert at %s:%d", path, insert->head.head.start.line);
+    int n = snprintf(header, sizeof(header), "// Generated by insertcode at %s:%d", path, insert->head.head.start.line);
     AstFunctionDefn *func = insert->function;
     if (func && func->identifier) {
         AstStruct *owner = func->receiver_struct ? func->receiver_struct->node : func->static_struct;
@@ -11281,7 +11316,7 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
     }
     insert->inserted = true;
 
-    // Checked like code written where the #insert is
+    // Checked like code written where the insertcode is
     if (insert->is_statement) {
         bool ok = true;
         for (int i = 0; i < insert->statements.count; i++) {
@@ -12628,7 +12663,7 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
 
         if (needs_ordering_check) {
             bool unresolved = !(ident->flags && IDENTIFIER_IS_RESOLVED);
-            if (unresolved && is_poisoned(ident)) return NULL;   // e.g declared by an #insert whose code has an error, which is reported
+            if (unresolved && is_poisoned(ident)) return NULL;   // e.g declared by an insertcode whose code has an error, which is reported
             if (is_a_before_b((Ast *) literal, (Ast *) ident) || unresolved) {
                 report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(literal), "'%s' is used before its declared", ident->name);
                 report_error_ast(typer->parser, LABEL_NOTE, (Ast *)(ident), "'%s' is being declared here", ident->name);

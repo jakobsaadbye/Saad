@@ -7,8 +7,8 @@ The compile-time built-ins are written like calls, so it is plain where the comp
 One rule decides how each is spelled:
 
 * **A keyword computes a value:** `eval expr` runs code while compiling and is its value, like any expression.
-* **`#` changes the code that is compiled:** `#if` picks code, `#insert(...)` adds code, `#type(...)` makes a type from
-  a value. These read differently on purpose, as what follows them isn't ordinary code.
+* **Keywords for the rest:** `insertcode ...` adds code, and `eval ...` where a type is written makes a type from a
+  value. Only `#if`, which picks the code that is compiled at all, keeps a `#`.
 
 The goal: any Saad code can run while the program is compiled, can treat types as values, and can produce code. With
 that, things the compiler does by hand today become library code: the default `hash` of a struct, `count`, `names` and
@@ -30,7 +30,7 @@ hashOf :: (#T: Type) -> string {
 }
 
 Hashable :: interface {
-    hash :: () -> u64 { #insert(eval hashOf(Self)); }
+    hash :: () -> u64 { insertcode eval hashOf(Self); }
 }
 ```
 
@@ -43,8 +43,8 @@ Five features, each useful by itself, in the order they can be built:
 | `eval` | Calls code while compiling, and keeps its result as a constant | `N :: eval f(x);`, `eval { ... }` |
 | Types as values | A type name where a value is wanted is its descriptor, a `*Type`, also while compiling | `t := Vector2;`, `T.asStruct().members` |
 | Compile-time parameters | A parameter whose value is known while compiling: the function is made for each value, like a generic for each type | `(#n: int)`, `(#T: Type)` |
-| `#insert` | Code from a string (later from a `Code` value) where it is written | `#insert("x := 1;");` |
-| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: #code T)`, `#insert(b)` |
+| `insertcode` | Code from a string (later from a `Code` value) where it is written | `insertcode "x := 1;";` |
+| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: #code T)`, `insertcode b` |
 
 ## 1. `eval`
 
@@ -156,7 +156,8 @@ int.parse("42");
 Color.first();
 ```
 
-* **A value as a type:** `#type(expr)` runs `expr` while compiling, like `eval`, and uses the `*Type` it gives as a type:
+* **A value as a type:** `eval expr` where a type is written runs `expr` while compiling and uses the `*Type` it gives
+  as the type:
 
   ```odin
   pick :: (big: bool) -> *Type {
@@ -164,16 +165,31 @@ Color.first();
       return typeInfo<[256]u8>();
   }
 
-  buffer: #type(pick(BIG));                 // a [4096]u8 when BIG
-  Index :: #type(if BIG then i64 else i32); // a type alias picked while compiling
-  #type(pick(false)).type.size;             // 256: #type(...) is a type name, also in an expression
-  copy: #type(T) = value;                   // in a generic function too
+  buffer: eval pick(BIG);                  // a [4096]u8 when BIG
+  Index :: eval if BIG then i64 else i32;  // a type picked while compiling: i: Index = 5;
+  Index.size;                              // 8: as a value, Index is its *Type
   ```
 
-  Only what is inside the parentheses runs, so `#type(T).type` is the descriptor of the type. A value that isn't a
-  `*Type` (or a `*TypeStruct`, `*TypeEnum`, ...) is an error, and so is a null one.
+  A value that isn't a `*Type` (or a `*TypeStruct`, `*TypeEnum`, ...) is an error, and so is a null one.
+* **`typeof(x)`** is the type of `x`. Where a type is written it is that type, and as a value it is its `*Type`:
+
+  ```odin
+  copy: typeof(value) = value;   // also in a generic function
+  typeof(x) == int;              // compare types
+  typeof(x).name;                // "int", the name
+  typeof(User) == User;          // of a type name, the type itself
+
+  describe :: <T>(value: T) -> string {
+      return switch typeof(value) {   // a switch on types
+          case int    => "a number";
+          case User   => "a user";
+          else        => "something else";
+      };
+  }
+  ```
+
 * `*Type` values are compared with `==` (one descriptor per type); a `switch` on them is a `switch` on types.
-* While compiling, a `*Type` points to the compiler's own type, so `#type` and `#insert` see exactly the type the
+* While compiling, a `*Type` points to the compiler's own type, so a type made with `eval` and `insertcode` see exactly the type the
   program has. When the program runs, it is the descriptor it has today.
 
 ## 3. Compile-time parameters
@@ -194,9 +210,9 @@ identity :: (#N: int) -> Matrix(N, N) { ... }
 * `Self` in an interface's method with a body is a compile-time parameter of the method, so `eval hashOf(Self)` runs
   once for each type that implements the interface.
 
-## 4. `#insert`
+## 4. `insertcode`
 
-`#insert(expr)` puts code where it is written. `expr` is a string known while compiling (usually an `eval ...`). It is
+`insertcode expr` puts code where it is written. `expr` is a string known while compiling (usually an `eval ...`). It is
 parsed as statements in a function, as declarations at the top of a file or inside a struct, or as an expression where
 one is wanted.
 
@@ -211,22 +227,22 @@ extend enum E {
 
 // A struct's own toJson, written from its members
 extend User {
-    toJson :: () -> string { #insert(eval jsonWriter(User)); }
+    toJson :: () -> string { insertcode eval jsonWriter(User); }
 }
 ```
 
 * The inserted code is checked where it is inserted, with the names seen there, like code written there. An error in
-  it shows the generated code, with the place of the `#insert` and of the `eval` that made it.
+  it shows the generated code, with the place of the `insertcode` and of the `eval` that made it.
 * **Today** (see the steps below): statements in a function and an expression, e.g
-  `answer := #insert("total + 2");`. A function whose body is an `#insert` that returns needs no other return.
+  `answer := insertcode "total + 2";`. A function whose body is an `insertcode` that returns needs no other return.
   Lesson 32 (`examples/32_insert.sd`) writes a `describe` method from the members of a struct.
-* **All generated code is in one file you can read:** a build writes every `#insert` to `build/generated.sd`. Above
-  each piece is a comment with where it came from: the file and line of the `#insert`, its function, and the `eval` that
+* **All generated code is in one file you can read:** a build writes every `insertcode` to `build/generated.sd`. Above
+  each piece is a comment with where it came from: the file and line of the `insertcode`, its function, and the `eval` that
   made it. An error in inserted code points into `generated.sd` (which an editor opens like any file), with a note at
-  the `#insert`. The debug information does the same, so a debugger steps through the generated code.
+  the `insertcode`. The debug information does the same, so a debugger steps through the generated code.
 
   ```odin
-  // Generated by #insert at src/user.sd:14 in User.toJson
+  // Generated by insertcode at src/user.sd:14 in User.toJson
   // from eval jsonWriter(User) at src/user.sd:14
   sb := newStringBuilder();
   ...
@@ -236,19 +252,19 @@ extend User {
 
 ## 5. `Code` values
 
-A parameter written `name: #code T` takes the code of its argument instead of its value. `#insert(name)` puts it where
+A parameter written `name: #code T` takes the code of its argument instead of its value. `insertcode name` puts it where
 it is written, so it runs there, as often as it is inserted: zero times, once, or in a loop.
 
 ```odin
 // ?? as library code: b only runs when a is empty
 operator ?? :: <T>(a: ?T, b: #code T) -> T {
     if a.present { return a.item; }
-    return #insert(b);
+    return insertcode b;
 }
 
 // assert with the text of its condition, from its code
 assert :: (#code condition: bool) {
-    if !#insert(condition) { panic("Assertion failed: %", condition.text()); }
+    if !insertcode condition { panic("Assertion failed: %", condition.text()); }
 }
 ```
 
@@ -293,9 +309,9 @@ More that works now:
 * **Values that must be right.** A table of opcodes, a list of routes or a schema can be built and checked in an
   `eval { ... }`: a mistake is a compile error, not a bug found when the program runs.
 
-### `#insert`: code made by code
+### `insertcode`: code made by code
 
-`#insert(text)` puts code where it is written. The text is usually made by an `eval`, so it is a function of the
+`insertcode text` puts code where it is written. The text is usually made by an `eval`, so it is a function of the
 program that writes code. A struct's own `toJson`, written from its members:
 
 ```odin
@@ -321,7 +337,7 @@ jsonWriter :: (T: *Type) -> string {
 }
 
 extend User {
-    toJson :: () -> string { #insert(eval jsonWriter(User)); }
+    toJson :: () -> string { insertcode eval jsonWriter(User); }
 }
 ```
 
@@ -335,7 +351,7 @@ Three steps happen while compiling:
    came from:
 
 ```odin
-// Generated by #insert at src/user.sd:14 in User.toJson
+// Generated by insertcode at src/user.sd:14 in User.toJson
 // from eval jsonWriter(User) at src/user.sd:14
 sb := newStringBuilder();
 sb.append("{");
@@ -376,10 +392,10 @@ What it is for:
   eval { assert(User.asStruct().members.count <= 32); }     // a limit of the format it is stored in
   ```
 
-* **Choosing a type:** `#type(...)` turns a type value back into a type, e.g a buffer whose type depends on a constant:
+* **Choosing a type:** `eval` turns a type value back into a type, e.g a buffer whose type depends on a constant:
 
   ```odin
-  Buffer :: #type(if BIG then typeInfo<[4096]u8>() else typeInfo<[256]u8>());
+  Buffer :: eval if BIG then typeInfo<[4096]u8>() else typeInfo<[256]u8>();
   ```
 
 * **Tables of a type,** e.g the names of an enum: `@static names :: eval namesOf(E);` instead of the compiler making
@@ -395,7 +411,7 @@ What it is for:
 | The Postgres generator, a program you run by hand | `eval generator.run();` in the build |
 | `web/html` parsing templates when the program starts | Parsed while compiling; the program doesn't need the files |
 
-**With types as values and `#insert`** (the table below): the default `hash`, `count`/`names`/`values` of enums, the
+**With types as values and `insertcode`** (the table below): the default `hash`, `count`/`names`/`values` of enums, the
 text of `assert`, the format check of `print`, the lazy right side of `??`, `attributedFunctionList`, and the
 reflection that `json` and `dbms` do when the program runs, which can become code generated for each type.
 
@@ -403,7 +419,7 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 
 | Special case today | Where | Becomes |
 | --- | --- | --- |
-| The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `#insert(eval ...)` |
+| The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
 | `E.count`, `E.names`, `E.values` of an enum | `src/typer.c` and `src/ir_lower.c` (static enum members) | `extend enum E` with `eval` |
 | The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `#code` parameter |
 | Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
@@ -437,14 +453,14 @@ Some special cases are better done without compile-time code, as interfaces of t
    `T :: User;` is the type itself. `T.type` is the descriptor of any named type (`*TypeStruct`, `*TypeEnum` or
    `*Type`), and `extend int { @static ... }` gives static functions to `int`, `string` and enums. All of it works in an
    `eval`, e.g `N :: eval User.type.members.count;`. A type name stays the type on the left of `.` (`Color.red`), as a
-   callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). `#type(expr)` uses a `*Type` known while
-   compiling as a type, also in a type alias, an expression and a generic function. Still to do: types that aren't
+   callee, and where an `ErrorKind` is wanted (`err.is(QueryError)`). `eval expr` where a type is written uses a
+   `*Type` known while compiling as the type, and `typeof(x)` is the type of `x`, as a type and as its `*Type`. Still to do: types that aren't
    names as values, e.g `[256]u8` or `List<int>` (for now `typeInfo<[256]u8>()`).
-4. **Partly done:** `#insert(text)` of a string known while compiling, as statements in a function and as an
+4. **Partly done:** `insertcode text` of a string known while compiling, as statements in a function and as an
    expression. The code is checked where it is written, and written to `build/generated.sd` under the file, line and
-   function of its `#insert` and the `eval` that made it. Errors in it point into `generated.sd`, with a note at the
-   `#insert`. Still to do: `#insert` of declarations (at the top of a file and in a struct), a debugger stepping through
-   `generated.sd` (for now it shows the line of the `#insert`), and `extend enum E`. Then move the default `hash` and
+   function of its `insertcode` and the `eval` that made it. Errors in it point into `generated.sd`, with a note at the
+   `insertcode`. Still to do: `insertcode` of declarations (at the top of a file and in a struct), a debugger stepping through
+   `generated.sd` (for now it shows the line of the `insertcode`), and `extend enum E`. Then move the default `hash` and
    `count`/`names`/`values` out.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
 6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.
@@ -453,8 +469,7 @@ Each step is a pull request with its tests, and each step that moves something o
 
 ## Open
 
-* The syntax: `eval ...` is a keyword; `#insert(...)`, `#type(...)`, `#code` and `#name:` change the code and follow
-  `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
+* The syntax: `eval`, `insertcode` and `typeof` are keywords; `#code` and `#name:` may follow `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
   `$`, which Saad doesn't use yet.
 * Whether an `eval` may write files only into the build directory.
 * What the language server does with a slow `eval`: wait (with the time limit), or use the last result it had.

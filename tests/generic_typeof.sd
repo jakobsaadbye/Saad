@@ -1,12 +1,12 @@
 Point :: struct { x: int; y: int; }
 
 typeName :: <T>(value: T) -> string {
-    return typeof(value);
+    return typeof(value).name;
 }
 
 elementType :: <T>(values: []T) -> string {
     first: T;
-    return typeof(first);
+    return typeof(first).name;
 }
 
 main :: () {

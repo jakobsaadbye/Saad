@@ -66,17 +66,17 @@ main :: () {
     // Type arguments at a call
     {
         a := max<f64>(1, 2.5);           // The untyped literals become f64
-        assert(a == 2.5 && typeof(a) == "f64");
+        assert(a == 2.5 && typeof(a).name == "f64");
         b := max<i64>(3, 4);
-        assert(b == 4 && typeof(b) == "i64");
+        assert(b == 4 && typeof(b).name == "i64");
         assert(max(3, 4) == 4);          // Still inferred without them
 
         s := zero<string>();
-        assert(s == "" && typeof(s) == "string");
+        assert(s == "" && typeof(s).name == "string");
         assert(zero<int>() == 0);
 
         p := pairOf<int, string>(7);     // B can only be given
-        assert(p.first == 7 && p.second == "" && typeof(p) == "Pair<int, string>");
+        assert(p.first == 7 && p.second == "" && typeof(p).name == "Pair<int, string>");
 
         // Comparisons still work
         x := 1;
@@ -88,11 +88,11 @@ main :: () {
     {
         box := Box<int>{value: 21};
         doubled := box.convert(double);
-        assert(doubled.value == 42 && typeof(doubled) == "Box<int>");
+        assert(doubled.value == 42 && typeof(doubled).name == "Box<int>");
         text := box.convert(toText);
-        assert(text.value == "#21" && typeof(text) == "Box<string>");
+        assert(text.value == "#21" && typeof(text).name == "Box<string>");
         half := box.convert((x: int) -> f64 { return x as f64 / 2.0; });
-        assert(half.value == 10.5 && typeof(half) == "Box<f64>");
+        assert(half.value == 10.5 && typeof(half).name == "Box<f64>");
 
         assert(box.to<f64>() == 21.0);
         assert(box.to<u8>() == 21);
@@ -104,7 +104,7 @@ main :: () {
         names.add("a");
         numbers := store.make<int>();
         assert(store.count == 2 && names.count == 1 && numbers.count == 0);
-        assert(typeof(names) == "List<string>");
+        assert(typeof(names).name == "List<string>");
     }
 
     // map, filter and the others on slices, arrays and lists
@@ -114,7 +114,7 @@ main :: () {
         assert(sprint("%", xs.filter(isEven)) == "[2, 4]");
         assert(xs.reduce(0, add) == 15);
         assert(xs.map(toText)[4] == "#5");
-        assert(typeof(xs.map(toText)) == "List<string>");
+        assert(typeof(xs.map(toText)).name == "List<string>");
         assert(xs.map<f64>((x: int) -> f64 { return x as f64; })[1] == 2.0);
 
         assert(xs.find(isEven) == 2);

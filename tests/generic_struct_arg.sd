@@ -19,7 +19,7 @@ lookup :: <K, V>(m: Map<K, V>, key: K, fallback: V) -> V {
 
 keyTypeOf :: <K, V>(m: *Map<K, V>) -> string {
     k: K;
-    return typeof(k);
+    return typeof(k).name;
 }
 
 main :: () {

@@ -19,7 +19,6 @@ typedef struct Parser {
     bool inside_parameter_list;
     bool unnamed_parameters; // The next parameter list is of a function type with only the types of its parameters e.g (T) -> U
     bool inside_argument_list;
-    bool run_in_parentheses;   // The expression of parse_run is only what is inside (...), e.g of #type(T), so #type(T).type is of the type
     bool inside_extern_block;
     char *extern_library;  // The library of the extern block that is parsed, e.g "kernel32.dll". NULL for extern "C"
     bool reported_error;
@@ -70,7 +69,7 @@ typedef struct Parser {
     jmp_buf *syntax_error; // Where parse_file() continues after a syntax error, see stop_parsing()
     int          skipped_statements; // How many statements with syntax errors were skipped
     DynamicArray type_statics;   // of AstFunctionDefn *. The @static functions of extend blocks of types that aren't structs, e.g 'extend int { @static zero :: ... }'
-    // build/generated.sd: the code of every #insert, with where it came from. Its text grows with each #insert, and is
+    // build/generated.sd: the code of every insertcode, with where it came from. Its text grows with each insertcode, and is
     // written out each time, so an error in the code can point into it
     AstFile *generated_file;
     char    *generated_text;

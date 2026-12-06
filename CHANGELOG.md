@@ -4,16 +4,20 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
-* `#insert(text)` puts code where it is written, from a string known while compiling, e.g
-  `describe :: () -> string { #insert(eval describer(Player.type)); }` or `x := #insert("a + b");`. It is checked like
+* `insertcode text` puts code where it is written, from a string known while compiling, e.g
+  `describe :: () -> string { insertcode eval describer(Player.type); }` or `x := insertcode "a + b";`. It is checked like
   code written there. Every piece is written to `build/generated.sd` under a comment with the file, line and function
-  of its `#insert` and the `eval` that made it, and an error in it points there, with a note at the `#insert`.
+  of its `insertcode` and the `eval` that made it, and an error in it points there, with a note at the `insertcode`.
   Statements in a function and expressions for now. Lesson 32 shows it
 * If-then expressions: `if c then a else b` is an if that gives a value, e.g `biggest := if small > large then small else large;`.
   It always has an `else`, only the value it picks runs, and `else if ... then` goes on. `then` is a keyword now
-* `#type(expr)` runs `expr` while compiling and uses the `*Type` it gives as a type, e.g `buffer: #type(pick(BIG));`
-  with `pick :: (big: bool) -> *Type`, or `Index :: #type(switch BIG { ... });`. It works in a type alias, in an
-  expression (`#type(pick(false)).type.size`) and in a generic function (`#type(T)`)
+* `typeof(x)` is the type of `x`, not its name: as a type (`copy: typeof(x) = x;`, `Copy :: typeof(x);`) and as a value,
+  its `*Type` (`typeof(x) == int`, `typeof(x).name` for the name). `typeof(User)` is `User`. Code that used the string
+  writes `.name`
+* `eval expr` where a type is written runs `expr` while compiling and uses the `*Type` it gives as the type, e.g
+  `buffer: eval pick(BIG);` with `pick :: (big: bool) -> *Type`, or `Index :: eval if BIG then i64 else i32;`.
+  It was written `#type(expr)`, which is an error now that says so
+* `#insert(...)` is the keyword `insertcode` now, e.g `insertcode eval jsonWriter(User);`
 * The compiler builds on Windows again: the interpreter of `eval` doesn't include `<windows.h>`, whose `TokenType`
   clashed with the compiler's. `runtests.sh` builds it for Windows with MinGW when it is installed
 * Types as values: a type name where a value is wanted is its descriptor, a `*Type`, the same as `typeInfo<T>()`, e.g

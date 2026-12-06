@@ -1,0 +1,4 @@
+// expect-error: #type(...) is written eval now
+main :: () {
+    a: #type(int);
+}

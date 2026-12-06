@@ -41,9 +41,9 @@ sumAll :: (values: Ints) -> int {
 main :: () {
     b: Byte = 255;
     assert(b == 255);
-    assert(typeof(b) == "u8");
+    assert(typeof(b).name == "u8");
     i: Index = 1;
-    assert(typeof(i) == "i64");
+    assert(typeof(i).name == "i64");
 
     x := 5;
     p: IntPtr = &x;
@@ -93,7 +93,7 @@ main :: () {
 
     assert(MaxLen == 100 && SameMax == 100);
     later: Later = 3;
-    assert(typeof(later) == "i16");
+    assert(typeof(later).name == "i16");
     // Aliases are transparent, so the printed type name is the aliased one
     print("%", pt);
 }

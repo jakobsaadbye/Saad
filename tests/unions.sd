@@ -147,7 +147,7 @@ main :: () {
         assert(b.kind == .empty && b.kind != .circle);
 
         k := a.kind;
-        assert(typeof(k) == "enum { circle, rect, label, empty }");
+        assert(typeof(k).name == "enum { circle, rect, label, empty }");
         assert(fmt.sprint("%", k) == ".circle");
 
         name := "";

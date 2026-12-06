@@ -13,7 +13,7 @@ main :: () {
     assert(arr[0] == 1 && arr[1] == 2 && arr[2] == 3);
     view[0] = 10;
     assert(arr[0] == 10);
-    assert(typeof(view) == "[]int");
+    assert(typeof(view).name == "[]int");
 
     // ... and of a list, also when it is passed to a function that takes a slice
     list: [..]int = [9, 7, 8];
@@ -25,7 +25,7 @@ main :: () {
     // toList makes a copy that can grow
     grown := arr.toList();
     grown.add(4);
-    assert(grown.count == 4 && arr.count == 3 && typeof(grown) == "List<int>");
+    assert(grown.count == 4 && arr.count == 3 && typeof(grown).name == "List<int>");
     other := list.toList();
     other[0] = 100;
     assert(list[0] == 1);

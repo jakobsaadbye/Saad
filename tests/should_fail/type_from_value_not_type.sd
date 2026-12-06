@@ -1,4 +1,4 @@
-// expect-error: #type wants a *Type, and got int
+// expect-error: A type written with eval is a *Type, and this gives int
 main :: () {
-    a: #type(5);
+    a: eval 5;
 }

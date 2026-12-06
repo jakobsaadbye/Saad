@@ -108,7 +108,7 @@ for *member in typeInfo<Row>().asStruct().members {
         // column.name, column.nullable
     }
     for attribute in member.attributes {   // []any
-        if attribute.type.name == typeof(Ignore) { ... }
+        if attribute.type == Ignore { ... }
     }
 }
 ```

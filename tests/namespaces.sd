@@ -49,8 +49,8 @@ main :: () {
         r := gfx.Vec2{1, 2};
         s: render.Vec2 = r;
         assert(s.x == 1);
-        assert(typeof(r) == "game.render.Vec2");
-        assert(typeof(p) == "geometry.Vec2");
+        assert(typeof(r).name == "game.render.Vec2");
+        assert(typeof(p).name == "geometry.Vec2");
     }
     {
         // Namespaces can use each other

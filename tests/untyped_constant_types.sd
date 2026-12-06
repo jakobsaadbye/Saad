@@ -10,24 +10,24 @@ Small :: 1000;
 main :: () {
     // Declared from an untyped constant
     d := Big;
-    assert(typeof(d) == "i64");
+    assert(typeof(d).name == "i64");
     assert(d == 68719476736);
     assert(d / 4096 == 16777216);
 
     n := -Big;
-    assert(typeof(n) == "i64" && n == -68719476736);
+    assert(typeof(n).name == "i64" && n == -68719476736);
 
     h := Huge;
-    assert(typeof(h) == "u64" && h == 0xFFFF_FFFF_FFFF_FFFF);
+    assert(typeof(h).name == "u64" && h == 0xFFFF_FFFF_FFFF_FFFF);
 
     l := 68719476736;
-    assert(typeof(l) == "i64" && l == Big);
+    assert(typeof(l).name == "i64" && l == Big);
 
     // Still an int when it fits
     s := Small;
-    assert(typeof(s) == "int");
+    assert(typeof(s).name == "int");
     q := Big / 4096;
-    assert(typeof(q) == "int" && q == 16777216);
+    assert(typeof(q).name == "int" && q == 16777216);
 
     // Cast: folded before it is converted
     assert((Big / 4096) as u64 == 16777216);

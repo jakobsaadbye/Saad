@@ -18,7 +18,7 @@ counted :: (value: int) -> int {
     return value;
 }
 
-Buffer :: #type(if BIG then typeInfo<[64]u8>() else typeInfo<[8]u8>());
+Buffer :: eval if BIG then typeInfo<[64]u8>() else typeInfo<[8]u8>();
 LIMIT :: eval if BIG then 100 else 1;
 
 main :: () {
