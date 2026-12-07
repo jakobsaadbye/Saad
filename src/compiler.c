@@ -393,6 +393,14 @@ void print_compiler_report(CompilerReport cr) {
     printf("   Lexer:\t %.3lf s.\n", dt_lex);
     printf("   Parser:\t %.3lf s.\n", dt_parse);
     printf("   Typing:\t %.3lf s.\n", dt_typer);
+    if (eval_times.runs > 0) {
+        // Part of the typing: the eval's, e.g a slow one that makes a table while compiling
+        printf("     eval:\t %.3lf s. in %d run%s\n", eval_times.seconds, eval_times.runs, eval_times.runs == 1 ? "" : "s");
+        for (int i = 0; i < EVAL_SLOWEST && eval_times.slowest[i].thunk; i++) {
+            const char *path = eval_times.slowest[i].file && eval_times.slowest[i].file->absolute_path ? eval_times.slowest[i].file->absolute_path : "?";
+            printf("       %.3lf s.\t %s:%d\n", eval_times.slowest[i].seconds, path, eval_times.slowest[i].start.line);
+        }
+    }
     printf("   Total:\t %.3lf s.\n", dt_frontend);
 
     printf("Backend-end time:\n");

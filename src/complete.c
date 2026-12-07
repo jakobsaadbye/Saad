@@ -732,14 +732,22 @@ static void add_static_members(AstIdentifier *type_name) {
             add_item(etor->name, "enumMember", value, NULL);
         }
 
-        // What every enum has, the @static functions of 'extend enum E' of std/prelude/any.sd, with E the enum. One without
-        // parameters is read like a constant, e.g Color.names
+        // What every enum has, the constants and @static functions of 'extend enum E' of std/prelude/any.sd, with E the enum,
+        // e.g Color.names and Color.from(n)
         char *name = type_to_str(type);
         DynamicArray *statics = &completing_typer->parser->enum_statics;
         for (int i = 0; i < statics->count; i++) {
             AstFunctionDefn *func = ((AstFunctionDefn **)statics->items)[i];
             if (find_enum_member(node, func->identifier->name) || already_added(&seen, func->identifier->name)) continue;
             Type *result = func->return_types.count > 0 ? ((Type **)func->return_types.items)[0] : NULL;
+            if (func->is_enum_constant) {
+                // Its type is that of its expression for this enum, e.g []Color of values
+                DynamicArray type_args = da_init(1, sizeof(Type *));
+                da_append(&type_args, type);
+                AstFunctionDefn *instance = instantiate_generic_function(completing_typer, func, type_args, (Ast *)func);
+                result = instance && instance->return_types.count > 0 ? ((Type **)instance->return_types.items)[0] : NULL;
+                if (result && is_untyped_type(result)) result = primitive_type(PRIMITIVE_INT);
+            }
             StringBuilder sb = sb_init(64);
             if (func->parameters.count > 0) {
                 sb_append(&sb, "(");

@@ -1,4 +1,4 @@
-// expect-error: An extend enum block has only @static functions so far
+// expect-error: An extend enum block has constants and @static functions
 extend enum E {
     describe :: () -> string { return "e"; }
 }

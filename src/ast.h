@@ -455,6 +455,8 @@ typedef struct AstFunctionDefn {
     bool            is_lambda;
     bool            is_short_lambda;     // x => expr. The types of its parameters come from where it is used
     bool            infer_return_type;   // The return type is the type of the expression of a short lambda
+    bool            is_enum_constant;    // A constant of extend enum E, e.g count :: E.type.values.count: a function of E that runs
+                                         // while compiling, once for each enum, and E.count is its value
     bool            is_expression_tree;  // A short lambda given for an Expr<F>. It is only checked, and can use the variables around it.
                                          // head.replacement is the expression that makes the Expr<F>, which the backend lowers instead
     bool            is_extern;

@@ -97,6 +97,7 @@ Type *check_enum_defn(Typer *typer, AstEnum *ast_enum);
 Type *check_enum_values(Typer *typer, AstEnum *ast_enum);
 Type *check_function_defn(Typer *typer, AstFunctionDefn *func_defn);
 static Type *check_run(Typer *typer, AstRun *run);
+static void fold_type_descriptor_reads(Typer *typer, AstExpr **ptr);
 static Type *run_and_keep_value(Typer *typer, AstRun *run, Type *type);
 AstEnumerator *find_enum_member(AstEnum *enum_defn, char *name);
 static AstFunctionDefn *find_enum_static(Typer *typer, TypeEnum *enum_type, char *name);
@@ -2917,6 +2918,7 @@ Type *resolve_type(Typer *typer, Type *type) {
 
             Type *cap_type = check_expression(typer, array->capacity_expr, NULL);
             if (!cap_type) return NULL;
+            fold_type_descriptor_reads(typer, &array->capacity_expr);   // e.g [Color.type.values.count]int
 
             AstExpr *const_expr = simplify_expression(typer->const_evaluator, typer->current_scope, array->capacity_expr);
             if (const_expr->head.kind != AST_LITERAL || ((AstLiteral *)(const_expr))->kind != LITERAL_INTEGER) {
@@ -3959,6 +3961,8 @@ bool check_declaration(Typer *typer, AstDeclaration *decl) {
             }
 
             ident->type = expr_type;
+            fold_type_descriptor_reads(typer, value_ptr);   // e.g N :: Color.type.values.count;
+            value = *value_ptr;
 
             AstExpr *const_expr = simplify_expression(typer->const_evaluator, typer->current_scope, value);
             if (const_expr == NULL) {
@@ -7178,6 +7182,10 @@ static bool rewrite_enum_static_call(Typer *typer, AstFunctionCall *call) {
     if (find_enum_member(((TypeEnum *)enum_type)->node, name) || find_type_static(typer, enum_type, name)) return true;
     AstFunctionDefn *func = find_enum_static(typer, (TypeEnum *)enum_type, name);
     if (func == NULL) return true;
+    if (func->is_enum_constant) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "%s is a constant of every enum, so it isn't called, e.g %s.%s", name, type_to_str(enum_type), name);
+        return false;
+    }
 
     index_identifier_use((Ast *)ma->left, named);
     index_identifier_use((Ast *)ma->right, func->identifier);
@@ -10258,7 +10266,7 @@ Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
 
                 AstEnumerator *enum_member = find_enum_member(enum_defn->node, name);
 
-                // A @static function of every enum without parameters, read as a constant, e.g Color.names
+                // A constant of every enum, of extend enum E, e.g Color.names
                 AstFunctionDefn *enum_static = enum_member ? NULL : find_enum_static(typer, enum_defn, name);
                 if (enum_static) return read_enum_static(typer, ma, enum_static, enum_defn);
 
@@ -11580,6 +11588,99 @@ bool run_inserts_early(Typer *typer) {
     return ok;
 }
 
+AstFunctionDefn *new_function_defn(Parser *parser);
+
+// A read of a type's descriptor, e.g Color.type.values.count or User.type.fields[0].name: the descriptor is data that the
+// compiler made, so the read is known while compiling
+static bool reads_type_descriptor(AstExpr *expr) {
+    while (expr) {
+        while (expr->replacement && expr->replacement != expr) expr = expr->replacement;
+        if (expr->head.kind == AST_TYPE_VALUE) return true;
+        if (expr->head.kind == AST_MEMBER_ACCESS) {
+            AstMemberAccess *ma = (AstMemberAccess *)expr;
+            if (ma->left->head.kind == AST_TYPE_VALUE || (ma->left->replacement && ma->left->replacement->head.kind == AST_TYPE_VALUE)) {
+                // E.type is the descriptor; E.name of a type's static, e.g Color.red, isn't
+                AstExpr *left = ma->left->replacement ? ma->left->replacement : ma->left;
+                return !((AstTypeValue *)left)->is_name;
+            }
+            expr = ma->left;
+        } else if (expr->head.kind == AST_ARRAY_ACCESS) {
+            AstArrayAccess *access = (AstArrayAccess *)expr;
+            if (!is_constant_value(access->index_expr) && access->index_expr->head.kind != AST_LITERAL) return false;
+            expr = access->left;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+// Where a constant is wanted, e.g N :: Color.type.values.count; or [Color.type.values.count]int, a read of a type's
+// descriptor runs while compiling, as if written eval Color.type.values.count. Also inside an expression, e.g * 2
+static void fold_type_descriptor_reads(Typer *typer, AstExpr **ptr) {
+    AstExpr *expr = *ptr;
+    if (expr == NULL) return;
+    if (expr->head.kind == AST_BINARY) {
+        fold_type_descriptor_reads(typer, &((AstBinary *)expr)->left);
+        fold_type_descriptor_reads(typer, &((AstBinary *)expr)->right);
+        return;
+    }
+    if (expr->head.kind == AST_UNARY) { fold_type_descriptor_reads(typer, &((AstUnary *)expr)->expr); return; }
+    if (expr->head.kind != AST_MEMBER_ACCESS && expr->head.kind != AST_ARRAY_ACCESS) return;
+    if (expr->type == NULL || !is_runnable_result(expr->type) || !reads_type_descriptor(expr)) return;
+
+    Parser *parser = typer->parser;
+    AstFunctionDefn *thunk = new_function_defn(parser);
+    thunk->is_short_lambda = true;
+    thunk->type_params = da_init(1, sizeof(AstIdentifier *));
+    thunk->instances   = da_init(1, sizeof(AstFunctionDefn *));
+    thunk->default_parameter_index = -1;
+    thunk->parent_function = typer->enclosing_function;
+    da_append(&thunk->return_types, expr->type);
+    AstBlock *body = ast_allocate(parser, sizeof(AstBlock));
+    body->head.kind   = AST_BLOCK;
+    body->head.file   = expr->head.file;
+    body->head.start  = expr->head.start;
+    body->head.end    = expr->head.end;
+    body->kind        = BLOCK_IMPERATIVE;
+    body->parent      = typer->current_scope;
+    body->statements  = da_init(1, sizeof(Ast *));
+    body->identifiers = da_init(1, sizeof(AstIdentifier *));
+    AstReturn *ret = ast_allocate(parser, sizeof(AstReturn));
+    ret->head.kind  = AST_RETURN;
+    ret->head.file  = expr->head.file;
+    ret->head.start = expr->head.start;
+    ret->head.end   = expr->head.end;
+    ret->values     = da_init(1, sizeof(AstExpr *));
+    da_append(&ret->values, expr);
+    ret->enclosing_function = thunk;
+    da_append(&body->statements, ret);
+    thunk->body = body;
+    AstIdentifier *ident = make_identifier_from_string(parser, "eval", NULL);
+    ident->flags |= IDENTIFIER_IS_NAME_OF_FUNCTION;
+    thunk->identifier = ident;
+    thunk->head.head.kind  = AST_FUNCTION_DEFN;
+    thunk->head.head.file  = expr->head.file;
+    thunk->head.head.start = expr->head.start;
+    thunk->head.head.end   = expr->head.end;
+    thunk->calling_convention = CALLING_CONV_SAAD;
+    TypeFunction *func_type = type_alloc(&parser->type_table, sizeof(TypeFunction));
+    func_type->head.head.kind = AST_TYPE;
+    func_type->head.kind      = TYPE_FUNCTION;
+    func_type->head.size      = 8;
+    func_type->node           = thunk;
+    ident->type = (Type *)func_type;
+
+    AstRun *run = ast_allocate(parser, sizeof(AstRun));
+    run->head.head       = expr->head;
+    run->head.head.kind  = AST_RUN;
+    run->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+    run->thunk           = thunk;
+    int diagnostics_before = diagnostics.count;
+    if (!check_run(typer, run) || !run->head.replacement) { diagnostics.count = diagnostics_before; return; }   // Left as it is
+    *ptr = run->head.replacement;
+}
+
 static Type *check_run(Typer *typer, AstRun *run) {
     if (run->head.replacement) return run->head.replacement->type;
     if (run->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
@@ -11669,13 +11770,13 @@ static AstFunctionDefn *find_enum_static(Typer *typer, TypeEnum *enum_type, char
     return NULL;
 }
 
-// E.f of a @static function f of every enum, without (): f<E>() runs while compiling and E.f is its value, a constant,
-// e.g Color.count, also as the size of an array: [Color.count]int. It runs once for each enum
+// E.c of a constant c of every enum, of 'extend enum E { c :: ...; }': its expression runs while compiling, once for each
+// enum, and E.c is its value, e.g Color.count, also as the size of an array: [Color.count]int
 static Type *read_enum_static(Typer *typer, AstMemberAccess *ma, AstFunctionDefn *func, TypeEnum *enum_type) {
     Parser *parser = typer->parser;
     index_identifier_use((Ast *)ma->right, func->identifier);
-    if (func->parameters.count > 0) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)ma->right, "%s takes arguments, so it is called, e.g %s.%s(...)", func->identifier->name, type_to_str((Type *)enum_type), func->identifier->name);
+    if (!func->is_enum_constant) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ma->right, "%s is a static function, so it is called, e.g %s.%s(%s)", func->identifier->name, type_to_str((Type *)enum_type), func->identifier->name, func->parameters.count > 0 ? "..." : "");
         return NULL;
     }
     DynamicArray type_args = da_init(1, sizeof(Type *));

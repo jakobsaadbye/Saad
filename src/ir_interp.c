@@ -924,7 +924,46 @@ static RunValue *run_bake(Interp *I, Parser *parser, Type *type, uint8_t *bytes,
 static Type *run_last_type_value;
 Type *run_type_value(void) { return run_last_type_value; }
 
+// How long the eval's took, for the report of the compiler (saad build --report). An eval inside another counts once, in
+// the outer one. The slowest are kept with where they are
+EvalTimes eval_times;
+
+static double eval_clock(void) {
+#ifdef _WIN32
+    return (double) clock() / CLOCKS_PER_SEC;   // The time on the wall on Windows
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec * 1e-9;
+#endif
+}
+
+static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value_out);
+
 bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value_out) {
+    static int depth = 0;
+    double start = eval_clock();
+    depth++;
+    bool ok = run_thunk(parser, thunk, ensure_checked, context, type, out, value_out);
+    depth--;
+    if (depth > 0) return ok;
+    double seconds = eval_clock() - start;
+    eval_times.seconds += seconds;
+    eval_times.runs    += 1;
+    // The slowest, from slowest down
+    for (int i = 0; i < EVAL_SLOWEST; i++) {
+        if (eval_times.slowest[i].thunk && eval_times.slowest[i].seconds >= seconds) continue;
+        for (int j = EVAL_SLOWEST - 1; j > i; j--) eval_times.slowest[j] = eval_times.slowest[j - 1];
+        eval_times.slowest[i].seconds = seconds;
+        eval_times.slowest[i].thunk   = thunk;
+        eval_times.slowest[i].file    = thunk->head.head.file;
+        eval_times.slowest[i].start   = thunk->head.head.start;
+        break;
+    }
+    return ok;
+}
+
+static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value_out) {
     run_last_type_value = NULL;
     RunValue **value = (RunValue **) value_out;
     int thunk_global = -1, thrown_offset = -1, run_data_global = -1;

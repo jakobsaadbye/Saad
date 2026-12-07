@@ -212,7 +212,7 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
             }
         }
         if (is_method && extend->is_enum && ((AstFunctionDefn *)((AstExpr **)((AstDeclaration *)stmt)->values.items)[0])->static_of != extend) {
-            report_error_ast(parser, LABEL_ERROR, stmt, "An extend enum block has only @static functions so far, e.g @static names :: () -> []string { ... }");
+            report_error_ast(parser, LABEL_ERROR, stmt, "An extend enum block has constants and @static functions, e.g count :: E.type.values.count; or @static from :: (n: i64) -> ?E { ... }");
             parser->current_extend = NULL;
             return NULL;
         }
@@ -4371,6 +4371,8 @@ AstFunctionDefn *reparse_short_lambda(Parser *parser, AstFunctionDefn *lambda, A
     return reparse_function(parser, lambda, scope);
 }
 
+static AstFunctionDefn *parse_enum_constant(Parser *parser);
+
 static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generic, AstBlock *scope) {
     int              saved_token_index        = parser->current_token_index;
     AstBlock        *saved_scope              = parser->current_scope;
@@ -4409,7 +4411,7 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     int skipped = parser->skipped_statements;
     AstFunctionDefn *volatile instance = NULL;
     if (setjmp(on_syntax_error) == 0) {
-        instance = generic->is_short_lambda ? parse_short_lambda(parser) : parse_function_defn(parser);
+        instance = generic->is_enum_constant ? parse_enum_constant(parser) : generic->is_short_lambda ? parse_short_lambda(parser) : parse_function_defn(parser);
     }
     if (parser->skipped_statements != skipped) instance = NULL; // It isn't whole, so it isn't checked
     diagnostics.muted -= 1;
@@ -5260,7 +5262,21 @@ AstDeclaration *parse_declaration(Parser *parser) {
                                    (parser->current_extend && parser->current_scope == parser->current_file->scope)) &&
                                   !parser->inside_extern_block;
         if (parser->implicit_method && !starts_function_defn(parser)) parser->implicit_method = false;   // Not a function, e.g Max :: 10
-        bool ok = parse_expression_list(parser, &decl->values);
+        bool ok;
+        if (parser->current_extend && parser->current_extend->is_enum && parser->current_scope == parser->current_file->scope &&
+            !parser->next_is_static && decl->idents.count == 1 && !starts_function_defn(parser)) {
+            // A constant of every enum, e.g count :: E.type.values.count
+            AstFunctionDefn *constant = parse_enum_constant(parser);
+            ok = constant != NULL;
+            if (ok) {
+                da_append(&decl->values, constant);
+                Token semicolon = peek_next_token(parser);   // Read like a function declaration, which ends without one
+                expect(parser, semicolon, ';');
+                eat_token(parser);
+            }
+        } else {
+            ok = parse_expression_list(parser, &decl->values);
+        }
         parser->implicit_method = false;
         parser->next_is_static  = false;
         if (!ok || !has_values(parser, decl)) return NULL;
@@ -6048,6 +6064,81 @@ static AstExpr *parse_run(Parser *parser) {
     run->head.head.end   = end;
     run->thunk           = func_defn;
     return (AstExpr *)run;
+}
+
+// A constant of 'extend enum E { ... }', e.g count :: E.type.values.count; It is a @static function of every enum that gives the
+// expression, like the short lambda () => expr, which runs while compiling, once for each enum: Color.count is its value
+static AstFunctionDefn *parse_enum_constant(Parser *parser) {
+    AstExtend *extend = parser->current_extend;
+    Token start = peek_next_token(parser);
+    AstFunctionDefn *func_defn = new_function_defn(parser);
+    func_defn->is_short_lambda   = true;
+    func_defn->infer_return_type = true;
+    func_defn->is_enum_constant  = true;
+    func_defn->first_token_index = parser->current_token_index;
+    { int *field = &func_defn->first_token_index; da_append(&parser->token_index_fields, field); }
+    func_defn->instances   = da_init(1, sizeof(AstFunctionDefn *));
+    func_defn->paren_start_token = start;
+    func_defn->default_parameter_index = -1;
+    func_defn->static_of     = extend;
+    func_defn->static_target = reparse_extend_type(parser, extend);
+    if (!func_defn->static_target) return NULL;
+    func_defn->type_params = da_init(extend->type_params.count + 1, sizeof(AstIdentifier *));
+    for (int i = 0; i < extend->type_params.count; i++) {
+        AstIdentifier *param = ast_allocate(parser, sizeof(AstIdentifier));
+        memcpy(param, ((AstIdentifier **)extend->type_params.items)[i], sizeof(AstIdentifier));
+        da_append(&func_defn->type_params, param);
+    }
+
+    AstFunctionDefn *saved_function = parser->enclosing_function;
+    bool saved_header   = parser->inside_statement_header;
+    bool saved_argument = parser->inside_argument_list;
+    parser->enclosing_function      = func_defn;
+    parser->inside_statement_header = false;
+    parser->inside_argument_list    = false;
+
+    func_defn->body = new_block(parser, BLOCK_IMPERATIVE);
+    AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
+    if (!expr) return NULL;
+    AstReturn *ast_return = ast_allocate(parser, sizeof(AstReturn));
+    ast_return->head.kind  = AST_RETURN;
+    ast_return->head.file  = parser->current_file;
+    ast_return->head.start = expr->head.start;
+    ast_return->head.end   = expr->head.end;
+    ast_return->values     = da_init(1, sizeof(AstExpr *));
+    da_append(&ast_return->values, expr);
+    ast_return->enclosing_function = func_defn;
+    da_append(&func_defn->body->statements, ast_return);
+    func_defn->body->head.start = expr->head.start;
+    func_defn->body->head.end   = expr->head.end;
+    close_block(parser);
+
+    parser->enclosing_function      = saved_function;
+    parser->inside_statement_header = saved_header;
+    parser->inside_argument_list    = saved_argument;
+
+    Type *void_type = primitive_type(PRIMITIVE_VOID);   // Set by the typer from the expression
+    da_append(&func_defn->return_types, void_type);
+
+    AstIdentifier *ident = make_identifier_from_string(parser, "lambda", NULL);
+    ident->flags |= IDENTIFIER_IS_NAME_OF_FUNCTION;
+    func_defn->head.head.kind  = AST_FUNCTION_DEFN;
+    func_defn->head.head.file  = parser->current_file;
+    func_defn->head.head.start = start.start;
+    func_defn->head.head.end   = expr->head.end;
+    func_defn->identifier      = ident;
+    func_defn->calling_convention = CALLING_CONV_SAAD;
+
+    TypeFunction *func_type    = type_alloc(&parser->type_table, sizeof(TypeFunction));
+    func_type->head.head.kind  = AST_TYPE;
+    func_type->head.head.file  = parser->current_file;
+    func_type->head.head.start = start.start;
+    func_type->head.head.end   = expr->head.end;
+    func_type->head.kind       = TYPE_FUNCTION;
+    func_type->head.size       = 8;
+    func_type->node            = func_defn;
+    ident->type = (Type *)func_type;
+    return func_defn;
 }
 
 // The name of an instance of a generic struct in an expression e.g the List<int> of List<int>.make(16). It is an identifier

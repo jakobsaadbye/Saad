@@ -1,0 +1,10 @@
+// expect-error: first is a static function, so it is called, e.g Color.first()
+extend enum E {
+    @static first :: () -> E { return E.type.values[0].value as E; }
+}
+
+Color :: enum { red, green }
+
+main :: () {
+    c := Color.first;
+}

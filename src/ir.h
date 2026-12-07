@@ -413,4 +413,13 @@ void  ir_dump_function(IrModule *module, IrFunction *func, StringBuilder *sb);
 void  ir_dump_module(IrModule *module, StringBuilder *sb);
 bool  ir_verify_module(IrModule *module);  // Prints every problem it finds. Returns false on failure
 
+// How long the eval's of a build took (ir_interp.c), for the report of the compiler
+#define EVAL_SLOWEST 3
+typedef struct EvalTimes {
+    double seconds;   // Of every eval, an eval inside another counted once
+    int    runs;
+    struct { double seconds; struct AstFunctionDefn *thunk; struct AstFile *file; Pos start; } slowest[EVAL_SLOWEST];
+} EvalTimes;
+extern EvalTimes eval_times;
+
 #endif

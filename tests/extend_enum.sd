@@ -1,5 +1,5 @@
-// extend enum E { ... }: @static functions of every enum, with E the enum. The prelude gives count, names, values and
-// from this way (std/prelude/any.sd). One without parameters is read like a constant, and runs while compiling
+// extend enum E { ... }: constants and @static functions of every enum, with E the enum. The prelude gives count, names,
+// values and from this way (std/prelude/any.sd). A constant is made while compiling, once for each enum
 use fmt;
 
 Color :: enum { red, green, blue }
@@ -16,22 +16,33 @@ extend enum E {
         return most;
     }
 
-    // The name of the type, e.g "Color"
-    @static typeName :: () -> string { return E.type.name; }
+    // The name of the type, e.g "Color": a constant
+    typeName :: E.type.name;
+
+    // The biggest number, as a constant
+    most :: eval biggestOf<E>();
 
     // The value at the place, e.g Color.at(1) is .green
     @static at :: (index: i64) -> E { return E.values[index]; }
+}
+
+biggestOf :: <E>() -> i64 {
+    most: i64 = 0;
+    for v in E.type.values {
+        if v.value > most { most = v.value; }
+    }
+    return most;
 }
 
 main :: () {
     assert(Color.count == 3 && Color.names[1] == "green" && Color.values[2] == .blue);
     assert(Color.from(2) == Color.blue && Color.from(9) == null);
 
-    assert(Color.biggest == 2 && Size.biggest == 10);
+    assert(Color.biggest() == 2 && Size.biggest() == 10 && Size.most == 10);
     assert(Color.typeName == "Color" && Size.typeName == "Size");
     assert(Size.at(1) == .large);
 
-    lookup: [Size.biggest]int;   // A constant, so the size of an array
+    lookup: [Size.most]int;   // A constant, so the size of an array
     assert(lookup.count == 10);
 
     assert(Tally.count == .count && Tally.names.count == 2);

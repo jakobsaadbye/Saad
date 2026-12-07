@@ -4,9 +4,13 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
-* `extend enum E { @static ... }` gives static functions to every enum, with `E` the enum. `count`, `names`, `values` and
-  `from(n)` are written this way in `std/prelude/any.sd` now, instead of in the compiler. A static function without
-  parameters is read like a constant, e.g `Color.names`, and runs while compiling, so `[Color.count]int` still works.
+* `extend enum E { ... }` gives constants and static functions to every enum, with `E` the enum. `count`, `names` and
+  `values` are constants there now (e.g `count :: E.type.values.count;`), made while compiling once for each enum, so
+  `[Color.count]int` still works; `from(n)` is a static function. All of it is in `std/prelude/any.sd`, not the compiler.
+* The compiler's timing report shows the time spent in `eval` (part of typing), how many ran, and the three slowest
+  with where they are, so a slow compile-time table is easy to find.
+* A read of a type's descriptor is a constant where one is wanted, e.g `N :: Color.type.values.count;` or
+  `[User.type.members.count]int`. It runs while compiling, like an `eval`.
   An enum may have values named `count` or `names` now: its own value comes first
 * `insertcode text` puts code where it is written, from a string known while compiling, e.g
   `describe :: () -> string { insertcode eval describer(Player.type); }` or `x := insertcode "a + b";`. It is checked like

@@ -512,28 +512,18 @@ flagNames :: method (type: *TypeEnum, value: i64) -> ([..]string, bool) {
 }
 
 //
-// What every enum has, e.g Color.count, Color.names and Color.from(n). A @static function without parameters is read
-// like a constant, e.g Color.names: it runs while compiling, once for each enum, so [Color.count]int is an array. An enum
-// with a value or a static function of the same name uses its own
-//
-
+// What every enum has, e.g Color.count, Color.names and Color.from(n). A constant here runs while compiling, once for each
+// enum, so Color.count is a constant, also as the size of an array: [Color.count]int. An enum's own value of the same name
+// comes first. See docs/enums.md
 extend enum E {
     // The number of values
-    @static count :: () -> i64 { return E.type.values.count; }
+    count :: E.type.values.count;
 
     // The names of the values, in the order they are declared
-    @static names :: () -> []string {
-        names: [..]string;
-        for v in E.type.values { names.add(v.name); }
-        return names;
-    }
+    names :: eval enumNames<E>();
 
     // The values, in the order they are declared
-    @static values :: () -> []E {
-        values: [..]E;
-        for v in E.type.values { values.add(v.value as E); }
-        return values;
-    }
+    values :: eval enumValues<E>();
 
     // The value with the number, or empty when no value has it, e.g Color.from(n) ?? .red. For an enum flags, any
     // combination of its flags. A cast, e.g n as Color, throws a Panic instead
@@ -547,4 +537,18 @@ extend enum E {
         if info.isFlags() && (number & ~flags) == 0 { return number as E; }
         return null;
     }
+}
+
+// The names of the values of an enum, for Color.names
+enumNames :: <E>() -> []string {
+    names: [..]string;
+    for v in E.type.values { names.add(v.name); }
+    return names;
+}
+
+// The values of an enum, for Color.values
+enumValues :: <E>() -> []E {
+    values: [..]E;
+    for v in E.type.values { values.add(v.value as E); }
+    return values;
 }

@@ -221,8 +221,8 @@ Color :: enum { red, green, blue }
 
 // count, names and values of an enum, as library code instead of the compiler's
 extend enum E {
-    @static count  :: eval E.asEnum().values.count;
-    @static names  :: eval namesOf(E);       // [count]string
+    count :: E.type.values.count;         // a read of the descriptor is a constant
+    names :: eval enumNames<E>();         // []string, made while compiling
 }
 
 // A struct's own toJson, written from its members
@@ -254,10 +254,12 @@ extend User {
   sb := newStringBuilder();
   ...
   ```
-* **Done:** `extend enum E { ... }` (like `extend enumflags F`) gives `@static` functions to every enum, with `E` the
-  enum. `count`, `names`, `values` and `from` are written this way in `std/prelude/any.sd` now, and the compiler's code
-  for them is gone. One without parameters is read like a constant, e.g `Color.names`: it runs while compiling, once
-  for each enum, so `[Color.count]int` is an array. See [enums](enums.md).
+* **Done:** `extend enum E { ... }` (like `extend enumflags F`) gives constants and `@static` functions to every enum,
+  with `E` the enum. `count`, `names` and `values` are constants (`count :: E.type.values.count;`), made while
+  compiling once for each enum, so `[Color.count]int` is an array. `from(n)` is a `@static` function, called as
+  `Color.from(n)`. The compiler's code for them is gone. See [enums](enums.md).
+* **Done:** a read of a type's descriptor is a constant where one is wanted, e.g `N :: Color.type.values.count;`,
+  `[User.type.members.count]int` or `Color.type.values[1].name`. It runs while compiling, as if written with `eval`.
 
 ## 5. `Code` values
 
@@ -407,7 +409,7 @@ What it is for:
   Buffer :: eval if BIG then typeInfo<[4096]u8>() else typeInfo<[256]u8>();
   ```
 
-* **Tables of a type,** e.g the names of an enum: `extend enum E { @static names :: () -> []string { ... } }` instead
+* **Tables of a type,** e.g the names of an enum: `extend enum E { names :: eval enumNames<E>(); }` instead
   of the compiler making `Color.names` itself (done, in `std/prelude/any.sd`).
 
 ### What can be simplified
