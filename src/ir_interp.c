@@ -925,7 +925,7 @@ static Type *run_last_type_value;
 Type *run_type_value(void) { return run_last_type_value; }
 
 // How long the eval's took, for the report of the compiler (saad build --report). An eval inside another counts once, in
-// the outer one. The slowest are kept with where they are
+// the outer one
 EvalTimes eval_times;
 
 static double eval_clock(void) {
@@ -950,16 +950,6 @@ bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*en
     double seconds = eval_clock() - start;
     eval_times.seconds += seconds;
     eval_times.runs    += 1;
-    // The slowest, from slowest down
-    for (int i = 0; i < EVAL_SLOWEST; i++) {
-        if (eval_times.slowest[i].thunk && eval_times.slowest[i].seconds >= seconds) continue;
-        for (int j = EVAL_SLOWEST - 1; j > i; j--) eval_times.slowest[j] = eval_times.slowest[j - 1];
-        eval_times.slowest[i].seconds = seconds;
-        eval_times.slowest[i].thunk   = thunk;
-        eval_times.slowest[i].file    = thunk->head.head.file;
-        eval_times.slowest[i].start   = thunk->head.head.start;
-        break;
-    }
     return ok;
 }
 
