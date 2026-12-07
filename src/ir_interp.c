@@ -450,7 +450,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
         for (int n = 0; n < block->insts.count; n++) {
             IrInst *inst = &block->insts.items[n];
             if (++I->steps > INTERP_MAX_STEPS) interp_fail(I, "eval ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS);
-            if (inst->line) I->line = inst->line;
+            if (inst->line) I->line = inst->line & ~IR_LINE_GENERATED;
             IrType  type = inst->type;
             int64_t a = inst->a >= 0 ? regs[inst->a] : 0;
             int64_t b = inst->b >= 0 ? regs[inst->b] : 0;

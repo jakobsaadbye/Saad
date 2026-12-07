@@ -1,0 +1,8 @@
+// A file of a namespace with an insertcode at the top: its declarations are the namespace's, see compile_time_insert_top_level.sd
+namespace inserted;
+
+squareCode :: () -> string {
+    return "square :: (x: int) -> int { return x * x; }";
+}
+
+insertcode eval squareCode();

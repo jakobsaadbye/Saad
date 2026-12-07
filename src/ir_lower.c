@@ -96,6 +96,7 @@ typedef struct Lowerer {
     IrArray(TryTarget) tries;         // The try blocks that are being lowered, innermost last
     IrArray(UnwindBlock) unwinds;     // The blocks that run the defers of a throw, made so far in the function
     int              line;
+    int              generated_line; // The line in build/generated.sd of the code an insertcode put here, or 0. The debugger steps through it
 
     // Module state
     PtrMap           const_globals;   // AstIdentifier* -> global index of an aggregate constant
@@ -302,7 +303,7 @@ static IrInst make_inst(Lowerer *L, IrOp op, IrType type) {
     inst.dst  = IR_NO_VREG;
     inst.a    = IR_NO_VREG;
     inst.b    = IR_NO_VREG;
-    inst.line = L->line;
+    inst.line = L->generated_line > 0 ? (L->generated_line | IR_LINE_GENERATED) : L->line;
     inst.scope = L->scope;
     return inst;
 }
@@ -3799,8 +3800,15 @@ static void lower_return(Lowerer *L, AstReturn *ret) {
 }
 
 static void lower_statement(Lowerer *L, Ast *stmt) {
-    // The lines are of the file of the function. A statement from another file keeps the line of where it is used
-    if (!L->ast_func || stmt->file == L->ast_func->head.head.file) L->line = stmt->start.line;
+    // The lines are of the file of the function. A statement from another file keeps the line of where it is used, but
+    // one of an insertcode is at its line in build/generated.sd for the debugger (stack traces show the insertcode)
+    if (!L->ast_func || stmt->file == L->ast_func->head.head.file) {
+        L->line = stmt->start.line;
+        L->generated_line = 0;
+    } else if (stmt->file && stmt->file->generated_for && !L->ast_func->head.head.file->generated_for) {
+        L->generated_line = stmt->start.line;
+        L->module->generated_source = stmt->file->absolute_path;
+    }
 
     switch (stmt->kind) {
     case AST_DECLARATION:       lower_declaration(L, (AstDeclaration *) stmt); return;
@@ -3834,6 +3842,7 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     case AST_INSERT: {          // insertcode ...: its statements, which are in build/generated.sd
         AstInsert *insert = (AstInsert *)stmt;
         for (int i = 0; i < insert->statements.count; i++) lower_statement(L, ((Ast **)insert->statements.items)[i]);
+        L->generated_line = 0;
         return;
     }
     case AST_DEFER:             ir_array_push(L->defers, ((AstDefer *) stmt)->statement); return; // Runs when the block is left
@@ -3892,6 +3901,7 @@ static void lower_block(Lowerer *L, AstBlock *block) {
     }
     // What comes after the statements, e.g the deferred ones or the step of a loop, is at the line of the '}'
     if ((!L->ast_func || block->head.file == L->ast_func->head.head.file) && block->head.end.line > 0) L->line = block->head.end.line;
+    else if (L->generated_line > 0 && block->head.file && block->head.file->generated_for && block->head.end.line > 0) L->generated_line = block->head.end.line;
     emit_defers(L, defers); // At the end of the block. A return, break or continue in it ran them already
     L->defers.count = defers;
     L->scope = outer;
@@ -4081,6 +4091,7 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
     L->func     = func;
     L->ast_func = func_defn;
     L->line     = func_defn->head.head.start.line;
+    L->generated_line = 0;
     L->scope    = 0;
     IrScope function_scope = { 0, L->line };
     ir_array_push(func->scopes, function_scope);

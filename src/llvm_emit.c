@@ -196,7 +196,14 @@ static void llvm_set_line(LlvmEmitter *e, int line, int scope) {
         e->line = line;
         e->scope = scope >= 0 && scope < e->func->scopes.count ? scope : 0;
     }
-    LLVMMetadataRef location = LLVMDIBuilderCreateDebugLocation(e->context, (unsigned) e->line, 0, e->scopes[e->scope], NULL);
+    // Code that an insertcode put in the function is at its line in build/generated.sd
+    LLVMMetadataRef in_scope = e->scopes[e->scope];
+    int at = e->line;
+    if ((at & IR_LINE_GENERATED) && e->module->generated_source) {
+        at &= ~IR_LINE_GENERATED;
+        in_scope = LLVMDIBuilderCreateLexicalBlockFile(e->di, in_scope, llvm_di_file(e, e->module->generated_source), 0);
+    }
+    LLVMMetadataRef location = LLVMDIBuilderCreateDebugLocation(e->context, (unsigned) at, 0, in_scope, NULL);
     LLVMSetCurrentDebugLocation2(e->builder, location);
 }
 

@@ -189,6 +189,7 @@ bool add_import_names(Typer *typer, AstFile *file, AstImport *import);
 static bool add_import_names_once(Typer *typer, AstFile *file, AstImport *import);
 bool prepare_file_scope(Typer *typer, AstFile *file);
 bool is_declared_by(AstIdentifier *ident, AstFile *file);
+static AstFile *declaring_file(AstFile *file);
 bool report_if_not_visible(Typer *typer, AstIdentifier *ident, Ast *site);
 bool report_if_extension_not_seen(Typer *typer, AstFunctionDefn *method, Ast *site);
 void report_if_deprecated(Typer *typer, AstIdentifier *ident, Ast *site);
@@ -267,7 +268,7 @@ bool import_namespace_siblings(Typer *typer, AstFile *file) {
 
             AstIdentifier *existing = find_identifier_in_scope(file->scope, ident->name);
             if (existing == ident) continue;
-            if (existing && existing->head.file == file) {
+            if (existing && declaring_file(existing->head.file) == file) {
                 report_error_ast(parser, LABEL_ERROR, (Ast *)existing, "Redeclaration of '%s' in the namespace '%s'", ident->name, file->ns->name);
                 report_error_ast(parser, LABEL_NOTE, (Ast *)ident, "Here is the other declaration, in another file of the namespace");
                 return false;
@@ -377,6 +378,8 @@ static bool is_poisoned(AstIdentifier *ident) {
 }
 
 // Checks a statement. After an error, the state is as before it, so the next statement can be checked
+static bool run_insert_now(Typer *typer, AstInsert *insert);
+
 static bool check_statement_and_recover(Typer *typer, Ast *stmt) {
     if (stmt->flags & AST_FLAG_HAS_ERRORS) return false; // Failed when it was checked before e.g by a use of it
     TyperState state = save_typer_state(typer);
@@ -422,6 +425,22 @@ bool check_file(Typer *typer, AstFile *ast_file) {
         if (stmt->kind == AST_IMPORT && !check_statement_and_recover(typer, stmt)) all_ok = false;
     }
 
+    // The insertcode's at the top of this file and the others of its namespace, before those are checked, which may use
+    // what their code declares. Usually done by run_inserts_early(), but not for a file parsed after it
+    if (typer->parser->inserts_early_done) {
+        DynamicArray *inserts = &typer->parser->inserts;
+        for (int i = 0; i < inserts->count; i++) {
+            AstInsert *insert = ((AstInsert **)inserts->items)[i];
+            AstFile *in = insert->head.head.file;
+            if (!insert->is_top_level || insert->generated || insert->running) continue;
+            if (in != ast_file && !(ast_file->ns && in && in->ns == ast_file->ns)) continue;
+            Typer before = *typer;
+            if (!run_insert_now(typer, insert)) all_ok = false;
+            typer_restore_state(typer, before);
+            typer->enclosing_function_stack = before.enclosing_function_stack;
+        }
+    }
+
     // The other files of the namespace e.g so that their methods are registered
     if (ast_file->ns) {
         Typer saved_state = *typer;
@@ -444,6 +463,8 @@ bool check_file(Typer *typer, AstFile *ast_file) {
 
 // Puts the names that a file sees in its scope: the declarations of the other files of its namespace, those of the files
 // it imports, and the names that its imports and uses give. A file sees nothing else, but the prelude. Once per file
+static bool run_insert_now(Typer *typer, AstInsert *insert);
+
 bool prepare_file_scope(Typer *typer, AstFile *file) {
     if (file->scope_prepared) return file->scope_ok;
     file->scope_prepared = true;
@@ -479,6 +500,16 @@ bool prepare_file_scope(Typer *typer, AstFile *file) {
     typer->parser->current_file  = current_file;
     typer->parser->current_scope = current_scope;
     file->scope_ok = ok;
+
+    // A file of the program that is parsed after the early pass, e.g of a namespace it imports: the insertcode's at its
+    // top run now, so the files that use it see their declarations
+    if (typer->parser->inserts_early_done) {
+        DynamicArray *inserts = &typer->parser->inserts;
+        for (int i = 0; i < inserts->count; i++) {
+            AstInsert *insert = ((AstInsert **)inserts->items)[i];
+            if (insert->head.head.file == file && insert->is_top_level && !insert->generated && !run_insert_now(typer, insert)) ok = false;
+        }
+    }
     return ok;
 }
 
@@ -577,8 +608,13 @@ bool check_namespace_files(Typer *typer, Namespace *ns) {
 }
 
 // Names that a file gets from its imports belong to the file, but are not its declarations e.g the 'm' of 'import math as m;'
+// The file whose declaration it is: of code an insertcode made, the file of the insertcode, see generated_for
+static AstFile *declaring_file(AstFile *file) {
+    return file && file->generated_for ? file->generated_for : file;
+}
+
 bool is_declared_by(AstIdentifier *ident, AstFile *file) {
-    if (ident->head.file != file) return false;
+    if (declaring_file(ident->head.file) != declaring_file(file)) return false;
     return !(ident->flags & (IDENTIFIER_IS_NAMESPACE | IDENTIFIER_IS_IMPORTED_NAME | IDENTIFIER_IS_AMBIGUOUS));
 }
 
@@ -634,7 +670,7 @@ void add_used_identifier(Typer *typer, AstFile *file, AstIdentifier *ident) {
         return;
     }
     if (existing == ident) return;
-    if (existing->head.file == file) return;
+    if (declaring_file(existing->head.file) == file) return;
     if (existing->flags & (IDENTIFIER_IS_IMPORTED_NAME | IDENTIFIER_IS_NAMESPACE)) return;
 
     // A use wins over the prelude, whichever of them comes first
@@ -667,7 +703,7 @@ void add_used_identifier(Typer *typer, AstFile *file, AstIdentifier *ident) {
 // Adds a name that an import gives a file e.g the 'm' of 'import math as m;' or the 'sin' of 'import math.sin;'
 bool add_imported_name(Typer *typer, AstFile *file, AstIdentifier *ident, AstImport *import) {
     AstIdentifier *existing = find_identifier_in_scope(file->scope, ident->name);
-    if (existing && (existing->head.file == file || (existing->flags & (IDENTIFIER_IS_IMPORTED_NAME | IDENTIFIER_IS_NAMESPACE)))) {
+    if (existing && (declaring_file(existing->head.file) == file || (existing->flags & (IDENTIFIER_IS_IMPORTED_NAME | IDENTIFIER_IS_NAMESPACE)))) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)import, "The import of '%s' conflicts with another '%s'", ident->name, ident->name);
         report_error_ast(typer->parser, LABEL_NOTE, (Ast *)existing, "Here is the other '%s'", ident->name);
         report_error_ast(typer->parser, LABEL_HINT, NULL, "Give the import another name with 'as' e.g import %s as other;", import->path);
@@ -3342,12 +3378,16 @@ static AstFile *receiver_type_file(AstFunctionDefn *method) {
 
 // Two files in the same namespace, or the same file when it is in none
 static bool same_home(AstFile *a, AstFile *b) {
+    a = declaring_file(a);
+    b = declaring_file(b);
     return a == b || (a && b && a->ns && a->ns == b->ns);
 }
 
 // If the file sees the declarations of the other: they are in the same namespace, or it imports or uses that namespace
 // (or the file, when it is in none)
 static bool file_sees(AstFile *file, AstFile *other) {
+    file  = declaring_file(file);
+    other = declaring_file(other);
     if (same_home(file, other)) return true;
     for (int i = 0; i < file->imports.count; i++) {
         AstImport *import = ((AstImport **)file->imports.items)[i];
@@ -11192,7 +11232,7 @@ static char *string_literal_text(const char *bytes, int64_t count, int *length) 
 // insertcode text: see AstInsert and docs/compile_time.md
 //
 
-int  add_generated_code(Parser *parser, const char *header, const char *code);
+int  add_generated_code(Parser *parser, AstFile *source, const char *source_path, const char *header, const char *code, const char *footer);
 bool parse_inserted_code(Parser *parser, AstInsert *insert, int first_token, AstExpr **expression);
 
 // The bytes of a string literal as the program has them: its escapes, e.g \n, are decoded
@@ -11216,6 +11256,13 @@ static char *decoded_string_literal(const char *data, int length) {
 
 // A path as it is written in generated.sd: from the folder of the main file, where the compiler is, if it is in it
 static const char *path_from_project(const char *path) {
+    // The main file's path is as it was given, from where the compiler was started: it is in the folder of the main file
+    bool absolute = path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
+    if (!absolute && !check_file_exists((char *)path)) {
+        const char *name = path;
+        for (const char *c = path; *c; c++) if (*c == '/' || *c == '\\') name = c + 1;
+        return name;
+    }
     static char cwd[1024];
     if (!cwd[0] && !getcwd(cwd, sizeof(cwd))) return path;
     size_t length = strlen(cwd);
@@ -11235,35 +11282,92 @@ static void insert_failed(Typer *typer, AstInsert *insert, int names_before) {
     }
 }
 
-static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
+int lex_last_generated_code(Parser *parser, int code_start, int code_end);
+
+// Where "<prefix>path:line" is in text, the line ending there or going on with a space, from 'from' on. -1 if it isn't
+static int find_insert_marker(const char *text, int from, const char *prefix, const char *path, int line) {
+    char marker[1200];
+    int length = snprintf(marker, sizeof(marker), "%s%s:%d", prefix, path, line);
+    for (const char *at = strstr(text + from, marker); at; at = strstr(at + 1, marker)) {
+        bool line_start = at == text || at[-1] == '\n';
+        if (line_start && (at[length] == '\n' || at[length] == ' ' || at[length] == '\r')) return (int)(at - text);
+    }
+    return -1;
+}
+
+// For an editor, which doesn't run the text: the code of the insertcode is the one in build/generated.sd of the last build. Its
+// piece is found by its header and footer. Without one, e.g before the first build, the insertcode is left out, with no error.
+// Hover and go to definition on the insertcode show its piece
+static bool take_insert_from_last_build(Typer *typer, AstInsert *insert) {
     Parser *parser = typer->parser;
-    if (insert->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
-    if (insert->inserted) return insert->is_statement ? primitive_type(PRIMITIVE_VOID) : insert->head.replacement->type;
+    const char *text = parser->last_generated_text;
+    AstFile *file = insert->head.head.file;
+    const char *path = file && file->absolute_path ? path_from_project(file->absolute_path) : "?";
+    int line = insert->head.head.start.line;
+
+    int header = find_insert_marker(text, 0, "// Generated by insertcode at ", path, line);
+    int footer = header < 0 ? -1 : find_insert_marker(text, header, "// End of insertcode at ", path, line);
+    if (footer < 0) {
+        insert->head.head.flags |= AST_FLAG_HAS_ERRORS;   // Silently: there is no code of it yet
+        return false;
+    }
+    int code_start = header;
+    while (text[code_start] && text[code_start] != '\n') code_start++;
+    if (text[code_start]) code_start++;
+    while (strncmp(text + code_start, "// from ", 8) == 0) {   // The eval it came from
+        while (text[code_start] && text[code_start] != '\n') code_start++;
+        if (text[code_start]) code_start++;
+    }
+    if (code_start > footer) code_start = footer;
+
+    int first = lex_last_generated_code(parser, code_start, footer);
+    if (first < 0) { insert->head.head.flags |= AST_FLAG_HAS_ERRORS; return false; }
+    insert->first_token = first;
+    insert->generated   = true;
+
+    if (program_index.enabled && file && parser->generated_file) {
+        int code_end = footer;
+        while (code_end > code_start && (text[code_end - 1] == '\n' || text[code_end - 1] == '\r')) code_end--;
+        index_insert_piece(file, insert->head.head.start, parser->generated_file, code_start, code_end);
+    }
+    return true;
+}
+
+// Runs the text of the insertcode and adds its code to build/generated.sd, under where it came from. Its tokens are parsed
+// where the insertcode is, by check_insert(), or right away by run_inserts_early() at the top of a file
+static bool generate_insert(Typer *typer, AstInsert *insert) {
+    Parser *parser = typer->parser;
+    if (insert->generated) return true;
+    if (insert->head.head.flags & AST_FLAG_HAS_ERRORS) return false;
+    if (parser->last_generated_text) return take_insert_from_last_build(typer, insert);
 
     // The text: a string known while compiling
     Type *text_type = check_expression(typer, insert->text, NULL);
-    if (!text_type) { insert->head.head.flags |= AST_FLAG_HAS_ERRORS; return NULL; }
+    if (!text_type) { insert->head.head.flags |= AST_FLAG_HAS_ERRORS; return false; }
     AstExpr *text = insert->text;
     while (text->replacement) text = text->replacement;
     if (text->head.kind != AST_LITERAL || ((AstLiteral *)text)->kind != LITERAL_STRING) {
         report_error_ast(parser, LABEL_ERROR, (Ast *)insert->text, "insertcode wants a string known while compiling, and this is %s", text_type->kind == TYPE_STRING ? "a string only known when the program runs" : type_to_str(text_type));
         report_error_ast(parser, LABEL_HINT, NULL, "Make the code with an eval, e.g insertcode eval jsonWriter(User), or write it, e.g insertcode \"x := 1;\"");
         insert->head.head.flags |= AST_FLAG_HAS_ERRORS;
-        return NULL;
+        return false;
     }
     AstLiteral *literal = (AstLiteral *)text;
     char *code = decoded_string_literal(literal->as.value.string.data, literal->as.value.string.length);
 
-    // Where it came from, above the code in build/generated.sd
+    // Where it came from, above the code in build/generated.sd, and below it where it ends
     AstFile *file = insert->head.head.file;
     const char *path = file && file->absolute_path ? path_from_project(file->absolute_path) : "?";
+    int line = insert->head.head.start.line;
     char header[1024];
-    int n = snprintf(header, sizeof(header), "// Generated by insertcode at %s:%d", path, insert->head.head.start.line);
+    int n = snprintf(header, sizeof(header), "// Generated by insertcode at %s:%d", path, line);
     AstFunctionDefn *func = insert->function;
     if (func && func->identifier) {
         AstStruct *owner = func->receiver_struct ? func->receiver_struct->node : func->static_struct;
         if (owner && owner->identifier) n += snprintf(header + n, sizeof(header) - n, " in %s.%s", owner->identifier->name, func->identifier->name);
         else                            n += snprintf(header + n, sizeof(header) - n, " in %s", func->identifier->name);
+    } else if (insert->is_top_level) {
+        n += snprintf(header + n, sizeof(header) - n, " at the top of the file");
     }
     n += snprintf(header + n, sizeof(header) - n, "\n");
     if (insert->text->head.kind == AST_RUN && file && file->text) {
@@ -11275,20 +11379,49 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
         while (shown < length && source[shown] != '\n') shown++;
         n += snprintf(header + n, sizeof(header) - n, "// from %.*s at %s:%d\n", shown, source, path, start.line);
     }
+    char footer[1100];
+    snprintf(footer, sizeof(footer), "// End of insertcode at %s:%d\n", path, line);
 
-    int diagnostics_before = diagnostics.count;
-    int names_before = insert->scope ? insert->scope->identifiers.count : 0;
-    int first = add_generated_code(parser, header, code);
+    int first = add_generated_code(parser, file, path, header, code, footer);
     free(code);
-    AstExpr *expression = NULL;
-    bool parsed = first >= 0 && parse_inserted_code(parser, insert, first, &expression);
+    if (first < 0) {
+        insert_failed(typer, insert, insert->scope ? insert->scope->identifiers.count : 0);
+        return false;
+    }
+    insert->first_token = first;
+    insert->generated   = true;
+    return true;
+}
+
+// Parses the code of the insertcode where it is. False after an error, which is reported
+static bool parse_insert_code(Typer *typer, AstInsert *insert, AstExpr **expression) {
+    int diagnostics_before = diagnostics.count;
+    insert->names_before = insert->scope ? insert->scope->identifiers.count : 0;
+    bool parsed = parse_inserted_code(typer->parser, insert, insert->first_token, expression);
     bool syntax_error = false;   // One the parser went on after counts too
     for (int i = diagnostics_before; i < diagnostics.count; i++) if (diagnostics.items[i].label == LABEL_ERROR) syntax_error = true;
     if (!parsed || syntax_error) {
-        insert_failed(typer, insert, names_before);
-        return NULL;
+        insert_failed(typer, insert, insert->names_before);
+        return false;
     }
     insert->inserted = true;
+    return true;
+}
+
+static bool run_insert_now(Typer *typer, AstInsert *insert);
+
+static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
+    if (insert->head.head.flags & AST_FLAG_HAS_ERRORS) return NULL;
+    // At the top of a file, its declarations are statements of the file, see run_inserts_early()
+    if (insert->is_top_level) {   // e.g of a file the early pass didn't have
+        if (!insert->inserted && !run_insert_now(typer, insert)) return NULL;
+        return primitive_type(PRIMITIVE_VOID);
+    }
+    if (insert->inserted) return insert->is_statement ? primitive_type(PRIMITIVE_VOID) : insert->head.replacement->type;
+
+    if (!generate_insert(typer, insert)) return NULL;
+    AstExpr *expression = NULL;
+    if (!parse_insert_code(typer, insert, &expression)) return NULL;
 
     // Checked like code written where the insertcode is
     if (insert->is_statement) {
@@ -11297,18 +11430,154 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
             if (!check_statement(typer, ((Ast **)insert->statements.items)[i])) ok = false;
         }
         if (!ok) {
-            insert_failed(typer, insert, names_before);
+            insert_failed(typer, insert, insert->names_before);
             return NULL;
         }
         return primitive_type(PRIMITIVE_VOID);
     }
     Type *type = check_expression(typer, expression, ctx_type);
     if (!type) {
-        insert_failed(typer, insert, names_before);
+        insert_failed(typer, insert, insert->names_before);
         return NULL;
     }
     insert->head.replacement = expression;
     return type;
+}
+
+// If the insertcode runs once for each instance of a generic, e.g insertcode eval writer(T), when the instance is made
+static bool insert_is_in_generic(AstInsert *insert) {
+    for (AstFunctionDefn *f = insert->function; f; f = f->parent_function) {
+        if (f->type_params.count > 0) return true;
+        if (f->receiver_struct && f->receiver_struct->node && f->receiver_struct->node->type_params.count > 0) return true;
+        if (f->static_struct && f->static_struct->type_params.count > 0) return true;
+    }
+    return false;
+}
+
+static int compare_inserts(const void *a, const void *b) {
+    AstInsert *x = *(AstInsert **)a, *y = *(AstInsert **)b;
+    const char *px = x->head.head.file && x->head.head.file->absolute_path ? path_from_project(x->head.head.file->absolute_path) : "";
+    const char *py = y->head.head.file && y->head.head.file->absolute_path ? path_from_project(y->head.head.file->absolute_path) : "";
+    int by_file = strcmp(px, py);
+    if (by_file != 0) return by_file;
+    return x->head.head.start.line != y->head.head.start.line ? x->head.head.start.line - y->head.head.start.line : x->head.head.start.col - y->head.head.start.col;
+}
+
+// The names that the code of an insertcode at the top of the file declared, for the other files of its namespace, which
+// took the names of the file before (import_namespace_siblings)
+void add_namespace_sibling_names(Typer *typer, AstFile *file, int names_before) {
+    if (file->ns == NULL) return;
+    for (int i = 0; i < file->ns->files.count; i++) {
+        AstFile *sibling = ((AstFile **)file->ns->files.items)[i];
+        if (sibling == file || !sibling->scope_prepared) continue;
+        for (int j = names_before; j < file->scope->identifiers.count; j++) {
+            AstIdentifier *ident = ((AstIdentifier **)file->scope->identifiers.items)[j];
+            if (!is_declared_by(ident, file) || find_identifier_in_scope(sibling->scope, ident->name)) continue;
+            da_append(&sibling->scope->identifiers, ident);
+        }
+    }
+    (void)typer;
+}
+
+// Runs the insertcode now: its code is added to generated.sd, and parsed right away at the top of a file
+static bool run_insert_now(Typer *typer, AstInsert *insert) {
+    AstFile *file = insert->head.head.file;
+    bool ok = true;
+    if (insert->running || insert->generated) return true;
+    insert->running = true;
+    Typer saved_state = *typer;
+
+    // The prelude first, which the eval of the text may use. The program's own imports are checked when they are used, so
+    // their insertcode's run in their own order
+    if (file->check_state == 0) {
+        typer->current_file          = file;
+        typer->current_scope         = file->scope;
+        typer->parser->current_file  = file;
+        typer->parser->current_scope = file->scope;
+        for (int i = 0; i < file->statements.count; i++) {
+            Ast *stmt = ((Ast **)file->statements.items)[i];
+            if (stmt->kind == AST_IMPORT && ((AstImport *)stmt)->is_prelude && !check_statement_and_recover(typer, stmt)) ok = false;
+        }
+    }
+
+    typer->current_file          = file;
+    typer->current_scope         = insert->scope ? insert->scope : file->scope;
+    typer->enclosing_function    = insert->function;
+    typer->parser->current_file  = file;
+    typer->parser->current_scope = typer->current_scope;
+    // In a function, only a text that can't use its locals is made early: a string, or an eval
+    bool string_text = insert->text->head.kind == AST_LITERAL && ((AstLiteral *)insert->text)->kind == LITERAL_STRING;
+    if (!insert->is_top_level && insert->text->head.kind != AST_RUN && !string_text) {
+        insert->running = false;
+        typer_restore_state(typer, saved_state);
+        return ok;
+    }
+    int diagnostics_before = diagnostics.count;
+    bool generated = generate_insert(typer, insert);
+    if (!generated && !insert->is_top_level) {
+        // In a function, the text may use what the function declares before it, e.g a local constant, which isn't
+        // checked yet: it is made again when the function is checked, and its errors are reported then
+        diagnostics.count = diagnostics_before;
+        insert->head.head.flags &= ~AST_FLAG_HAS_ERRORS;
+        insert->text->head.flags &= ~(AST_FLAG_HAS_ERRORS | AST_FLAG_IS_TYPE_CHECKED);
+        if (insert->text->head.kind == AST_RUN && ((AstRun *)insert->text)->thunk) ((AstRun *)insert->text)->thunk->head.head.flags &= ~(AST_FLAG_HAS_ERRORS | AST_FLAG_IS_TYPE_CHECKED);
+        insert->running = false;
+        typer_restore_state(typer, saved_state);
+        return ok;
+    }
+    if (generated && insert->is_top_level) {
+        int names_before = file->scope->identifiers.count;
+        int statements_before = file->statements.count;
+        AstExpr *unused = NULL;
+        if (parse_insert_code(typer, insert, &unused)) {
+            // Statements of the file, checked with its others, and their methods are registered like those
+            for (int s = 0; s < insert->statements.count; s++) {
+                Ast *stmt = ((Ast **)insert->statements.items)[s];
+                da_append(&file->statements, stmt);
+            }
+            AstFile view = *file;   // Only the new statements
+            view.statements = da_init(insert->statements.count + 1, sizeof(Ast *));
+            for (int s = statements_before; s < file->statements.count; s++) {
+                Ast *stmt = ((Ast **)file->statements.items)[s];
+                da_append(&view.statements, stmt);
+            }
+            if (file->methods_registered && !register_methods_early(typer, &view)) ok = false;   // Else with the rest of the file
+            add_namespace_sibling_names(typer, file, names_before);
+        } else {
+            ok = false;
+        }
+    }
+    if (!generated) ok = false;
+    insert->running = false;
+    typer_restore_state(typer, saved_state);
+    return ok;
+}
+
+// Runs the insertcode's of the program before the rest is checked, by file and line, so build/generated.sd is in that
+// order. The code at the top of a file is parsed right away: its declarations are the file's, as if written there, so the
+// rest of the program sees them. One in a function is parsed when the function is checked; one in a generic, for each
+// instance, when it is made. An insertcode can't use names that another insertcode declares at the top of a file
+bool run_inserts_early(Typer *typer) {
+    Parser *parser = typer->parser;
+    DynamicArray *inserts = &parser->inserts;
+    if (inserts->count == 0) { parser->inserts_early_done = true; return true; }
+    AstInsert **sorted = malloc(sizeof(AstInsert *) * inserts->count);
+    memcpy(sorted, inserts->items, sizeof(AstInsert *) * inserts->count);
+    qsort(sorted, inserts->count, sizeof(AstInsert *), compare_inserts);
+
+    bool ok = true;
+    int count = inserts->count;
+    for (int i = 0; i < count; i++) {
+        AstInsert *insert = sorted[i];
+        if (insert_is_in_generic(insert)) continue;
+        AstFile *file = insert->head.head.file;
+        if (file == NULL || !file->scope_prepared) continue;   // A file that isn't part of the program (yet)
+
+        if (!run_insert_now(typer, insert)) ok = false;
+    }
+    free(sorted);
+    parser->inserts_early_done = true;
+    return ok;
 }
 
 static Type *check_run(Typer *typer, AstRun *run) {

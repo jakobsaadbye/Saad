@@ -1,5 +1,5 @@
-// expect-error: insertcode of declarations, at the top of a file or in a struct, isn't there yet
-insertcode "x :: 1;";
+// expect-error: Only declarations can be inserted at the top of a file
+insertcode "x := 1; print(\"a\");";
 
 main :: () {
 }

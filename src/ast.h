@@ -161,6 +161,8 @@ typedef struct AstFile {
     Ast          head;
     char        *text;
     char        *absolute_path;
+    struct AstFile *generated_for; // Of build/generated.sd: the file whose insertcode's code this holds. It has the scope and namespace
+                                   // of that file, so the code's declarations are that file's, and the path and text of generated.sd
     DynamicArray statements; // of Ast*
     DynamicArray imports;    // of AstImport*
     AstBlock    *scope;      // All exported declarations in this file e.g function definitions, struct definitions etc is contained here
@@ -580,6 +582,11 @@ typedef struct AstInsert {
     AstFunctionDefn *function;     // The function it is in
     DynamicArray     statements;   // of Ast *. Of a statement, once it is checked
     bool             inserted;
+    bool             generated;    // Its code is in build/generated.sd, from first_token on
+    int              first_token;
+    int              names_before; // The names of its scope before its code, which are poisoned after an error
+    bool             running;      // Its text is being made, e.g by an eval that checks the file it is in
+    bool             is_top_level; // At the top of a file: its declarations are the file's, see run_inserts_early()
 } AstInsert;
 
 typedef struct AstRun {

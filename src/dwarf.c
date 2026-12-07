@@ -459,7 +459,10 @@ static void dwarf_line_sequence(DwarfWriter *w, X64DebugFunction *f) {
 
     out_u8(o, 0); dwarf_uleb(o, 9); out_u8(o, 0x02);     // DW_LNE_set_address
     dwarf_address(w, o, w->line_section, symbol);
-    out_u8(o, 0x04); dwarf_uleb(o, dwarf_file(w, func->source_file));   // DW_LNS_set_file
+    int function_file = dwarf_file(w, func->source_file);
+    int generated_file = w->module->generated_source ? dwarf_file(w, w->module->generated_source) : function_file;
+    out_u8(o, 0x04); dwarf_uleb(o, function_file);   // DW_LNS_set_file
+    int file = function_file;
     int line = 1, address = start;
     int function_line = func->source_line > 0 ? func->source_line : 1;
     out_u8(o, 0x03); dwarf_sleb(o, function_line - line); line = function_line;   // DW_LNS_advance_line
@@ -474,6 +477,10 @@ static void dwarf_line_sequence(DwarfWriter *w, X64DebugFunction *f) {
         if (at < prologue_end) at = prologue_end;
         if (at > address) { out_u8(o, 0x02); dwarf_uleb(o, (uint64_t)(at - address)); address = at; }   // DW_LNS_advance_pc
         int mark_line = f->marks.items[i].line;
+        // Code that an insertcode put in the function is at its line in build/generated.sd
+        int mark_file = (mark_line & IR_LINE_GENERATED) ? generated_file : function_file;
+        mark_line &= ~IR_LINE_GENERATED;
+        if (mark_file != file) { out_u8(o, 0x04); dwarf_uleb(o, mark_file); file = mark_file; }   // DW_LNS_set_file
         if (mark_line != line) { out_u8(o, 0x03); dwarf_sleb(o, mark_line - line); line = mark_line; }
         if (!marked_prologue) { out_u8(o, 0x0a); marked_prologue = true; }       // DW_LNS_set_prologue_end
         out_u8(o, 0x01);
