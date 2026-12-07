@@ -380,12 +380,13 @@ void dump_tokens(Lexer *lexer, int start_token_idx) {
 void print_compiler_report(CompilerReport cr) {
     double dt_lex      = (cr.lex_time_end - cr.lex_time_start);
     double dt_parse    = (cr.parse_time_end - cr.parse_time_start);
-    double dt_typer    = (cr.typer_time_end - cr.typer_time_start);
+    double dt_eval     = eval_times.seconds;   // The eval's run while typing, shown on their own
+    double dt_typer    = (cr.typer_time_end - cr.typer_time_start) - dt_eval;
     double dt_ir       = (cr.ir_time_end - cr.ir_time_start);
     double dt_codegen  = (cr.codegen_time_end - cr.codegen_time_start);
     double dt_asm_link = (cr.asm_and_link_time_end - cr.asm_and_link_time_start);
 
-    double dt_frontend = dt_lex + dt_parse + dt_typer;
+    double dt_frontend = dt_lex + dt_parse + dt_typer + dt_eval;
     double dt_backend = dt_ir + dt_codegen + dt_asm_link;
     double dt_total = dt_frontend + dt_backend;
 
@@ -394,7 +395,7 @@ void print_compiler_report(CompilerReport cr) {
     printf("   Parser:\t %.3lf s.\n", dt_parse);
     printf("   Typing:\t %.3lf s.\n", dt_typer);
     if (eval_times.runs > 0) {
-        printf("   Eval:\t %.3lf s. (%d run%s, part of typing)\n", eval_times.seconds, eval_times.runs, eval_times.runs == 1 ? "" : "s");
+        printf("   Eval:\t %.3lf s.\n", dt_eval);
     }
     printf("   Total:\t %.3lf s.\n", dt_frontend);
 
