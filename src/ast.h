@@ -134,7 +134,7 @@ typedef enum AstFlags {
     AST_FLAG_DECL_IS_CONSTANT_FUNCTION_DEFN        = 1 << 8, // Set on constant identifiers having a function as value
     AST_FLAG_IS_BEING_CHECKED                      = 1 << 9, // Set on a type alias while its type is resolved, to find aliases that refer to themselves
     AST_FLAG_HAS_ERRORS                            = 1 << 10, // Type checking it failed. It isn't checked again, see check_declaration_of()
-    AST_FLAG_TREE_VALUE_OF_RESULTS                 = 1 << 11, // A call in an expression tree that gives a value and an error, which is its value, e.g a.posts().count()
+    AST_FLAG_TREE_VALUE_OF_RESULTS                 = 1 << 11, // A call in a Code lambda that gives a value and an error, which is its value, e.g a.posts().count()
     AST_FLAG_THROWS_ON_ERROR                       = 1 << 12, // A call that gives an error which isn't taken, e.g 'text := os.readFile(p);'. The error is thrown
     AST_FLAG_OPERAND_CHECKED                       = 1 << 13, // An operand of an operator of its own, which was checked before the call that replaces the operator. It isn't checked again
     AST_FLAG_WARNED                                = 1 << 14, // A warning was given about it, so that an expression that is checked again doesn't warn twice
@@ -466,8 +466,10 @@ typedef struct AstFunctionDefn {
     bool            has_code_params;     // A parameter is of type Code: the function is copied and put in where it is called
     bool            is_enum_constant;    // A constant of extend enum E, e.g count :: E.type.values.count: a function of E that runs
                                          // while compiling, once for each enum, and E.count is its value
-    bool            is_expression_tree;  // A short lambda given for an Expr<F>. It is only checked, and can use the variables around it.
-                                         // head.replacement is the expression that makes the Expr<F>, which the backend lowers instead
+    bool            is_code_lambda;      // A short lambda given for a Code<F>: a closure, whose tree is read too, e.g by dbms. A call in it
+                                         // that gives a value and an error is its value, e.g p.author() of p => p.author().name
+    bool            runs_only_as_tree;   // ... which uses a call that gives a value and an error as its value, e.g p.author().name,
+                                         // so it can only be read as a tree, e.g by dbms, and not run with insertcode
     bool            is_extern;
     bool            is_given_method;     // A method of an interface with a body: given to the types that @implements it, with self: *Self
     bool            is_interface_method; // A method of an interface, without a body. A call of it goes through the table of the interface value

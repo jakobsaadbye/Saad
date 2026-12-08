@@ -836,16 +836,6 @@ AstFile *parse_file(Parser *parser, char *file_path) {
             prelude->is_prelude = true;
         }
 
-        if (parser->expression_trees_file_path && strcmp(file_path, parser->expression_trees_file_path) == 0) {
-            parser->expression_trees_file = file;
-        }
-        else if (parser->expression_trees_file_path) {
-            ok = generate_and_add_import(parser, "expression_trees", parser->expression_trees_file_path);
-            if (!ok) return NULL;
-            prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
-            prelude->is_prelude = true;
-        }
-
         if (parser->ast_file_path && strcmp(file_path, parser->ast_file_path) == 0) {
             parser->ast_file = file;
         }

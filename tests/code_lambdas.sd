@@ -1,0 +1,134 @@
+// A short lambda given for a Code<F> is a closure, and its tree (std/prelude/ast.sd) can be read, e.g for a query to make
+// SQL of. A part without the parameters is an ast.Value, whose value() computes it, with the variables around the lambda
+use fmt;
+
+Role :: enum { guest, admin }
+
+User :: struct {
+    name:  string;
+    age:   int;
+    role:  Role;
+    email: ?string;
+}
+
+// Writes a tree back as text
+show :: (node: *ast.Code) -> string {
+    switch node.kind {
+        case .identifier { return (node as *ast.Identifier).name; }
+        case .value {
+            value := (node as *ast.Value).value();
+            if value.type == null { return "null"; }
+            if value.type.kind == .string { return sprint("\"%\"", value); }
+            return sprint("%", value);
+        }
+        case .unary {
+            u := node as *ast.UnaryExpr;
+            return sprint("%(%)", u.op, show(u.operand));
+        }
+        case .binary {
+            b := node as *ast.BinaryExpr;
+            if b.op == "." { return sprint("%.%", show(b.left), show(b.right)); }
+            return sprint("(% % %)", show(b.left), b.op, show(b.right));
+        }
+        case .call {
+            call := node as *ast.FunctionCall;
+            sb: StringBuilder;
+            sb.addString(show(call.callee));
+            sb.addChar('(');
+            for arg, i in call.args {
+                if i > 0 { sb.addString(", "); }
+                sb.addString(show(arg));
+            }
+            sb.addChar(')');
+            return sb.toString();
+        }
+        case .struct_literal {
+            literal := node as *ast.StructLiteral;
+            sb: StringBuilder;
+            sb.addChar('{');
+            for value, i in literal.values {
+                if i > 0 { sb.addString(", "); }
+                sb.addString(sprint("%: %", literal.names[i], show(value)));
+            }
+            sb.addChar('}');
+            return sb.toString();
+        }
+        case .function {
+            f := node as *ast.Function;
+            return sprint("% => %", f.params[0], show(f.body));
+        }
+        else { return node.text; }
+    }
+}
+
+// The expression of a lambda
+bodyOf :: (c: *ast.Code) -> *ast.Code { return (c as *ast.Function).body; }
+
+// Rows that refer to a row, like the many end of a relation of dbms: a query with a where of its own, and a count that
+// gives a value and an error
+Pet :: struct { name: string; age: int; }
+Pets :: struct {
+    where :: (f: Code<(Pet) -> bool>) -> Pets { return *self; }
+    count :: () -> (int, string) { return 0, ""; }
+}
+Owner :: struct {
+    name: string;
+    pets :: () -> Pets { p: Pets; return p; }
+}
+owners :: (f: Code<(Owner) -> bool>) -> string { return show(bodyOf(f)); }
+ownerRows :: <U>(f: Code<(Owner) -> U>) -> string { return show(bodyOf(f)); }
+
+// A struct of its own for the rows
+PetCount :: struct {
+    name: string;
+    pets: int;
+    note: string = "-";
+
+    describe :: () -> string { return self.name; }
+}
+
+where :: (f: Code<(User) -> bool>) -> string { return show(bodyOf(f)); }
+
+// Generic, like a query of rows of T: T comes from the receiver, U from the lambda
+Query :: struct <T> {
+    table: string;
+
+    filter :: (f: Code<(T) -> bool>) -> string { return show(bodyOf(f)); }
+    pick :: <U>(f: Code<(T) -> U>) -> string { return sprint("% : %", show(bodyOf(f)), typeInfo<U>().name); }
+}
+
+// The lambda runs too, with the variables around it
+run :: (f: Code<(User) -> bool>, u: User) -> bool {
+    test := insertcode f;
+    return test(u);
+}
+
+main :: () {
+    minAge := 18;
+    prefix := "A";
+
+    assert(where(x => x.age >= minAge) == "(x.age >= 18)");
+    assert(where(x => x.age >= minAge && x.name.startsWith(prefix)) == "((x.age >= 18) && x.name.startsWith(\"A\"))");
+    assert(where(u => u.role == .admin || !(u.email == null)) == "((u.role == .admin) || !((u.email == null)))");
+    assert(where(u => u.email ?? "" == "a@b") == "((u.email ?? \"\") == \"a@b\")");
+    assert(where(u => -u.age < minAge - 30) == "(-(u.age) < -12)");   // minAge - 30 has no parameter, so it is a value
+
+    q: Query<User>;
+    assert(q.filter(u => u.age * 2 + 1 > minAge) == "(((u.age * 2) + 1) > 18)");
+    assert(q.pick(u => {name: u.name, older: u.age + 1}) == "{name: u.name, older: (u.age + 1)} : struct { name: string; older: int; }");
+
+    ada := User{name: "Ada", age: 36};
+    assert(run(u => u.age > minAge && u.name.startsWith(prefix), ada));
+    assert(!run(u => u.age > minAge * 2, ada));
+
+    // A lambda in the lambda, and a call that gives a value and an error, which is its value in a tree
+    assert(owners(o => o.pets().where(p => p.age > minAge && p.name != o.name).count() > 1) == "(o.pets().where(p => ((p.age > 18) && (p.name != o.name))).count() > 1)");
+    assert(ownerRows(o => {o.name, pets: o.pets().count()}) == "{name: o.name, pets: o.pets().count()}");
+
+    // A struct literal with a type has the names of its fields, also for values without names
+    assert(ownerRows(o => PetCount{name: o.name, pets: o.pets().count()}) == "{name: o.name, pets: o.pets().count()}");
+    assert(ownerRows(o => PetCount{o.name, o.pets().count()}) == "{name: o.name, pets: o.pets().count()}");
+    assert(ownerRows(o => PetCount{pets: o.pets().count(), note: o.name}) == "{pets: o.pets().count(), note: o.name}");
+
+    print("code lambdas ok");
+}

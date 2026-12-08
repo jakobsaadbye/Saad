@@ -10,7 +10,7 @@ std/
     collections/    the namespace collections: List<T> ([..]T, list.sd), Map<K, V> (map.sd), Set<T> (set.sd), Optional<T> (optional.sd),
                     the hashes of keys (hash.sd) and the collection interfaces (Iterable<T>, ..., interfaces.sd)
     slices.sd       Slices are Sequences, so they have sort, reverse, indexOf, contains, ... (collections/interfaces.sd)
-    expression_trees.sd  Expr<F> and ExprNode: a lambda as the tree of what it does (see docs/expression_trees.md)
+    ast.sd          The namespace ast: the nodes of the tree of a Code, e.g of a lambda given for a Code<F> (see docs/compile_time.md)
     string.sd       The methods of string (slice, split, indexOf, free, ...) and of char (isDigit, isLetter, isSpace,
                     toUpper, toLower, digitValue, ...)
     errors.sd       error, err.is, newError and panic, and the functions the compiler calls to throw, e.g for a
@@ -64,7 +64,7 @@ imports, and what a file may use follows from its layer:
 | --- | --- | --- | --- |
 | 0 | `runtime.sd`, `allocator.sd`, `thread_blocks.sd`, `std/c` | only `std/c` and `runtime.sd` | C, and itself. No `List`, no `panic`, no `assert` |
 | 1 | `slices.sd`, `collections/` | layer 0 | allocators, and `assert` and the panics of `errors.sd` by name (`check_literal()`), but no strings |
-| 2 | `string.sd`, `expression_trees.sd`, `errors.sd`, `any.sd` | layers 0 and 1 | lists, maps and each other |
+| 2 | `string.sd`, `ast.sd`, `errors.sd`, `any.sd` | layers 0 and 1 | lists, maps and each other |
 | 3 | `assert.sd` | layers 0 to 2 | everything of the prelude, e.g `panic` and the methods of `any` |
 | | every other file, e.g `std/allocators`, `std/mem.sd`, a program | all of the prelude | everything |
 

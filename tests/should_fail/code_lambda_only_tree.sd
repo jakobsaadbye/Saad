@@ -1,0 +1,13 @@
+// expect-error: This lambda can only be read as a tree, not run
+Team :: struct { name: string; }
+User :: struct {
+    age: int;
+    team :: () -> (*Team, string) { return null, ""; }
+}
+check :: (f: Code<(User) -> bool>, u: User) -> bool {
+    run := insertcode f;
+    return run(u);
+}
+main :: () {
+    check(u => u.team().name == "Core", User{});
+}

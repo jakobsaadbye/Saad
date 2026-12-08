@@ -317,8 +317,7 @@ explain :: (c: Code<bool>) -> string {
 }
 ```
 
-* A lambda in the code, e.g the argument of `where :: <T>(c: Code<(T) -> bool>)`, is an `ast.Function` (with `isLambda`) made like an
-  expression tree: an `Identifier` of one of its parameters has its index in `parameter` (else -1), and each part that
+* A lambda in the code, e.g the argument of `where :: <T>(c: Code<(T) -> bool>)`, is an `ast.Function` (with `isLambda`): an `Identifier` of one of its parameters has its index in `parameter` (else -1), and each part that
   doesn't use the parameters is an `ast.Value`, whose `value()` computes it when it is called, e.g `minAge` in
   `u => u.age >= minAge`. The lambda is a closure (`docs/closures.md`), so `insertcode c` gives a function that runs
   it. A struct literal in it is an `ast.StructLiteral`. `Code<(T) -> U>` takes the types of the lambda's parameters
@@ -363,8 +362,11 @@ assert :: (condition: Code<bool>, message := "") {
 }
 ```
 
-* Next: `compiler.error(node, message)` in an `eval`, statement nodes, and `Expr<F>` becomes `Code<F>`, so dbms makes
-  its SQL while compiling and the expression trees go.
+* dbms takes its lambdas as `Code<F>` and makes SQL of their trees when the query runs; `Expr<F>` is gone. A call in
+  such a lambda that gives a value and an error is its value, e.g `p.author()` of `p => p.author().name`, as the tree
+  is made into SQL. A lambda that uses that can't be run with `insertcode`.
+* Next: `compiler.error(node, message)` in an `eval`, and statement nodes. dbms keeps making its SQL when the query
+  runs, to keep compile times small.
 
 ## Use cases, step by step
 
@@ -517,7 +519,7 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
 | `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `Code` parameter |
 | The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |
-| Expression trees of short lambdas | `check_expression_tree` in `src/typer.c` | `Code` values; `Expr<F>` in the library |
+| Expression trees of short lambdas | **Done:** `Expr<F>` is gone; dbms reads the tree of a `Code<F>` | `Code` values |
 | Generics and their instances | `<T>` throughout | One kind of instance: compile-time parameters |
 
 ## Not covered here
@@ -555,8 +557,8 @@ Some special cases are better done without compile-time code, as interfaces of t
    `generated.sd` (for now it shows the line of the `insertcode`). Then move the default `hash` out. Done:
    `extend enum E`, and with it `count`/`names`/`values`/`from` of enums are library code.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
-6. **Partly done: `Code` values.** `assert` is library code (`std/prelude/assert.sd`). Still to do: `??` and the
-   expression trees.
+6. **Partly done: `Code` values.** `assert` is library code (`std/prelude/assert.sd`), and dbms reads the trees of
+   `Code<F>` lambdas instead of expression trees, which are gone. Still to do: `??`.
 
 Each step is a pull request with its tests, and each step that moves something out deletes the compiler's code for it.
 

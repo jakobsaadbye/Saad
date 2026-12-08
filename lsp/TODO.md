@@ -30,4 +30,4 @@
      * When an error drops files from the index, the names of the last index are kept
      * Completion works in lines that aren't finished, e.g 'xs.filter(x => x.' with no ')'
 
-[x]: Expression trees: completion, hover and go to definition in the lambda of an Expr<F>
+[x]: Code lambdas: completion, hover and go to definition in the lambda of a Code<F>

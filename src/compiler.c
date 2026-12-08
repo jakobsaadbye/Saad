@@ -530,7 +530,6 @@ static Parser fork_parser(Parser *main, Lexer *lexer) {
     parser.collections_path           = main->collections_path;
     parser.any_file_path              = main->any_file_path;
     parser.slices_file_path           = main->slices_file_path;
-    parser.expression_trees_file_path = main->expression_trees_file_path;
     parser.ast_file_path         = main->ast_file_path;
     parser.errors_file_path           = main->errors_file_path;
     parser.assert_file_path           = main->assert_file_path;
@@ -602,7 +601,6 @@ static AstFile *take_parsed_file(Parser *main, ParseJob *job) {
     if (parsed->allocator_file)        main->allocator_file        = parsed->allocator_file;
     if (parsed->thread_blocks_file)    main->thread_blocks_file    = parsed->thread_blocks_file;
     if (parsed->any_file)              main->any_file              = parsed->any_file;
-    if (parsed->expression_trees_file) main->expression_trees_file = parsed->expression_trees_file;
     if (parsed->ast_file)         main->ast_file         = parsed->ast_file;
     if (parsed->errors_file)           main->errors_file           = parsed->errors_file;
     if (parsed->assert_file)           main->assert_file           = parsed->assert_file;
@@ -1115,7 +1113,6 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     parser.collections_path         = get_absolute_path(join_path(prelude_path, "collections"));
     parser.slices_file_path         = join_path(prelude_path, "slices.sd");
     parser.any_file_path            = join_path(prelude_path, "any.sd");
-    parser.expression_trees_file_path = join_path(prelude_path, "expression_trees.sd");
     parser.ast_file_path       = join_path(prelude_path, "ast.sd");
     parser.errors_file_path         = join_path(prelude_path, "errors.sd");
     parser.assert_file_path         = join_path(prelude_path, "assert.sd");

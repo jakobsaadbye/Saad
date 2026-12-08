@@ -517,8 +517,8 @@ Not yet:
 
 ### 4. Queries with lambdas
 
-Like LINQ of C#: the lambdas are expression trees (`Expr<F>`, see `docs/expression_trees.md`) that `std/dbms/query.sd`
-makes into SQL. The values they use are parameters, so `minAge` below is sent as `$1`.
+Like LINQ of C#: the lambdas are code (`Code<(T) -> bool>`), whose trees (`std/prelude/ast.sd`, see `docs/compile_time.md`)
+`std/dbms/query.sd` makes into SQL when the query runs. The values they use are parameters, so `minAge` below is sent as `$1`.
 
 ```odin
 db := database.open(&conn);
@@ -661,7 +661,8 @@ busy, err3 := db.users.where(u => u.orders().where(o => o.orderItems().sum(i => 
 * The lambda of a `where` in the lambda can use the row around it too, e.g
   `a.posts().where(p => p.title != a.name).count()`.
 * In the lambda, `count()` is the `i64`, not `(i64, error)`: a call that gives a value and an error is its value in
-  an expression tree, as it is made into SQL and not run.
+  a lambda given as code whose tree is read, as it is made into SQL and not run. Such a lambda can't be run with
+  `insertcode`.
 * `first().title` of no rows is `NULL`, which gives the default of the type, or an empty optional.
 
 ## Gaps in the language

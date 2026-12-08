@@ -33,6 +33,13 @@ What changed in each version of Saad: the language, the compiler, the standard l
   special case for it is gone. It can't be a value anymore (`f := assert;`), and a failing comparison of two constants
   also says their values
 * A function with `Code` parameters takes arguments by name and default values
+* Expression trees are gone: `Expr<F>`, `ExprNode` and `std/prelude/expression_trees.sd`. dbms takes its lambdas as
+  `Code<F>` and makes SQL of their `ast` trees when the query runs, as before. A lambda given for a `Code<F>` is checked
+  like an expression tree was: a call in it that gives a value and an error is its value, e.g `p.author()` of
+  `p => p.author().name`, and then the lambda can only be read as a tree, not run with `insertcode`. Unlike an `Expr`, a
+  `Code` can't be the type of a variable or returned
+* A method of a generic struct with a `Code` parameter, e.g `where :: (c: Code<(T) -> bool>)` of `Query<T>`, takes `T`
+  from its receiver
 * The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
   without its type on one side takes the type of the other
 

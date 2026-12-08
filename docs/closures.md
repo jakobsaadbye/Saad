@@ -168,8 +168,7 @@ the code it is given, like the compiler checks its own.
 ## What gets simpler
 
 * Lambdas: one rule instead of "lambdas can't capture, except in an `Expr`".
-* `std/prelude/expression_trees.sd` (`Expr<F>`, `ExprNode`) and the tree code of `src/typer.c` (`tree_of`,
-  `check_expression_tree`, the re-parse of the lambda for its values, the flag `is_expression_tree`) are deleted once
+* `std/prelude/expression_trees.sd` (`Expr<F>`, `ExprNode`) and `check_expression_tree` of `src/typer.c` are deleted:
   dbms is on `Code<F>`.
 * A lambda in a lambda of a query can use the locals around it, which before was an error.
 
@@ -183,7 +182,7 @@ the code it is given, like the compiler checks its own.
   Nothing of it is new to the IR, so the backends and the interpreter (closures work in `eval`) are as they were, but
   for the alignment of functions in `src/x64_asm.c`.
 * **Code** (`code_lambda_of` and `make_thunk` in `src/typer.c`): the tree of a `Code` lambda is made from a re-parse of
-  it in the caller's scope, as an expression tree is, but each part without the parameters is the lambda
+  it in the caller's scope, and each part without the parameters is the lambda
   `() => part`, given to `astTreeLazy` of `std/prelude/ast.sd`.
 * **Tests:** `tests/closures.sd`, `tests/should_fail/closure_*.sd`, and the lambdas of `tests/code_parameters.sd`.
 * **Later:** the hover of a lambda lists its captures.
@@ -193,10 +192,11 @@ the code it is given, like the compiler checks its own.
 1. **Done** Closures as above.
 2. **Done** A `Code` lambda is a closure, and the `value()` of the parts that don't use the parameters replaces the
    values that were computed when the tree was made.
-3. The tree of a `Code` is a constant while compiling, with `insertcode` of a part, and an `if` with a constant
+3. **Done** The tree of a `Code` is known while compiling, with `insertcode` of a part, and an `if` with a known
    condition leaving out the other branch.
-4. `compiler.error` and `compiler.warning` in an `eval`.
-5. dbms on `Code<F>`, with its SQL made and checked while compiling. Then the expression trees are deleted.
+4. **Done** dbms on `Code<F>`, making its SQL of the tree when the query runs, and the expression trees are deleted.
+   Making the SQL while compiling was left out, to keep compile times small.
+5. `compiler.error` and `compiler.warning` in an `eval`.
 
 ## Open
 
