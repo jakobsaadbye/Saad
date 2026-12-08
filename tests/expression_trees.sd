@@ -15,6 +15,7 @@ User :: struct {
 show :: (node: *ExprNode) -> string {
     switch node.kind {
         case .parameter { return node.name; }
+        case .code      { return node.name; }
         case .member    { return sprint("%.%", show(node.left), node.name); }
         case .value {
             if node.value.type == null { return "null"; }

@@ -291,8 +291,8 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
 * `Code<T>`: an expression of type `T`, checked as one where it is written, so an error points at the caller. `T` may be
   a type parameter, which the argument gives, e.g `orElse(age, 0)`.
 * `Code`: any expression, of any type. `c.type` is its type.
-* `c.text` is the text it was written with, a constant. A `Code` parameter is only inserted or read with `.text` and
-  `.type`; used as a value it is an error.
+* `c.text` is the text it was written with, a constant. A `Code` parameter is only inserted or read with `.text`,
+  `.type` and `.tree`; used as a value it is an error.
 * The function is copied for each call and put in there (like an inline function), so the inserted code uses the
   locals of the caller and runs at full speed. A `return` in the function gives the value of the call.
 * The code of an argument keeps its meaning: its names are of where it was written, even when the function has a local
@@ -301,9 +301,22 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
   the code puts its `insertcode` in a block of its own.
 * It works in methods, generic structs and `eval`. For now arguments of a function with `Code` parameters are given by
   their place, not by name, it has no variadic parameter, and gives at most one value.
-* Next: `c.tree`, the tree of the code (the one of expression trees, `docs/expression_trees.md`), with `c.part(i)` the
-  code of a part. Then `assert` can show the values of its parts as library code, and `Expr<F>` becomes `Code<F>`, so
-  dbms makes its SQL while compiling.
+* `c.tree` is the tree of the code, an `*ExprNode` (the one of expression trees, `docs/expression_trees.md`), made
+  when it is read: binary, unary, member and call nodes, and a `.code` node with its text for the rest, e.g a name or a
+  literal. Every node has its type and, in `index`, the number of its part.
+* `c.part(i)` is the code of part `i`, with `i` a number: `insertcode c.part(i)` puts it in, like `insertcode c`. The
+  parts are numbered by level: 0 is the whole code, then its parts, then theirs, so in `a == b + 1` the parts 1 and 2
+  are `a` and `b + 1`. A part that isn't there is an error at the call.
+
+```
+explain :: (c: Code<bool>) -> string {
+    if insertcode c { return ""; }
+    return sprint("% (% vs %)", c.text, insertcode c.part(1), insertcode c.part(2));
+}
+```
+
+* Next: `assert` in the library. It needs to know while compiling whether the code is a comparison, to insert its
+  parts only then. Then `Expr<F>` becomes `Code<F>`, so dbms makes its SQL while compiling.
 
 ## Use cases, step by step
 

@@ -412,6 +412,9 @@ SqlWriter :: struct {
             case .lambda {
                 self.fail("A lambda in a lambda is only for the rows of a relation, e.g a.posts().where(p => p.views > 10).count()");
             }
+            case .code {
+                self.fail("A part of the tree of a Code parameter isn't in a query");
+            }
         }
     }
 

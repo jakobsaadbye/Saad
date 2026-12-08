@@ -88,6 +88,9 @@ int   embedded_offset(TypeStruct *outer, TypeStruct *inner, int depth);
 static void hint_optional_unwrap(Typer *typer, Type *wanted, Type *given);
 static void hint_error_embed(Typer *typer, Type *wanted, Type *given);
 static AstExpr *tree_string(Typer *typer, char *text, Ast *at);
+static AstExpr *tree_integer(Typer *typer, long long value, Ast *at);
+static AstExpr *tree_call(Typer *typer, char *name, AstExpr **args, int count, Ast *at);
+static const char *tree_operator(TokenType op);
 static Type *error_type(Typer *typer);
 static bool is_null_type(Type *type);
 static bool is_void_pointer_to_typed(Type *wanted, Type *given);
@@ -7477,11 +7480,178 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
 
 // insertcode c of a Code parameter c: its code, which was checked where it was written. Gives NULL when the text isn't a
 // Code parameter, and sets *handled
+// The parts of the code of a Code parameter: the operands of unary and binary, the left of a member, the receiver and the
+// arguments of a call. c.part(i) is the i'th
+typedef struct { AstExpr **items; int count, capacity; } CodeParts;
+
+static void add_code_part(CodeParts *parts, AstExpr *expr) {
+    if (parts->count == parts->capacity) {
+        parts->capacity = parts->capacity ? parts->capacity * 2 : 8;
+        parts->items = realloc(parts->items, parts->capacity * sizeof(AstExpr *));
+    }
+    parts->items[parts->count++] = expr;
+}
+
+static AstExpr *code_receiver(AstFunctionCall *call) {
+    if (call->expression->head.kind != AST_MEMBER_ACCESS) return NULL;
+    AstExpr *left = ((AstMemberAccess *)call->expression)->left;
+    // A method call that was checked has its receiver as its first argument
+    if (call->arguments.count > 0 && ((AstArgument **)call->arguments.items)[0]->value == left) return NULL;
+    return left;
+}
+
+// The parts that a part is made of
+static void add_code_children(CodeParts *parts, AstExpr *expr) {
+    switch (expr->head.kind) {
+    case AST_UNARY:  add_code_part(parts, ((AstUnary *)expr)->expr); break;
+    case AST_BINARY: add_code_part(parts, ((AstBinary *)expr)->left); add_code_part(parts, ((AstBinary *)expr)->right); break;
+    case AST_MEMBER_ACCESS: if (expr->type == NULL || expr->type->kind != TYPE_ENUM || !is_literal_identifier(((AstMemberAccess *)expr)->left)) add_code_part(parts, ((AstMemberAccess *)expr)->left); break;
+    case AST_FUNCTION_CALL: {
+        AstFunctionCall *call = (AstFunctionCall *)expr;
+        AstExpr *receiver = code_receiver(call);
+        if (receiver) add_code_part(parts, receiver);
+        for (int i = 0; i < call->arguments.count; i++) add_code_part(parts, ((AstArgument **)call->arguments.items)[i]->value);
+        break;
+    }
+    default: break;
+    }
+}
+
+// The parts by level: the whole code, then its parts, then theirs, e.g in a == b + 1 the parts 1 and 2 are a and b + 1
+static void collect_code_parts(CodeParts *parts, AstExpr *expr) {
+    add_code_part(parts, expr);
+    for (int i = 0; i < parts->count; i++) add_code_children(parts, parts->items[i]);
+}
+
+static int code_part_index(CodeParts *parts, AstExpr *expr) {
+    for (int i = 0; i < parts->count; i++) if (parts->items[i] == expr) return i;
+    return -1;
+}
+
+// c.part(i) of a Code parameter c with a number i, or NULL when it isn't one
+static AstExpr *code_part(Typer *typer, AstExpr *expr, bool *failed) {
+    if (expr->head.kind != AST_FUNCTION_CALL) return NULL;
+    AstFunctionCall *call = (AstFunctionCall *)expr;
+    if (call->expression->head.kind != AST_MEMBER_ACCESS) return NULL;
+    AstMemberAccess *ma = (AstMemberAccess *)call->expression;
+    AstIdentifier *param = code_parameter(typer, ma->left);
+    if (!param || !is_literal_identifier(ma->right) || strcmp(((AstLiteral *)ma->right)->as.value.identifier.name, "part") != 0) return NULL;
+    AstExpr *index = call->arguments.count == 1 ? ((AstArgument **)call->arguments.items)[0]->value : NULL;
+    if (!index || index->head.kind != AST_LITERAL || ((AstLiteral *)index)->kind != LITERAL_INTEGER) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)call, "c.part takes the number of the part, e.g c.part(1)");
+        *failed = true;
+        return NULL;
+    }
+    CodeParts parts = {0};
+    collect_code_parts(&parts, param->code);
+    long long i = ((AstLiteral *)index)->as.value.integer;
+    if (i < 0 || i >= parts.count) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)index, "The code '%s' has the parts 0 to %d, and not %lld", code_text(param->code), parts.count - 1, i);
+        free(parts.items);
+        *failed = true;
+        return NULL;
+    }
+    AstExpr *part = parts.items[i];
+    free(parts.items);
+    return part;
+}
+
+// The calls that build c.tree of a part, with the numbers of the parts
+static AstExpr *code_tree_of(Typer *typer, AstExpr *expr, CodeParts *next, Ast *at) {
+    int index = code_part_index(next, expr);
+    AstExpr *node = NULL;
+    switch (expr->head.kind) {
+    case AST_UNARY: {
+        AstUnary *unary = (AstUnary *)expr;
+        const char *op = unary->operator == OP_NOT ? "!" : unary->operator == OP_UNARY_MINUS ? "-" : NULL;
+        if (!op) break;
+        AstExpr *operand = code_tree_of(typer, unary->expr, next, at);
+        if (!operand) return NULL;
+        AstExpr *args[2] = { tree_string(typer, (char *)op, at), operand };
+        node = tree_call(typer, "exprUnary", args, 2, at);
+        break;
+    }
+    case AST_BINARY: {
+        AstBinary *binary = (AstBinary *)expr;
+        const char *op = tree_operator(binary->operator);
+        if (!op) break;
+        AstExpr *left = code_tree_of(typer, binary->left, next, at);
+        if (!left) return NULL;
+        AstExpr *right = code_tree_of(typer, binary->right, next, at);
+        if (!right) return NULL;
+        AstExpr *args[3] = { tree_string(typer, (char *)op, at), left, right };
+        node = tree_call(typer, "exprBinary", args, 3, at);
+        break;
+    }
+    case AST_MEMBER_ACCESS: {
+        AstMemberAccess *ma = (AstMemberAccess *)expr;
+        if (!is_literal_identifier(ma->right)) break;
+        if (expr->type && expr->type->kind == TYPE_ENUM && is_literal_identifier(ma->left)) break;
+        AstExpr *left = code_tree_of(typer, ma->left, next, at);
+        if (!left) return NULL;
+        AstExpr *args[2] = { left, tree_string(typer, ((AstLiteral *)ma->right)->as.value.identifier.name, at) };
+        node = tree_call(typer, "exprMember", args, 2, at);
+        break;
+    }
+    case AST_FUNCTION_CALL: {
+        AstFunctionCall *call = (AstFunctionCall *)expr;
+        char *name = NULL;
+        if (call->expression->head.kind == AST_MEMBER_ACCESS && is_literal_identifier(((AstMemberAccess *)call->expression)->right)) {
+            name = ((AstLiteral *)((AstMemberAccess *)call->expression)->right)->as.value.identifier.name;
+        } else if (is_literal_identifier(call->expression)) {
+            name = ((AstLiteral *)call->expression)->as.value.identifier.name;
+        } else {
+            name = code_text(call->expression);
+        }
+        AstExpr *receiver = code_receiver(call);
+        AstExpr *left = NULL;
+        if (receiver) {
+            left = code_tree_of(typer, receiver, next, at);
+            if (!left) return NULL;
+        } else {
+            AstLiteral *null_literal = ast_allocate(typer->parser, sizeof(AstLiteral));
+            null_literal->head.head = *at;
+            null_literal->head.head.kind = AST_LITERAL;
+            null_literal->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+            null_literal->kind = LITERAL_NULL;
+            left = (AstExpr *)null_literal;
+        }
+        AstExpr *args[2] = { left, tree_string(typer, name, at) };
+        node = tree_call(typer, "exprCall", args, 2, at);
+        for (int i = 0; node && i < call->arguments.count; i++) {
+            AstExpr *value = code_tree_of(typer, ((AstArgument **)call->arguments.items)[i]->value, next, at);
+            if (!value) return NULL;
+            AstExpr *add[3] = { node, tree_string(typer, "", at), value };
+            node = tree_call(typer, "exprArgument", add, 3, at);
+        }
+        break;
+    }
+    default: break;
+    }
+    if (node == NULL) {
+        AstExpr *text = tree_string(typer, code_text(expr), at);
+        node = tree_call(typer, "exprCode", &text, 1, at);
+        if (!node) return NULL;
+    }
+    Type *type = expr->type;
+    // A fixed array of a literal, e.g [1, 2, 3], has no capacity to check again
+    bool inferred_array = type && type->kind == TYPE_ARRAY && ((TypeArray *)type)->array_kind == ARRAY_FIXED && ((TypeArray *)type)->capacity_expr == NULL;
+    if (type && !inferred_array && type->kind != TYPE_TUPLE && type->kind != TYPE_VOID && type->kind != TYPE_FUNCTION && !is_untyped_type(type)) {
+        node = tree_call(typer, "exprTyped", &node, 1, at);
+        if (!node) return NULL;
+        da_append(&((AstFunctionCall *)node)->type_args, type);
+    }
+    AstExpr *args[2] = { node, tree_integer(typer, index, at) };
+    return tree_call(typer, "exprPart", args, 2, at);
+}
+
 static Type *insert_code_parameter(Typer *typer, AstInsert *insert, bool *handled) {
-    AstIdentifier *param = code_parameter(typer, insert->text);
-    *handled = param != NULL;
-    if (!param) return NULL;
-    AstExpr *expr = param->code;
+    bool failed = false;
+    AstExpr *part = code_part(typer, insert->text, &failed);
+    AstIdentifier *param = part ? NULL : code_parameter(typer, insert->text);
+    *handled = failed || part != NULL || param != NULL;
+    if (failed || !*handled) return NULL;
+    AstExpr *expr = part ? part : param->code;
     insert->statements = da_init(1, sizeof(Ast *));
     insert->inserted   = true;
     insert->generated  = true;
@@ -7497,7 +7667,8 @@ static Type *insert_code_parameter(Typer *typer, AstInsert *insert, bool *handle
     return expr->type;
 }
 
-// c.text and c.type of a Code parameter c: the text it was written with, and its type, known while compiling
+// c.text, c.type and c.tree of a Code parameter c: the text it was written with, its type, known while compiling, and the
+// tree of its parts, see ExprNode
 static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled) {
     AstIdentifier *param = code_parameter(typer, ma->left);
     *handled = param != NULL;
@@ -7508,8 +7679,14 @@ static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled)
         value = tree_string(typer, code_text(param->code), (Ast *)ma);
     } else if (strcmp(member, "type") == 0) {
         value = make_type_value(typer, param->code->type, (Ast *)ma);
+    } else if (strcmp(member, "tree") == 0) {
+        CodeParts parts = {0};
+        collect_code_parts(&parts, param->code);
+        value = code_tree_of(typer, param->code, &parts, (Ast *)ma);
+        free(parts.items);
+        if (!value) return NULL;
     } else {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "Code has 'text' and 'type', and not '%s'", member);
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "Code has 'text', 'type', 'tree' and 'part', and not '%s'", member);
         return NULL;
     }
     Type *type = check_expression(typer, value, NULL);

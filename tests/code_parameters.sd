@@ -59,6 +59,28 @@ mark :: (flag: *bool, value: bool) { *flag = value; }
 
 Twenty :: eval sumTimes(4, 5);   // Also while compiling
 
+// The values of both sides of a comparison that failed, from c.part
+explain :: (c: Code<bool>) -> string {
+    if insertcode c { return ""; }
+    return fmt.sprint("% (% vs %)", c.text, insertcode c.part(1), insertcode c.part(2));
+}
+
+// The kinds of the parts of c.tree, in the order of their parts
+kinds :: (n: *ExprNode, out: *[..]string) {
+    out.add(fmt.sprint("%:%%%", n.index, n.kind, n.op, n.name));
+    if n.left != null { kinds(n.left, out); }
+    if n.right != null { kinds(n.right, out); }
+    for a in n.args { kinds(a, out); }
+}
+
+treeOf :: (c: Code) -> string {
+    out: [..]string;
+    kinds(c.tree, &out);
+    text := "";
+    for part in out { text = fmt.sprint("%% ", text, part); }
+    return text;
+}
+
 main :: () {
     n := 3;
     assert(shown(n * 2 + 1) == "n * 2 + 1 = 7");
@@ -92,5 +114,9 @@ main :: () {
 
     b := Box<int>{item: 0};
     assert(b.orCode(n * 2) == 6);
+    xs := [1, 2, 3];
+    assert(explain(xs.count + 1 == n * 2) == "xs.count + 1 == n * 2 (4 vs 6)");
+    assert(explain(xs.count == n) == "");
+    assert(treeOf(xs.count + 1 == c.n) == "0:.binary== 1:.binary+ 3:.membercount 6:.codexs 4:.code1 2:.membern 5:.codec ");
     fmt.print("code parameters: ok");
 }

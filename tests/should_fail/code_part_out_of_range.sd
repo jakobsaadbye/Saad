@@ -1,0 +1,7 @@
+// expect-error: The code 'a + 1' has the parts 0 to 2, and not 3
+f :: (c: Code<int>) -> int { return insertcode c.part(3); }
+
+main :: () {
+    a := 1;
+    f(a + 1);
+}

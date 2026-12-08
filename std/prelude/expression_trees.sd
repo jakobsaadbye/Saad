@@ -3,7 +3,7 @@
 // Every file imports this file like the rest of the prelude. The compiler builds an Expr<F> with the functions below
 
 // The kinds of the parts of an expression tree
-ExprKind :: enum { parameter, member, value, unary, binary, call, object, lambda }
+ExprKind :: enum { parameter, member, value, unary, binary, call, object, lambda, code }
 
 // A part of the tree of an Expr. What the members mean depends on the kind:
 //   parameter   index and name: the parameter of the lambda, e.g the x of x => ...
@@ -16,6 +16,10 @@ ExprKind :: enum { parameter, member, value, unary, binary, call, object, lambda
 //   object      a struct literal {names[0]: args[0], ...}, e.g {name: x.name}
 //   lambda      names[0] => left, a lambda in the lambda, e.g the p => p.status == .published of
 //               a => a.posts().where(p => p.status == .published).count(). Its parameter is a parameter node by its name
+//   code        name: the text of a part of c.tree, the tree of a Code parameter c, that is not a member, unary,
+//               binary or call, e.g a name or a literal
+//
+// In c.tree every node has its part in index, e.g c.part(2), which inserts that part like insertcode c
 ExprNode :: struct {
     kind:  ExprKind;
     name:  string;
@@ -121,5 +125,18 @@ exprLambda :: (parameter: string, body: *ExprNode) -> *ExprNode {
     node := exprNode(.lambda);
     node.names.add(parameter);
     node.left = body;
+    return node;
+}
+
+// A leaf of c.tree, the tree of a Code parameter c
+exprCode :: (text: string) -> *ExprNode {
+    node := exprNode(.code);
+    node.name = text;
+    return node;
+}
+
+// Gives a node of c.tree its part
+exprPart :: (node: *ExprNode, index: int) -> *ExprNode {
+    node.index = index;
     return node;
 }

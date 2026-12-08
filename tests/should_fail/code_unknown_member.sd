@@ -1,4 +1,4 @@
-// expect-error: Code has 'text' and 'type', and not 'size'
+// expect-error: Code has 'text', 'type', 'tree' and 'part', and not 'size'
 f :: (c: Code) { x := c.size; }
 
 main :: () {

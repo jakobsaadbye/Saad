@@ -8,6 +8,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
   function is put in where it is called, and `insertcode c` puts the code there, where it runs with the names of where
   it was written, as often as the function wants. `c.text` is its text and `c.type` its type. The code is an
   expression, e.g `measure("load", loadAssets())` or `orElse(age, defaultAge())`. See docs/compile_time.md
+* `c.tree` of a `Code` parameter is the tree of its code, an `*ExprNode`, and `insertcode c.part(i)` puts in one of its
+  parts, e.g the two sides of a comparison. `ExprKind` has a new kind `.code`, for the parts that are a name or a
+  literal, so a `switch` over all kinds needs a case for it
 
 ## Update v0.27.0 - 8. Dec 2026
 
