@@ -83,6 +83,7 @@ typedef enum AstKind {
     AST_RUN,            // eval expr: the expression runs while compiling, and its value is a constant. See docs/compile_time.md
     AST_TYPE_VALUE,     // A type where a value is wanted, e.g t := User;: its descriptor, a *Type
     AST_INSERT,         // insertcode text: code from a string known while compiling, see docs/compile_time.md
+    AST_CODE_BLOCK,     // A { ... } after the arguments of a call, for a parameter of type Code: its statements, see AstCodeBlock
     AST_EXTEND,         // An extend block. Its methods are statements of the file, the block itself isn't one
 } AstKind;
 
@@ -268,6 +269,8 @@ typedef struct AstIdentifier {
     AstBlock       *scope; // The scope this identifier was declared in
     AstDeclaration *decl; // The declaration it belongs to
 
+    struct Ast    *code;   // Of a parameter of type Code, in the copy of the function made for a call: the code of its
+                           // argument (an AstExpr, or the AstBlock of a { ... }), checked where it was written
     AstIdentifier *ident_override; // Set on certain identifiers to tell codegen to use a lowered identifier representation instead. E.g variadic parameters are overriden
     int member_index;   // Used to know the insertion order of a struct member
     int member_offset;  // Relative positive offset of the member within the struct
@@ -455,6 +458,7 @@ typedef struct AstFunctionDefn {
     bool            is_lambda;
     bool            is_short_lambda;     // x => expr. The types of its parameters come from where it is used
     bool            infer_return_type;   // The return type is the type of the expression of a short lambda
+    bool            has_code_params;     // A parameter is of type Code: the function is copied and put in where it is called
     bool            is_enum_constant;    // A constant of extend enum E, e.g count :: E.type.values.count: a function of E that runs
                                          // while compiling, once for each enum, and E.count is its value
     bool            is_expression_tree;  // A short lambda given for an Expr<F>. It is only checked, and can use the variables around it.
@@ -550,7 +554,14 @@ typedef struct AstFunctionCall {
 
     DynamicArray     lowered_arguments;      // of *AstExpr. A lowered representation of the argument list including hidden return arguments
     Type            *results;                // With AST_FLAG_THROWS_ON_ERROR: all the results, with the error last
+    bool             is_inline;              // A call of a function with Code parameters: func_defn is its copy for this call, which is put in here
 } AstFunctionCall;
+
+// { ... } after the arguments of a call, e.g measure("load") { load(); }: the last argument, for a parameter of type Code
+typedef struct AstCodeBlock {
+    AstExpr   head;
+    AstBlock *block;
+} AstCodeBlock;
 
 typedef struct AstExprStmt {
     AstExpr  head;
@@ -870,6 +881,7 @@ typedef enum TypeKind {
     TYPE_ANY,
     TYPE_GENERIC_INSTANCE, // Like TYPE_NAME, but with type arguments e.g List<int>. Is replaced by the instantiated struct in the typing phase
     TYPE_FROM_VALUE,       // eval expr or typeof(expr) where a type is written. Is replaced by that type in the typing phase
+    TYPE_CODE,             // Code or Code<T>: a parameter that takes the code of its argument instead of its value, see TypeCode
 } TypeKind;
 
 typedef enum TypeFlags {
@@ -929,6 +941,14 @@ typedef struct TypePrimitive {
 
 extern TypePrimitive primitive_types[PRIMITIVE_COUNT]; // Defined in ast.c
 Type *primitive_type(PrimitiveKind kind);              // Defined in ast.c
+
+// Code<T> or Code: the type of a parameter that takes the code of its argument, not its value. The function is put in
+// where it is called, and 'insertcode c' puts the code there, so it runs as often as the function wants, with the names
+// of where it was written. c.text is its text and c.type its type. See docs/compile_time.md
+typedef struct TypeCode {
+    Type  head;
+    Type *of;   // T of Code<T>: the argument is checked as a T. NULL for Code: any expression, or a block { ... }
+} TypeCode;
 
 typedef struct TypePointer {
     Type head;

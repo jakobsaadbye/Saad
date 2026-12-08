@@ -1,0 +1,116 @@
+// Code parameters: a parameter of type Code or Code<T> takes the code of its argument. The function is put in where it is
+// called, and insertcode puts the code in, where it runs with the names of where it was written
+import fmt;
+
+// The text and the value of any code
+shown :: (x: Code) -> string { return fmt.sprint("% = %", x.text, insertcode x); }
+
+// b only runs when a is empty
+orElse :: <T>(a: ?T, b: Code<T>) -> T {
+    if a.hasValue() { return a.value(); }
+    return insertcode b;
+}
+
+// A local of its own named i doesn't hide the caller's i
+repeat :: (times: int, body: Code) {
+    i := 0;
+    while i < times {
+        insertcode body;
+        i += 1;
+    }
+}
+
+log: [..]string;
+
+measure :: (name: string, body: Code) {
+    defer log.add(name);
+    insertcode body;
+}
+
+typeName :: (x: Code) -> string { return x.type.name; }
+
+sumTimes :: (times: int, value: Code<int>) -> int {
+    total := 0;
+    for 0..times { total += insertcode value; }
+    return total;
+}
+
+scaled :: (n: i64, factor: f64, c: Code<f64>) -> f64 { return n as f64 * factor + insertcode c; }
+
+// A return in the code of an argument returns from the function it is written in
+firstOver :: (xs: []int, limit: int) -> int {
+    for x in xs {
+        repeat(1) {
+            if x > limit { return x; }
+        }
+    }
+    return -1;
+}
+
+Counter :: struct {
+    n: int;
+    whenOver :: (limit: int, body: Code) {
+        if self.n > limit { insertcode body; }
+    }
+}
+
+Box :: struct <T> {
+    item: T;
+    orCode :: (f: Code<T>) -> T {
+        if self.item == default { return insertcode f; }
+        return self.item;
+    }
+}
+
+calls := 0;
+expensive :: () -> int { calls += 1; return 42; }
+
+Twenty :: eval sumTimes(4, 5);   // Also while compiling
+
+main :: () {
+    n := 3;
+    assert(shown(n * 2 + 1) == "n * 2 + 1 = 7");
+
+    have: ?int = 5;
+    none: ?int = null;
+    assert(orElse(have, expensive()) == 5 && calls == 0);
+    assert(orElse(none, expensive()) == 42 && calls == 1);
+
+    i := 100;
+    total := 0;
+    repeat(3) { total += i; }
+    assert(total == 300 && i == 100);
+    repeat(2) { repeat(2) { total += 1; } }
+    assert(total == 304);
+
+    // A break in the code of an argument breaks the caller's loop
+    seen := 0;
+    for k in 0..10 {
+        repeat(5) {
+            if k == 3 { break; }
+        }
+        seen += 1;
+    }
+    assert(seen == 3);
+
+    assert(firstOver([1, 5, 9, 12], 8) == 9 && firstOver([1, 2], 8) == -1);
+
+    measure("load") { log.add("loading"); }
+    assert(log.count == 2 && log[0] == "loading" && log[1] == "load");
+
+    assert(typeName(i) == "int" && typeName("s") == "string");
+    assert(Twenty == 20 && sumTimes(3, n) == 9);
+
+    small: i32 = 3;
+    assert(scaled(small, 2, 0.5) == 6.5);
+
+    c := Counter{n: 10};
+    hit := false;
+    c.whenOver(5) { hit = true; }
+    c.whenOver(50) { hit = false; }
+    assert(hit);
+
+    b := Box<int>{item: 0};
+    assert(b.orCode(n * 2) == 6);
+    fmt.print("code parameters: ok");
+}

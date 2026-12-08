@@ -21,6 +21,7 @@ const char *ast_to_str(Ast *ast) {
     case AST_RUN:                return "AST_RUN";
     case AST_TYPE_VALUE:         return "AST_TYPE_VALUE";
     case AST_INSERT:             return "AST_INSERT";
+    case AST_CODE_BLOCK:         return "AST_CODE_BLOCK";
     case AST_STRUCT:             return "AST_STRUCT";
     case AST_EXTEND:             return "AST_EXTEND";
     case AST_STRUCT_LITERAL:     return "AST_STRUCT_LITERAL";
@@ -204,6 +205,13 @@ char *type_to_str(Type *type) {
         return sb_to_string(&sb); // @Leak
     }
     case TYPE_NAME:      return type->name;
+    case TYPE_CODE: {
+        Type *of = ((TypeCode *)type)->of;
+        if (of == NULL) return "Code";
+        StringBuilder sb = sb_init(16);
+        sb_append(&sb, "Code<%s>", type_to_str(of));
+        return sb.buffer;
+    }
     case TYPE_FROM_VALUE: return ((TypeFromValue *)type)->resolved ? type_to_str(((TypeFromValue *)type)->resolved) : ((TypeFromValue *)type)->of ? "typeof(...)" : "eval ...";
     case TYPE_GENERIC_INSTANCE: {
         TypeGenericInstance *instance = (TypeGenericInstance *)(type);

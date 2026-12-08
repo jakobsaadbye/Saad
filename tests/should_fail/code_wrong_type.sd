@@ -1,0 +1,6 @@
+// expect-error: Expected int, but this is string
+f :: (c: Code<int>) -> int { return insertcode c; }
+
+main :: () {
+    x := f("text");
+}

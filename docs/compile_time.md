@@ -44,7 +44,7 @@ Five features, each useful by itself, in the order they can be built:
 | Types as values | A type name where a value is wanted is its descriptor, a `*Type`, also while compiling | `t := Vector2;`, `T.asStruct().members` |
 | Compile-time parameters | A parameter whose value is known while compiling: the function is made for each value, like a generic for each type | `(#n: int)`, `(#T: Type)` |
 | `insertcode` | Code from a string (later from a `Code` value) where it is written | `insertcode "x := 1;";` |
-| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: #code T)`, `insertcode b` |
+| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: Code<T>)`, `insertcode b` |
 
 ## 1. `eval`
 
@@ -263,27 +263,46 @@ extend User {
 
 ## 5. `Code` values
 
-A parameter written `name: #code T` takes the code of its argument instead of its value. `insertcode name` puts it where
-it is written, so it runs there, as often as it is inserted: zero times, once, or in a loop.
+A parameter of type `Code<T>` or `Code` takes the code of its argument instead of its value. The function is put in where
+it is called, and `insertcode name` puts the code in, so it runs there as often as the function wants: zero times, once,
+or in a loop. The code keeps the names of where it was written.
 
 ```odin
-// ?? as library code: b only runs when a is empty
-operator ?? :: <T>(a: ?T, b: #code T) -> T {
-    if a.present { return a.item; }
+// b only runs when a is empty
+orElse :: <T>(a: ?T, b: Code<T>) -> T {
+    if a.hasValue() { return a.value(); }
     return insertcode b;
 }
 
-// assert with the text of its condition, from its code
-assert :: (#code condition: bool) {
-    if !insertcode condition { panic("Assertion failed: %", condition.text()); }
+// The text of any code and its value
+dbg :: (x: Code) { print("% = %", x.text, insertcode x); }
+
+// A { ... } after the arguments is the last argument
+measure :: (name: string, body: Code) {
+    start := now();
+    insertcode body;
+    print("% took %", name, now() - start);
 }
+
+measure("load") { loadAssets(); }
+dbg(xs.count * 2);   // xs.count * 2 = 6
 ```
 
-* A function with a `#code` parameter is made for each call, like one with a compile-time parameter, so the inserted
-  code is checked in its function, and runs at full speed.
-* The inserted code sees the names of the place it was written (the caller), not of the function it is inserted in.
-* `code.text()` is the text it was written with; `code.tree()` is its tree, the one of expression trees
-  (`docs/expression_trees.md`). `Expr<F>` becomes a library type over `Code`.
+* `Code<T>`: an expression of type `T`, checked as one where it is written, so an error points at the caller. `T` may be
+  a type parameter, which the argument gives, e.g `orElse(age, 0)`.
+* `Code`: any expression, of any type, or a block `{ ... }` of statements. `c.type` is its type.
+* `c.text` is the text it was written with, a constant. A `Code` parameter is only inserted or read with `.text` and
+  `.type`; used as a value it is an error.
+* The function is copied for each call and put in there (like an inline function), so the inserted code uses the
+  locals of the caller and runs at full speed. A `return` in the function gives the value of the call.
+* The code of an argument keeps its meaning: its names are of where it was written, even when the function has a local
+  of the same name, and a `return`, `break` or `continue` in a `{ ... }` is of the caller, e.g a `break` in
+  `repeat(3) { if done { break; } }` leaves the caller's loop.
+* It works in methods, generic structs and `eval`. For now arguments of a function with `Code` parameters are given by
+  their place, not by name, it has no variadic parameter, and gives at most one value.
+* Next: `c.tree`, the tree of the code (the one of expression trees, `docs/expression_trees.md`), with `c.part(i)` the
+  code of a part. Then `assert` can show the values of its parts as library code, and `Expr<F>` becomes `Code<F>`, so
+  dbms makes its SQL while compiling.
 
 ## Use cases, step by step
 
@@ -432,9 +451,9 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | --- | --- | --- |
 | The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
 | ~~`E.count`, `E.names`, `E.values`, `E.from(n)` of an enum~~ | ~~`src/typer.c` and `src/ir_lower.c`~~ | Done: `extend enum E` in `std/prelude/any.sd` |
-| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `#code` parameter |
+| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, with `c.tree` |
 | Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
-| `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `#code` parameter |
+| `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `Code` parameter |
 | The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |
 | Expression trees of short lambdas | `check_expression_tree` in `src/typer.c` | `Code` values; `Expr<F>` in the library |
 | Generics and their instances | `<T>` throughout | One kind of instance: compile-time parameters |
@@ -480,7 +499,7 @@ Each step is a pull request with its tests, and each step that moves something o
 
 ## Open
 
-* The syntax: `eval`, `insertcode` and `typeof` are keywords; `#code` and `#name:` may follow `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
+* The syntax: `eval`, `insertcode` and `typeof` are keywords; `Code` is a type of the compiler, and `#name:` may follow `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
   `$`, which Saad doesn't use yet.
 * Whether an `eval` may write files only into the build directory.
 * What the language server does with a slow `eval`: wait (with the time limit), or use the last result it had.

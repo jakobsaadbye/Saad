@@ -50,6 +50,16 @@ typedef struct LoopTargets {
 } LoopTargets;
 
 // A try of the function that is being lowered: a thrown error goes to its catch, after the defers inside of the try
+// The copy of a function with Code parameters that is put in where it is called (AstFunctionCall.is_inline): its
+// return gives the value of the call and goes on after it, instead of leaving the function
+typedef struct InlineTarget {
+    AstFunctionDefn *func;
+    IrBlock         *exit;
+    int              result_slot;   // -1 when it gives nothing
+    Type            *type;
+    int              defer_count;   // The defers that are active outside of it
+} InlineTarget;
+
 typedef struct TryTarget {
     IrBlock *catch_block;
     int      defer_count;
@@ -94,6 +104,7 @@ typedef struct Lowerer {
     IrArray(LoopTargets) loops;
     IrArray(Ast *)   defers;          // The deferred statements of the blocks that are being lowered, innermost last
     IrArray(TryTarget) tries;         // The try blocks that are being lowered, innermost last
+    IrArray(InlineTarget) inlines;    // The copies of functions with Code parameters that are being put in, innermost last
     IrArray(UnwindBlock) unwinds;     // The blocks that run the defers of a throw, made so far in the function
     int              line;
     int              generated_line; // The line in build/generated.sd of the code an insertcode put here, or 0. The debugger steps through it
@@ -2816,9 +2827,16 @@ static int lower_argument(Lowerer *L, AstExpr *arg, Type *param_type, bool is_c_
     }
 }
 
+static Value lower_inline_call(Lowerer *L, AstFunctionCall *call);
+
 static Value lower_call(Lowerer *L, AstFunctionCall *call, int *ret_slots, int max_ret_slots) {
     AstFunctionDefn *func_defn = call->func_defn;
     if (func_defn == NULL) lower_fail(L, (Ast *) call, "Compiler Error: Call without a resolved function");
+    if (call->is_inline) {
+        Value v = lower_inline_call(L, call);
+        if (ret_slots && max_ret_slots > 0 && v.kind == VALUE_PLACE) ret_slots[0] = v.addr.base;
+        return v;
+    }
 
     bool is_c = func_defn->is_extern || func_defn->calling_convention == CALLING_CONV_MSVC;
 
@@ -3752,6 +3770,21 @@ static void lower_break_or_continue(Lowerer *L, AstBreakOrContinue *boc) {
 static void lower_return(Lowerer *L, AstReturn *ret) {
     AstFunctionDefn *func_defn = L->ast_func;
 
+    // A return of a function with Code parameters that is put in here gives the value of its call. A return in the code
+    // of an argument is of the function it was written in, which may be the one being lowered
+    for (int i = L->inlines.count - 1; i >= 0; i--) {
+        InlineTarget *target = &L->inlines.items[i];
+        if (ret->enclosing_function != target->func) continue;
+        if (target->result_slot >= 0 && ret->values.count > 0) {
+            AstExpr *value = da_get_deref(ret->values, 0);
+            store_expr(L, addr_slot(target->result_slot, 0), target->type, value, false);
+        }
+        emit_defers(L, target->defer_count);
+        terminate_jmp(L, target->exit);
+        start_unreachable_block(L);
+        return;
+    }
+
     // The values go to the return parameters in order. A call that gives several values gives the next ones, e.g
     // 'return grid.fromIndex(index), true;' with fromIndex :: (...) -> (int, int)
     int next = 0;
@@ -3889,6 +3922,34 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     default:
         lower_fail(L, stmt, "Not implemented in the IR backend yet: statement '%s'", ast_to_str(stmt));
     }
+}
+
+// A call of a function with Code parameters: its copy for the call is put in here, like a block. Its parameters are locals
+// with the values of the arguments, and the code of a Code parameter is put in by its insertcode's, where it runs with the
+// names of where it was written. A return goes to the end, with the value of the call
+static Value lower_inline_call(Lowerer *L, AstFunctionCall *call) {
+    AstFunctionDefn *func = call->func_defn;
+    Type *type = func->return_types.count > 0 ? da_get_deref(func->return_types, 0) : NULL;
+    if (type && type->kind == TYPE_VOID) type = NULL;
+
+    int outer = enter_scope(L, (Ast *) call);
+    InlineTarget target = { func, create_block(L, "after inline"), -1, type, L->defers.count };
+    if (type) target.result_slot = new_temp_slot(L, type, "inline result");
+    for (int i = 0; i < func->parameters.count && i < call->arguments.count; i++) {
+        AstIdentifier *param = da_get_deref(func->parameters, i);
+        if (param->type->kind == TYPE_CODE) continue;   // Put in where it is inserted
+        AstArgument *arg = da_get_deref(call->arguments, i);
+        int slot = declare_local(L, param);
+        store_expr(L, addr_slot(slot, 0), param->type, arg->value, true);
+    }
+    ir_array_push(L->inlines, target);
+    lower_block(L, func->body);
+    L->inlines.count -= 1;
+    terminate_jmp(L, target.exit);
+    set_block(L, target.exit);
+    L->scope = outer;
+    if (!type) return value_none();
+    return value_place(addr_slot(target.result_slot, 0), type);
 }
 
 static void lower_block(Lowerer *L, AstBlock *block) {

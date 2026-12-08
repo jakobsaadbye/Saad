@@ -1,0 +1,6 @@
+// expect-error: A { ... } is given to a parameter of type Code, and 'c' is Code<int>
+f :: (c: Code<int>) -> int { return insertcode c; }
+
+main :: () {
+    f() { x := 1; }
+}

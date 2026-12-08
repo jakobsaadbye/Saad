@@ -1931,6 +1931,24 @@ Ast *parse_statement(Parser *parser) {
         }
 
         Token next = peek_next_token(parser);
+        // A call with a { ... } after its arguments, e.g measure("load") { load(); }, ends with its block
+        bool ends_with_block = false;
+        if (lhs->head.kind == AST_FUNCTION_CALL && next.type != ';') {
+            AstFunctionCall *call = (AstFunctionCall *)lhs;
+            if (call->arguments.count > 0) {
+                AstArgument *last = ((AstArgument **)call->arguments.items)[call->arguments.count - 1];
+                ends_with_block = last->value->head.kind == AST_CODE_BLOCK;
+            }
+        }
+        if (ends_with_block) {
+            AstExprStmt *expr_stmt = ast_allocate(parser, sizeof(AstExprStmt));
+            expr_stmt->head.head.kind  = AST_EXPR_STMT;
+            expr_stmt->head.head.file  = parser->current_file;
+            expr_stmt->head.head.start = lhs->head.start;
+            expr_stmt->head.head.end   = lhs->head.end;
+            expr_stmt->expr            = lhs;
+            return (Ast *)expr_stmt;
+        }
         if (next.type == ',') {
             // a, b = f(); or a, b = b, a;
             stmt = (Ast *)parse_multi_assignment(parser, lhs);
@@ -2382,6 +2400,32 @@ Type *parse_type(Parser *parser) {
         any->struct_defn     = NULL; // Is added in typechecking
 
         return (Type *)(any);
+    }
+
+    // Code or Code<T>: a parameter that takes the code of its argument, see TypeCode
+    if (next.type == TOKEN_LITERAL_IDENTIFIER && strcmp(next.as_value.value.identifier.name, "Code") == 0 && peek_token(parser, 1).type != '.') {
+        eat_token(parser);
+        TypeCode *code = type_alloc(&parser->type_table, sizeof(TypeCode));
+        code->head.head.kind  = AST_TYPE;
+        code->head.head.file  = parser->current_file;
+        code->head.head.start = next.start;
+        code->head.kind       = TYPE_CODE;
+        code->head.size       = 0;
+        if (peek_next_token(parser).type == '<') {
+            eat_token(parser);
+            code->of = parse_type(parser);
+            if (!code->of) return NULL;
+            Token close = peek_next_token(parser);
+            if (close.type == TOKEN_BITWISE_SHIFT_RIGHT && parser->split_shift_right_token == parser->current_token_index + 1) {
+                parser->split_shift_right_token = 0;   // The second > of Code<List<int>>
+                eat_token(parser);
+            } else {
+                expect(parser, close, '>');
+                eat_token(parser);
+            }
+        }
+        code->head.head.end = peek_token(parser, -1).end;
+        return (Type *)code;
     }
 
     if (next.type == TOKEN_STRUCT) return (Type *)parse_anonymous_struct_type(parser);
@@ -3970,6 +4014,28 @@ AstFunctionCall *parse_function_call(Parser *parser, AstExpr *lhs) {
     call->head.head.end   = next.end;
     call->expression      = lhs;
 
+    // A { ... } after the arguments is one more argument, for a parameter of type Code, e.g measure("load") { load(); }.
+    // Not in the header of an if, for, while or switch, whose { ... } is its body
+    if (peek_next_token(parser).type == '{' && !parser->inside_statement_header) {
+        Token open = peek_next_token(parser);
+        AstBlock *block = parse_block(parser, NULL);
+        if (!block) return NULL;
+        AstCodeBlock *code = ast_allocate(parser, sizeof(AstCodeBlock));
+        code->head.head.kind  = AST_CODE_BLOCK;
+        code->head.head.file  = parser->current_file;
+        code->head.head.start = open.start;
+        code->head.head.end   = block->head.end;
+        code->block           = block;
+        AstArgument *arg = ast_allocate(parser, sizeof(AstArgument));
+        arg->head.kind  = AST_ARGUMENT;
+        arg->head.file  = parser->current_file;
+        arg->head.start = open.start;
+        arg->head.end   = block->head.end;
+        arg->value      = (AstExpr *)code;
+        da_append(&call->arguments, arg);
+        call->head.head.end = block->head.end;
+    }
+
     return call;
 }
 
@@ -4266,6 +4332,10 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
 
     bool ok = parse_parameter_list(parser, func_defn);
     if (!ok) return NULL;
+    for (int i = 0; i < func_defn->parameters.count; i++) {
+        AstIdentifier *param = ((AstIdentifier **)func_defn->parameters.items)[i];
+        if (param->type && param->type->kind == TYPE_CODE) func_defn->has_code_params = true;   // Copied for each call
+    }
 
     // A method of an interface gets its self after its result: with a body, it is given to the types that implement the
     // interface, and its self is a *Self of the type it is made for

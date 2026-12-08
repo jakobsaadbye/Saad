@@ -1190,7 +1190,8 @@ TypeStruct *instantiate_generic_struct(Typer *typer, TypeGenericInstance *instan
 }
 
 bool is_generic_function(AstFunctionDefn *func_defn) {
-    return func_defn->type_params.count > 0 && func_defn->generic_function == NULL;
+    // A function with a Code parameter is like a generic one: checked only in its copy for each call
+    return (func_defn->type_params.count > 0 || func_defn->has_code_params) && func_defn->generic_function == NULL;
 }
 
 // Appends a type name as something that is valid in an asm symbol e.g Map<string, *int> becomes Map$string$Pint.
@@ -2198,7 +2199,7 @@ static DynamicArray stand_in_types(Typer *typer, DynamicArray type_params) {
 }
 
 static void index_unused_generic_function(Typer *typer, AstFunctionDefn *generic) {
-    if (!is_generic_function(generic) || generic->instances.count > 0) return;
+    if (!is_generic_function(generic) || generic->instances.count > 0 || generic->has_code_params) return;   // One with Code parameters needs the code of a call
     if (!(generic->head.head.flags & AST_FLAG_IS_TYPE_CHECKED) || (generic->head.head.flags & AST_FLAG_HAS_ERRORS)) return;
 
     Typer saved_state = *typer;
@@ -2684,6 +2685,15 @@ Type *resolve_type(Typer *typer, Type *type) {
     }
 
     if (type->kind == TYPE_FROM_VALUE) return resolve_type_from_value(typer, (TypeFromValue *)type);
+    if (type->kind == TYPE_CODE) {   // Code<T>: T is resolved
+        TypeCode *code = (TypeCode *)type;
+        if (code->of) {
+            Type *of = resolve_type(typer, code->of);
+            if (!of) return NULL;
+            code->of = of;
+        }
+        return type;
+    }
 
     if (type->kind == TYPE_ENUM) {
         if (((TypeEnum *)type)->node && ((TypeEnum *)type)->node->is_anonymous) {
@@ -7264,6 +7274,270 @@ static void warn_unused_locals(Typer *typer, AstFunctionDefn *func, int start) {
     }
 }
 
+//
+// Code parameters: a parameter of type Code or Code<T> takes the code of its argument instead of its value. The function is
+// copied for each call and put in where it is called (AstFunctionCall.is_inline), so 'insertcode c' puts the code there
+// and it runs with the names of where it was written. See TypeCode and docs/compile_time.md
+//
+
+// The parameter of type Code that the name is, in the copy of a function for a call, or NULL
+static AstIdentifier *code_parameter(Typer *typer, AstExpr *expr) {
+    if (!is_literal_identifier(expr)) return NULL;
+    AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)expr)->as.value.identifier.name);
+    return ident && ident->code ? ident : NULL;
+}
+
+// The text of the code as it is written, e.g "xs.count == 3"
+static char *code_text(Ast *code) {
+    AstFile *file = code->file;
+    int start = code->kind == AST_BLOCK ? code->start.input_idx : expression_text_start((AstExpr *)code);
+    int end   = code->end.input_idx;
+    if (!file || !file->text || end <= start) return "";
+    char *text = malloc(end - start + 1);
+    memcpy(text, file->text + start, end - start);
+    text[end - start] = '\0';
+    return text;
+}
+
+// The type parameter of the function that the type is, e.g T, or -1
+static int type_parameter_index(AstFunctionDefn *func, Type *type) {
+    if (type == NULL || type->kind != TYPE_NAME) return -1;
+    for (int i = 0; i < func->type_params.count; i++) {
+        if (strcmp(((AstIdentifier **)func->type_params.items)[i]->name, type->name) == 0) return i;
+    }
+    return -1;
+}
+
+// True if the type mentions a type parameter of the function, e.g ?T or []T
+static bool mentions_type_parameter(AstFunctionDefn *func, Type *type) {
+    for (int i = 0; i < func->type_params.count; i++) {
+        if (type_mentions_name(type, ((AstIdentifier **)func->type_params.items)[i]->name)) return true;
+    }
+    return false;
+}
+
+// A value of the type, where one of the wanted type is, after its untyped literals got the type
+static bool code_argument_fits(Typer *typer, AstExpr *arg, Type *given, Type *wanted) {
+    if (wanted == NULL || given == NULL) return true;
+    if (is_untyped_type(given)) return true;   // A literal, which takes the wanted type
+    if (types_are_equal(given, wanted) || can_cast_implicitly(given, wanted)) return true;
+    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)arg, "Expected %s, but this is %s", text_bold(type_to_str(wanted)), text_bold(type_to_str(given)));
+    return false;
+}
+
+// A call of a function with Code parameters: the arguments are checked here, where they are written, and the function is
+// copied for the call, with the code of each Code parameter, and checked
+static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDefn *generic) {
+    Parser *parser = typer->parser;
+    char *name = generic->identifier ? generic->identifier->name : "function";
+    int count = generic->parameters.count;
+    if (generic->is_variadic) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "A function with Code parameters can't have a variadic parameter yet");
+        return NULL;
+    }
+    for (int i = 0; i < call->arguments.count; i++) {
+        AstArgument *arg = ((AstArgument **)call->arguments.items)[i];
+        if (arg->ident) {
+            report_error_ast(parser, LABEL_ERROR, (Ast *)arg->ident, "'%s' has Code parameters, which are given by their place for now, not by name", name);
+            return NULL;
+        }
+        arg->param_index = i;
+    }
+    if (call->arguments.count != count) {
+        int skip = call->is_method_call ? 1 : 0;
+        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "'%s' takes %d argument%s, and is given %d", name, count - skip, count - skip == 1 ? "" : "s", call->arguments.count - skip);
+        if (generic->identifier) report_error_ast(parser, LABEL_NOTE, (Ast *)generic->identifier, "Here is the definition of '%s'", name);
+        return NULL;
+    }
+
+    // The type arguments: given, e.g f<int>(...), or from the arguments of a Code<T> or a T
+    DynamicArray type_args = da_init(generic->type_params.count + 1, sizeof(Type *));
+    for (int i = 0; i < generic->type_params.count; i++) {
+        Type *given = i < call->type_args.count ? resolve_type(typer, ((Type **)call->type_args.items)[i]) : NULL;
+        da_append(&type_args, given);
+    }
+    Type **bound = (Type **)type_args.items;
+
+    // The arguments of the Code parameters, and of those whose type is a type parameter, first: they bind it
+    for (int i = 0; i < count; i++) {
+        AstIdentifier *param = ((AstIdentifier **)generic->parameters.items)[i];
+        AstExpr *value = ((AstArgument **)call->arguments.items)[i]->value;
+        Type *wanted = param->type;
+        bool is_code = wanted->kind == TYPE_CODE;
+        if (is_code) wanted = ((TypeCode *)wanted)->of;
+
+        if (value->head.kind == AST_CODE_BLOCK) {
+            if (!is_code || (wanted && wanted->kind != TYPE_VOID)) {
+                report_error_ast(parser, LABEL_ERROR, (Ast *)value, "A { ... } is given to a parameter of type Code, and '%s' is %s", param->name, type_to_str(param->type));
+                return NULL;
+            }
+            AstBlock *block = ((AstCodeBlock *)value)->block;
+            if (!check_statement(typer, (Ast *)block)) return NULL;
+            value->type = primitive_type(PRIMITIVE_VOID);
+            continue;
+        }
+        int index = type_parameter_index(generic, wanted);
+        if (!is_code && index < 0) continue;   // After the copy is made, against its type
+
+        Type *ctx = NULL;
+        if (index >= 0) ctx = bound[index];
+        else if (wanted && !mentions_type_parameter(generic, wanted)) ctx = resolve_type(typer, wanted);
+        else if (wanted) {
+            report_error_ast(parser, LABEL_ERROR, (Ast *)param, "The type of a Code parameter can be a type parameter, e.g Code<T>, but not one made of it, e.g %s, yet", type_to_str(wanted));
+            return NULL;
+        }
+        Type *type = check_expression(typer, value, ctx);
+        if (!type) return NULL;
+        if (index >= 0 && bound[index] == NULL) {
+            if (is_untyped_type(type)) type = solidify_untyped_expr(value, type);
+            bound[index] = type;
+        } else if (!code_argument_fits(typer, value, type, ctx)) {
+            return NULL;
+        }
+        if (is_code && is_untyped_type(value->type)) solidify_untyped_expr(value, value->type);
+    }
+    for (int i = 0; i < generic->type_params.count; i++) {
+        if (bound[i]) continue;
+        AstIdentifier *param = ((AstIdentifier **)generic->type_params.items)[i];
+        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "The type of '%s' of '%s' isn't known from the arguments", param->name, name);
+        report_error_ast(parser, LABEL_HINT, NULL, "Give it, e.g %s<int>(...)", name);
+        return NULL;
+    }
+
+    // The copy for this call, with the type parameters bound
+    AstBlock *scope    = ast_allocate(parser, sizeof(AstBlock));
+    scope->head        = generic->body->head;
+    scope->kind        = BLOCK_IMPERATIVE;
+    scope->parent      = generic->body->parent;
+    scope->statements  = da_init(1, sizeof(Ast *));
+    scope->identifiers = da_init(type_args.count + 1, sizeof(AstIdentifier *));
+    scope->enclosing_function = generic->body->parent ? generic->body->parent->enclosing_function : NULL;
+    for (int i = 0; i < generic->type_params.count; i++) {
+        AstIdentifier *b = ast_allocate(parser, sizeof(AstIdentifier));
+        memcpy(b, ((AstIdentifier **)generic->type_params.items)[i], sizeof(AstIdentifier));
+        b->type   = bound[i];
+        b->scope  = scope;
+        b->flags |= IDENTIFIER_IS_CONSTANT | IDENTIFIER_IS_RESOLVED | IDENTIFIER_IS_TYPE_ALIAS;
+        da_append(&scope->identifiers, b);
+    }
+    if (typer->generic_depth >= GENERIC_DEPTH_LIMIT) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "Too many nested copies of functions with Code parameters (the limit is %d), in '%s'", GENERIC_DEPTH_LIMIT, name);
+        return NULL;
+    }
+    AstFunctionDefn *instance = reparse_generic_function(parser, generic, scope);
+    if (!instance) return NULL;
+    AstIdentifier *ident = ast_allocate(parser, sizeof(AstIdentifier));
+    memcpy(ident, generic->identifier, sizeof(AstIdentifier));
+    instance->identifier       = ident;
+    instance->is_lambda        = false;
+    instance->is_method        = false;
+    instance->generic_function = generic;
+    instance->type_args        = type_args;
+    instance->instance_name    = name;
+    instance->instance_key     = "";
+    for (int i = 0; i < count; i++) {
+        AstIdentifier *param = ((AstIdentifier **)instance->parameters.items)[i];
+        AstExpr *value = ((AstArgument **)call->arguments.items)[i]->value;
+        if (param->type->kind != TYPE_CODE) continue;
+        param->code = value->head.kind == AST_CODE_BLOCK ? (Ast *)((AstCodeBlock *)value)->block : (Ast *)value;
+    }
+
+    Typer saved_state = *typer;
+    typer->current_file        = generic->head.head.file;
+    typer->current_scope       = scope;
+    typer->enclosing_loop      = NULL;
+    typer->inside_declaration  = NULL;
+    typer->array_literal_depth = 0;
+    typer->generic_depth      += 1;
+    typer->enclosing_function_stack = da_init(2, sizeof(AstFunctionDefn *));
+    Type *ok = check_function_defn(typer, instance);
+    typer_restore_state(typer, saved_state);
+    if (!ok) {
+        report_error_ast(parser, LABEL_NOTE, (Ast *)call, "... in '%s', put in here", name);
+        return NULL;
+    }
+    ident->type = instance->head.type;
+
+    // The other arguments, against the types of the copy's parameters
+    for (int i = 0; i < count; i++) {
+        AstIdentifier *param = ((AstIdentifier **)instance->parameters.items)[i];
+        AstExpr **value = &((AstArgument **)call->arguments.items)[i]->value;
+        if (param->type->kind == TYPE_CODE || (*value)->type) continue;
+        Type *type = check_expression(typer, *value, param->type);
+        if (!type) return NULL;
+        if (param->type->kind == TYPE_ANY && type->kind != TYPE_ANY) {
+            *value = (AstExpr *)generate_cast_to_any(typer, *value);
+            continue;
+        }
+        if (!code_argument_fits(typer, *value, type, param->type)) return NULL;
+    }
+
+    if (instance->return_types.count > 1) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "A function with Code parameters gives one value for now, and '%s' gives %d", name, instance->return_types.count);
+        return NULL;
+    }
+    Type *result = instance->return_types.count == 1 ? ((Type **)instance->return_types.items)[0] : primitive_type(PRIMITIVE_VOID);
+    call->func_defn = instance;
+    call->is_inline = true;
+    call->expression->type = instance->head.type;
+    call->head.type = result;
+    call->head.head.flags |= AST_FLAG_IS_TYPE_CHECKED;
+    return result;
+}
+
+// insertcode c of a Code parameter c: its code, which was checked where it was written. Gives NULL when the text isn't a
+// Code parameter, and sets *handled
+static Type *insert_code_parameter(Typer *typer, AstInsert *insert, bool *handled) {
+    AstIdentifier *param = code_parameter(typer, insert->text);
+    *handled = param != NULL;
+    if (!param) return NULL;
+    Ast *code = param->code;
+    insert->statements = da_init(1, sizeof(Ast *));
+    insert->inserted   = true;
+    insert->generated  = true;
+    if (code->kind == AST_BLOCK) {
+        if (!insert->is_statement) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)insert, "'%s' is a block of statements, so it is put in as a statement, e.g insertcode %s;", param->name, param->name);
+            return NULL;
+        }
+        da_append(&insert->statements, code);
+        return primitive_type(PRIMITIVE_VOID);
+    }
+    AstExpr *expr = (AstExpr *)code;
+    if (insert->is_statement) {
+        AstExprStmt *stmt = ast_allocate(typer->parser, sizeof(AstExprStmt));
+        stmt->head.head = expr->head;
+        stmt->head.head.kind = AST_EXPR_STMT;
+        stmt->expr = expr;
+        da_append(&insert->statements, stmt);
+        return primitive_type(PRIMITIVE_VOID);
+    }
+    insert->head.replacement = expr;
+    return expr->type;
+}
+
+// c.text and c.type of a Code parameter c: the text it was written with, and its type, known while compiling
+static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled) {
+    AstIdentifier *param = code_parameter(typer, ma->left);
+    *handled = param != NULL;
+    if (!param) return NULL;
+    char *member = is_literal_identifier(ma->right) ? ((AstLiteral *)ma->right)->as.value.identifier.name : "";
+    AstExpr *value = NULL;
+    if (strcmp(member, "text") == 0) {
+        value = tree_string(typer, code_text(param->code), (Ast *)ma);
+    } else if (strcmp(member, "type") == 0) {
+        Type *type = param->code->kind == AST_BLOCK ? primitive_type(PRIMITIVE_VOID) : ((AstExpr *)param->code)->type;
+        value = make_type_value(typer, type, (Ast *)ma);
+    } else {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "Code has 'text' and 'type', and not '%s'", member);
+        return NULL;
+    }
+    Type *type = check_expression(typer, value, NULL);
+    if (!type) return NULL;
+    ma->head.replacement = value;
+    return type;
+}
+
 Type *check_function_call(Typer *typer, AstFunctionCall *call) {
     if (typer->enclosing_function == NULL) {
         if (typer->checking_member_default) {
@@ -7409,6 +7683,9 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
     //     return NULL;
     // }
 
+
+    // A function with Code parameters is copied for the call and put in here
+    if (func_defn->has_code_params && func_defn->generic_function == NULL) return check_code_call(typer, call, func_defn);
 
     if (call->type_args.count > 0 && !is_generic_function(func_defn)) {
         const char *name = func_defn->identifier ? func_defn->identifier->name : "The function";
@@ -10191,6 +10468,9 @@ static Type *check_type_value(Typer *typer, AstTypeValue *value) {
 
 Type *check_member_access(Typer *typer, AstMemberAccess *ma) {
     if (ma->flags & MEMBER_ACCESS_FLAGS_OPTIONAL_CHAIN) return check_optional_chain(typer, (AstExpr *)ma, ma);
+    bool code_member = false;   // c.text or c.type of a Code parameter c
+    Type *code_member_type = check_code_member(typer, ma, &code_member);
+    if (code_member) return code_member_type;
     bool as_type_base = typer->type_name_as_base;
     typer->type_name_as_base = false;
 
@@ -11426,6 +11706,10 @@ static Type *check_insert(Typer *typer, AstInsert *insert, Type *ctx_type) {
         return primitive_type(PRIMITIVE_VOID);
     }
     if (insert->inserted) return insert->is_statement ? primitive_type(PRIMITIVE_VOID) : insert->head.replacement->type;
+
+    bool code_param = false;   // insertcode c of a Code parameter c
+    Type *code_type = insert_code_parameter(typer, insert, &code_param);
+    if (code_param) return code_type;
 
     if (!generate_insert(typer, insert)) return NULL;
     AstExpr *expression = NULL;
@@ -13148,6 +13432,10 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
             }
         }
 
+        if (ident->type && ident->type->kind == TYPE_CODE) {   // Only inserted or read with .text and .type
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)literal, "'%s' is code, not a value: insert it with insertcode %s, or read %s.text or %s.type", ident->name, ident->name, ident->name, ident->name);
+            return NULL;
+        }
         return ident->type;
     }}
 

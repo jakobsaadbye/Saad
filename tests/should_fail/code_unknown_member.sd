@@ -1,0 +1,6 @@
+// expect-error: Code has 'text' and 'type', and not 'size'
+f :: (c: Code) { x := c.size; }
+
+main :: () {
+    f(1);
+}
