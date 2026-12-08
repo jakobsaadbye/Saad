@@ -316,7 +316,7 @@ explain :: (c: Code<bool>) -> string {
 }
 ```
 
-* A lambda in the code, e.g the argument of `where :: <T>(c: Code<(T) -> bool>)`, is an `ast.Lambda` made like an
+* A lambda in the code, e.g the argument of `where :: <T>(c: Code<(T) -> bool>)`, is an `ast.Function` (with `isLambda`) made like an
   expression tree: an `Identifier` of one of its parameters has its index in `parameter` (else -1), and each part that
   doesn't use the parameters is an `ast.Value`, made where the lambda was written, e.g the `18` of `minAge` in
   `u => u.age >= minAge`. So such a lambda can use the locals around it. A struct literal in it is an

@@ -7530,7 +7530,7 @@ static AstExpr *code_call(Typer *typer, char *name, AstExpr **args, int count, A
 
 static AstExpr *tree_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, AstExpr *a);
 
-// The ast.Lambda of a short lambda in code, e.g u => u.age >= minAge. It is made like an expression tree: the parts
+// The ast.Function (a lambda) of a short lambda in code, e.g u => u.age >= minAge. It is made like an expression tree: the parts
 // that don't use its parameters are values, made where the code was written (the current scope)
 static AstExpr *code_lambda_of(Typer *typer, AstFunctionDefn *lambda, Ast *at) {
     Parser *parser = typer->parser;

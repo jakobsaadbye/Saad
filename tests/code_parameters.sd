@@ -76,8 +76,8 @@ shape :: (c: *ast.Code) -> string {
             return id.name;
         }
         case .value { return fmt.sprint("<%>", (c as *ast.Value).value); }
-        case .lambda {
-            l := c as *ast.Lambda;
+        case .function {
+            l := c as *ast.Function;
             return fmt.sprint("% => %", l.params[0], shape(l.body));
         }
         case .struct_literal {

@@ -108,29 +108,57 @@ poisoning a frame's captures when the function returns.
 A lambda given for a `Code<F>` parameter is a closure like any other, which also has its tree:
 
 * `c(user)` calls it, so the same lambda can run on a `List` in memory or become SQL.
+* The lambda is an `ast.Function` with `isLambda` set (a function defined with `::` is one without it), so a `switch`
+  on `kind` handles every function in one case.
 * In the tree, a capture is an `ast.Identifier` with `capture` set to its index (`-1` when it isn't a capture), like
-  `parameter` for a parameter. `ast.Value` goes away.
-* `ast.Lambda` gets `captures: []any`, the values of the closure this call was given.
-* So the tree has no values, and is the same for every call. It can be a constant while compiling, so dbms can make
-  its SQL then, with a `?` for each capture, and pass the captures as the parameters of the statement at run time,
-  like a prepared statement.
+  `parameter` for a parameter. `ast.Function` gets `captures: []any`, the values of the closure this call was given.
+* A part of the lambda that doesn't use its parameters gets `value: () -> any`, a small closure that computes it with
+  the same captures. It runs when the library calls it, like the lambda would, never on its own. `ast.Value` goes away.
+* So the tree has no values, and is the same for every call: a constant while compiling.
+
+### How dbms makes SQL of it
+
+Only the parts that use the row become SQL. A part that doesn't is a parameter `?`, whose value Saad computes when the
+query runs:
 
 ```odin
-minAge := 18;
-adults := db.users.where(u => u.age >= minAge);
-// While compiling: SELECT ... FROM users WHERE age >= ?
-// At run time:     the parameter is captures[0], 18
+db.posts.where(p => p.createdAt > time.now().addDays(-7));
+
+// p.createdAt              uses p        -> the column created_at
+// time.now().addDays(-7)   doesn't use p -> a parameter ?
+// While compiling:  SELECT ... FROM posts WHERE created_at > ?
+// At run time:      ? = node.value(), a time.Time
 ```
 
-What dbms can't do is run code. A capture is a value it can use, also a member or an element of one, e.g
-`filter.minAge` or `names[1]`, which it reads through `any`. A call on captures, e.g `time.now().addDays(-7)`, is an
-error of dbms ("compute it before the query"). Today the compiler computes it into an `ast.Value`. That is the one
-special rule of expression trees, and it goes away:
+dbms checks the tree while compiling, in an `eval`, and an error points at the part of the lambda:
+
+* A part that uses the row must be SQL: a column (`p.title`, `p.author.name` through a relation), an operator
+  (`== != < > <= >= && || ! + - * /`), or a function dbms knows (`startsWith` is `LIKE 'x%'`, `contains`, `len`,
+  `??` is `COALESCE`).
+
+  ```odin
+  db.posts.where(p => slugify(p.title) == "x");   // error: slugify isn't SQL, and it uses the row
+  ```
+* A part that doesn't use the row must be of a type a parameter holds: a number, string, bool, enum, `time.Time`, an
+  optional of one, or a list of one for `IN`.
+
+  ```odin
+  db.posts.where(p => p.author == currentUser);   // error: a User can't be a parameter, compare p.authorId == currentUser.id
+  db.posts.where(p => ids.contains(p.id));        // p.id IN (?, ?, ?)
+  ```
 
 ```odin
-cutoff := time.now().addDays(-7);
-recent := db.posts.where(p => p.createdAt > cutoff);
+where :: (c: Code<(T) -> bool>) -> Query<T> {
+    sql :: eval toSql(c as *ast.Function);   // checks every node, makes "created_at > ?"
+    ...
+}
 ```
+
+### compiler.error
+
+`compiler.error(node, message)` in an `eval` reports a compile error at the code of the node, e.g where the lambda was
+written, and the build fails. `compiler.warning(node, message)` is the same for a warning. This is how a library checks
+the code it is given, like the compiler checks its own.
 
 ## What gets simpler
 
@@ -160,10 +188,12 @@ recent := db.posts.where(p => p.createdAt > cutoff);
 ## Order
 
 1. Closures as above.
-2. A `Code` lambda is a closure: `Identifier.capture` and `Lambda.captures` replace `ast.Value`.
+2. A `Code` lambda is a closure: `Identifier.capture`, `Function.captures` and `value` of the parts that don't use
+   the parameters replace `ast.Value`.
 3. The tree of a `Code` is a constant while compiling, with `insertcode` of a part, and an `if` with a constant
    condition leaving out the other branch.
-4. dbms on `Code<F>`, with its SQL made while compiling. Then the expression trees are deleted.
+4. `compiler.error` and `compiler.warning` in an `eval`.
+5. dbms on `Code<F>`, with its SQL made and checked while compiling. Then the expression trees are deleted.
 
 ## Open
 

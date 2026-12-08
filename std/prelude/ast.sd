@@ -15,7 +15,7 @@ namespace ast;
 // An expression that has no node of its own yet is an Expr with its text, e.g a struct literal.
 // Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument
 
-AstKind :: enum { identifier, literal, binary, unary, call, expr, value, lambda, struct_literal }
+AstKind :: enum { identifier, literal, binary, unary, call, expr, value, function, struct_literal }
 
 Code :: struct {
     kind: AstKind;
@@ -84,13 +84,15 @@ Value :: struct {
     value: any;     // An empty value (type null) is null
 }
 
-// params => body, e.g u => u.age >= minAge
-Lambda :: struct {
-    kind:   AstKind;
-    type:   *Type;
-    text:   string;
-    params: [..]string;
-    body:   *Code;
+// A function: a lambda, e.g u => u.age >= minAge, with isLambda, or else a function defined with ::, by its name
+Function :: struct {
+    kind:     AstKind;
+    type:     *Type;
+    text:     string;
+    name:     string;   // Empty for a lambda
+    isLambda: bool;
+    params:   [..]string;
+    body:     *Code;    // The expression of a short lambda, e.g u.age >= minAge
 }
 
 // {names[0]: values[0], ...}, e.g {name: u.name}, in a lambda
@@ -229,7 +231,8 @@ astTreeObject :: () -> *Code {
 }
 
 astTreeLambda :: (param: string, body: *Code) -> *Code {
-    node := astNode<Lambda>(.lambda, "");
+    node := astNode<Function>(.function, "");
+    node.isLambda = true;
     node.params.add(param);
     node.body = body;
     return node as *Code;
@@ -237,6 +240,6 @@ astTreeLambda :: (param: string, body: *Code) -> *Code {
 
 // Adds a parameter to a lambda
 astTreeLambdaParameter :: (node: *Code, param: string) -> *Code {
-    (node as *Lambda).params.add(param);
+    (node as *Function).params.add(param);
     return node;
 }
