@@ -1,0 +1,6 @@
+// expect-error: Undeclared identifier 'limit'
+main :: () {
+    limit := 3;
+    big :: (x: int) -> bool { return x > limit; }
+    print("%", big(4));
+}

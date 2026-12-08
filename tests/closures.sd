@@ -1,0 +1,91 @@
+// Closures: a lambda captures copies of the locals it uses (docs/closures.md)
+import fmt;
+
+Point :: struct { x: f64; y: f64; }
+
+Counter :: struct {
+    n: int;
+
+    // self is captured like any parameter: the pointer is copied
+    above :: * (xs: []int) -> [..]int {
+        return xs.filter(x => x > self.n);
+    }
+}
+
+apply :: (f: (int) -> int, x: int) -> int { return f(x); }
+
+twice :: <T>(f: (T) -> T, x: T) -> T { return f(f(x)); }
+
+makeAdder :: (n: int) -> ((int) -> int) {
+    return escape(x => x + n);
+}
+
+each :: (xs: []int, f: (x: int)) {
+    for x in xs { f(x); }
+}
+
+sumWith :: (xs: []int, offset: int) -> int {
+    total := 0;
+    p := &total;
+    each(xs, (x: int) { *p += x + offset; });
+    return total;
+}
+
+atCompileTime :: () -> int {
+    k := 3;
+    return apply(x => x * k, 14);
+}
+
+Answer :: eval atCompileTime();
+
+main :: () {
+    minAge := 18;
+    ages := [10, 20, 30];
+    assert(ages.filter(a => a >= minAge).count == 2);
+
+    // Structs, strings and floats are copied into the lambda
+    scale := 2.5;
+    p := Point{1, 2};
+    name := "saad";
+    f := () => Point{p.x * scale, p.y * scale};
+    assert(f().x == 2.5 && f().y == 5.0);
+    hello := (prefix: string) -> string { return fmt.sprint("%%", prefix, name); };
+    assert(hello("hi ") == "hi saad");
+
+    // A copy, made when the lambda is made
+    n := 1;
+    g := () => n;
+    n = 2;
+    assert(g() == 1);
+
+    // Through a function value, and a plain function value next to a closure
+    assert(apply(x => x + n, 40) == 42);
+    assert(apply(x => x * 2, 21) == 42);
+    assert(twice(x => x + n, 10) == 14);
+
+    // A lambda in a lambda captures through the one around it
+    lists: [..][..]int;
+    lists.add([1, 2]);
+    lists.add([30, 40]);
+    assert(lists.filter(l => l.some(v => v >= minAge)).count == 1);
+
+    // To change a variable, capture a pointer to it
+    assert(sumWith([1, 2, 3], 10) == 36);
+
+    c := Counter{n: 15};
+    assert(c.above([10, 20, 30]).count == 2);
+
+    // escape copies the captures, so the closure can outlive its function, and each turn of a loop keeps its own
+    add5 := makeAdder(5);
+    add7 := makeAdder(7);
+    assert(add5(1) == 6 && add7(1) == 8);
+    callbacks: [..]() -> i32;
+    for i in 0..3 { callbacks.add(escape(() => i * 10)); }
+    for callback, i in callbacks { assert(callback() == i * 10); }
+    plain := escape((x: int) -> int { return x; });
+    assert(plain(9) == 9);
+
+    // In eval too
+    assert(Answer == 42);
+    fmt.print("closures: ok");
+}

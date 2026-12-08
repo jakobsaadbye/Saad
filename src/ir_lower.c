@@ -50,6 +50,16 @@ typedef struct LoopTargets {
 } LoopTargets;
 
 // A try of the function that is being lowered: a thrown error goes to its catch, after the defers inside of the try
+// The copy of a function with Code parameters that is put in where it is called (AstFunctionCall.is_inline): its
+// return gives the value of the call and goes on after it, instead of leaving the function
+typedef struct InlineTarget {
+    AstFunctionDefn *func;
+    IrBlock         *exit;
+    int              result_slot;   // -1 when it gives nothing
+    Type            *type;
+    int              defer_count;   // The defers that are active outside of it
+} InlineTarget;
+
 typedef struct TryTarget {
     IrBlock *catch_block;
     int      defer_count;
@@ -91,9 +101,11 @@ typedef struct Lowerer {
     AstFunctionDefn *ast_func;
     int              scope;     // The lexical scope of the instructions, an index of func->scopes
     PtrMap           locals;          // AstIdentifier* -> slot index
+    int              captures_vreg;   // Of a lambda with captures: its block of captures, the hidden last parameter, else IR_NO_VREG
     IrArray(LoopTargets) loops;
     IrArray(Ast *)   defers;          // The deferred statements of the blocks that are being lowered, innermost last
     IrArray(TryTarget) tries;         // The try blocks that are being lowered, innermost last
+    IrArray(InlineTarget) inlines;    // The copies of functions with Code parameters that are being put in, innermost last
     IrArray(UnwindBlock) unwinds;     // The blocks that run the defers of a throw, made so far in the function
     int              line;
     int              generated_line; // The line in build/generated.sd of the code an insertcode put here, or 0. The debugger steps through it
@@ -1584,6 +1596,76 @@ static IrAddr global_variable_addr(Lowerer *L, AstIdentifier *ident) {
     return global_variable_addr_of(L, ident, false);
 }
 
+//////////////////////////////////////////////////////////////////////////////////////////
+// Closures (docs/closures.md)
+//
+// A lambda with captures is a block in the frame of the function that makes it:
+//
+//     [function: ptr] [size: i64] [capture 0] [capture 1] ...
+//
+// and its value is the address of the block + 1. A plain function's value is its address, which is even, so a call
+// through a function value calls the function of the block with the block as a hidden last argument when the value is odd
+//////////////////////////////////////////////////////////////////////////////////////////
+
+// The offset of capture 'index' in the block, or the size of the block when index is the count of the captures
+static int capture_offset(AstFunctionDefn *lambda, int index) {
+    int offset = 16;
+    for (int i = 0; i < lambda->captures.count; i++) {
+        Type *type = ((AstIdentifier **) lambda->captures.items)[i]->type;
+        int align = type_alignment(type);
+        if (align > 1) offset = (offset + align - 1) / align * align;
+        if (i == index) return offset;
+        offset += type_storage_size(type);
+    }
+    return (offset + 7) / 8 * 8;
+}
+
+static int capture_index(AstFunctionDefn *lambda, AstIdentifier *ident) {
+    if (lambda == NULL) return -1;
+    for (int i = 0; i < lambda->captures.count; i++) {
+        AstIdentifier *capture = ((AstIdentifier **) lambda->captures.items)[i];
+        if (capture == ident || resolve_override(capture) == ident) return i;
+    }
+    return -1;
+}
+
+// A local of the function, or a capture of the lambda that is lowered
+static Value local_place(Lowerer *L, AstIdentifier *ident, Ast *site) {
+    int capture = L->captures_vreg != IR_NO_VREG ? capture_index(L->ast_func, ident) : -1;
+    if (capture >= 0) return value_place(addr_vreg(L->captures_vreg, capture_offset(L->ast_func, capture)), ident->type);
+
+    int slot = local_slot(L, ident);
+    if (slot < 0) {
+        if (ident->type && ident->type->kind == TYPE_FUNCTION) {
+            return function_address(L, ((TypeFunction *) ident->type)->node, ident->type);
+        }
+        lower_fail(L, site, "Compiler Error: No storage for identifier '%s' (globals are not supported yet)", ident->name);
+    }
+    return value_place(addr_slot(slot, 0), ident->type);
+}
+
+// The value of a lambda with captures: its block, filled with copies of the captures
+static Value closure_value(Lowerer *L, AstFunctionDefn *lambda, Type *type) {
+    int size = capture_offset(lambda, lambda->captures.count);
+    int align = 8;
+    for (int i = 0; i < lambda->captures.count; i++) {
+        int a = type_alignment(((AstIdentifier **) lambda->captures.items)[i]->type);
+        if (a > align) align = a;
+    }
+    int slot = ir_new_slot(L->func, size, align, "captures");
+    emit_store(L, IR_PTR, addr_slot(slot, 0), emit_global_addr(L, function_global(L, lambda)));
+    emit_store(L, IR_I64, addr_slot(slot, 8), emit_const(L, IR_I64, size));
+    for (int i = 0; i < lambda->captures.count; i++) {
+        AstIdentifier *capture = resolve_override(((AstIdentifier **) lambda->captures.items)[i]);
+        Value from = local_place(L, capture, (Ast *) lambda);
+        IrAddr to = addr_slot(slot, capture_offset(lambda, i));
+        if (type_is_aggregate(capture->type)) copy_aggregate(L, to, from, capture->type->size);
+        else emit_store(L, ir_type_of(capture->type), to, value_to_scalar(L, from));
+    }
+    int tagged = emit_ptr_add(L, emit_slot_addr(L, slot), emit_const(L, IR_I64, 1));
+    return value_scalar(tagged, type);
+}
+
 static Value lower_identifier(Lowerer *L, AstLiteral *lit) {
     AstIdentifier *ident = lit->as.value.identifier.resolved_identifier;
     if (ident == NULL) lower_fail(L, (Ast *) lit, "Compiler Error: Unresolved identifier");
@@ -1598,14 +1680,7 @@ static Value lower_identifier(Lowerer *L, AstLiteral *lit) {
         return value_place(global_variable_addr(L, declared), declared->type);
     }
 
-    int slot = local_slot(L, ident);
-    if (slot < 0) {
-        if (ident->type && ident->type->kind == TYPE_FUNCTION) {
-            return function_address(L, ((TypeFunction *) ident->type)->node, ident->type);
-        }
-        lower_fail(L, (Ast *) lit, "Compiler Error: No storage for identifier '%s' (globals are not supported yet)", ident->name);
-    }
-    return value_place(addr_slot(slot, 0), ident->type);
+    return local_place(L, ident, (Ast *) lit);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -2761,7 +2836,7 @@ static bool call_is_direct(AstFunctionCall *call) {
     if (call->is_method_call) return true;
 
     AstExpr *expr = call->expression;
-    if (expr->head.kind == AST_FUNCTION_DEFN) return true;
+    if (expr->head.kind == AST_FUNCTION_DEFN) return ((AstFunctionDefn *) expr)->captures.count == 0;   // A closure is called through its value
 
     AstIdentifier *ident = NULL;
     if (expr->head.kind == AST_LITERAL && ((AstLiteral *) expr)->kind == LITERAL_IDENTIFIER) {
@@ -2816,9 +2891,16 @@ static int lower_argument(Lowerer *L, AstExpr *arg, Type *param_type, bool is_c_
     }
 }
 
+static Value lower_inline_call(Lowerer *L, AstFunctionCall *call);
+
 static Value lower_call(Lowerer *L, AstFunctionCall *call, int *ret_slots, int max_ret_slots) {
     AstFunctionDefn *func_defn = call->func_defn;
     if (func_defn == NULL) lower_fail(L, (Ast *) call, "Compiler Error: Call without a resolved function");
+    if (call->is_inline) {
+        Value v = lower_inline_call(L, call);
+        if (ret_slots && max_ret_slots > 0 && v.kind == VALUE_PLACE) ret_slots[0] = v.addr.base;
+        return v;
+    }
 
     bool is_c = func_defn->is_extern || func_defn->calling_convention == CALLING_CONV_MSVC;
 
@@ -2853,6 +2935,8 @@ static Value lower_call(Lowerer *L, AstFunctionCall *call, int *ret_slots, int m
         callee_kind = IR_CALLEE_VREG;
         callee = value_to_scalar(L, lower_expr(L, call->expression));
     }
+    // A function value of the program can be a closure, see closure_value
+    bool maybe_closure = callee_kind == IR_CALLEE_VREG && interface_value == IR_NO_VREG && !is_c;
 
     int ret_count = func_defn->lowered_return_params.count;
     int arg_count = call->lowered_arguments.count;
@@ -2905,7 +2989,35 @@ static Value lower_call(Lowerer *L, AstFunctionCall *call, int *ret_slots, int m
         call_add_arg(ir_call, value, is_vararg);
     }
 
-    int result = emit_call(L, ir_call);
+    int result;
+    if (maybe_closure) {
+        int bits = emit_unop(L, IR_BITCAST, IR_I64, callee);
+        int tag  = emit_binop(L, IR_AND, IR_I64, bits, emit_const(L, IR_I64, 1));
+        int is_closure = emit_cmp(L, IR_ICMP, IR_CMP_NE, IR_I64, tag, emit_const(L, IR_I64, 0));
+        int result_slot = ir_new_slot(L->func, 4, 4, "call result");
+        IrBlock *closure_block = create_block(L, "closure call");
+        IrBlock *plain_block   = create_block(L, "plain call");
+        IrBlock *done_block    = create_block(L, "after call");
+        terminate_br(L, is_closure, closure_block, plain_block);
+
+        set_block(L, closure_block);
+        int block    = emit_ptr_add(L, callee, emit_const(L, IR_I64, -1));
+        int function = emit_load(L, IR_PTR, addr_vreg(block, 0));
+        IrCall *closure_call = new_call(L, IR_CALLEE_VREG, function, ir_call->return_type, ir_call->arg_count + 1);
+        for (int i = 0; i < ir_call->arg_count; i++) call_add_arg(closure_call, ir_call->args[i], ir_call->arg_is_vararg[i]);
+        call_add_arg(closure_call, block, false);
+        emit_store(L, IR_I32, addr_slot(result_slot, 0), emit_call(L, closure_call));
+        terminate_jmp(L, done_block);
+
+        set_block(L, plain_block);
+        emit_store(L, IR_I32, addr_slot(result_slot, 0), emit_call(L, ir_call));
+        terminate_jmp(L, done_block);
+
+        set_block(L, done_block);
+        result = emit_load(L, IR_I32, addr_slot(result_slot, 0));
+    } else {
+        result = emit_call(L, ir_call);
+    }
 
     // An error that the callee threw goes on, and so does the error result that isn't taken, e.g of 'x := f();'
     if (!is_c) {
@@ -2958,6 +3070,7 @@ static Value lower_expr(Lowerer *L, AstExpr *expr) {
     case AST_FUNCTION_CALL:
         return lower_call(L, (AstFunctionCall *) expr, NULL, 0);
     case AST_FUNCTION_DEFN:
+        if (((AstFunctionDefn *) expr)->captures.count > 0) return closure_value(L, (AstFunctionDefn *) expr, expr->type);
         return function_address(L, (AstFunctionDefn *) expr, expr->type);
     case AST_MEMBER_ACCESS:
         return lower_member_access(L, (AstMemberAccess *) expr);
@@ -3203,6 +3316,10 @@ static void lower_assignment(Lowerer *L, AstAssignment *assign) {
 }
 
 static void lower_if(Lowerer *L, AstIf *ast_if) {
+    if (ast_if->is_known) {   // Its condition was known while compiling, and only the block that runs was checked
+        if (ast_if->known_block) lower_block(L, ast_if->known_block);
+        return;
+    }
     IrBlock *done    = create_block(L, "if.end");
     IrBlock *then_bb = create_block(L, "if.then");
     IrBlock *next_bb = create_block(L, "if.else");
@@ -3752,6 +3869,21 @@ static void lower_break_or_continue(Lowerer *L, AstBreakOrContinue *boc) {
 static void lower_return(Lowerer *L, AstReturn *ret) {
     AstFunctionDefn *func_defn = L->ast_func;
 
+    // A return of a function with Code parameters that is put in here gives the value of its call. A return in the code
+    // of an argument is of the function it was written in, which may be the one being lowered
+    for (int i = L->inlines.count - 1; i >= 0; i--) {
+        InlineTarget *target = &L->inlines.items[i];
+        if (ret->enclosing_function != target->func) continue;
+        if (target->result_slot >= 0 && ret->values.count > 0) {
+            AstExpr *value = da_get_deref(ret->values, 0);
+            store_expr(L, addr_slot(target->result_slot, 0), target->type, value, false);
+        }
+        emit_defers(L, target->defer_count);
+        terminate_jmp(L, target->exit);
+        start_unreachable_block(L);
+        return;
+    }
+
     // The values go to the return parameters in order. A call that gives several values gives the next ones, e.g
     // 'return grid.fromIndex(index), true;' with fromIndex :: (...) -> (int, int)
     int next = 0;
@@ -3813,12 +3945,7 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     switch (stmt->kind) {
     case AST_DECLARATION:       lower_declaration(L, (AstDeclaration *) stmt); return;
     case AST_ASSIGNMENT:        lower_assignment(L, (AstAssignment *) stmt); return;
-    case AST_EXPR_STMT: {
-        AstExprStmt *expr_stmt = (AstExprStmt *) stmt;
-        if (expr_stmt->lowered) lower_block(L, expr_stmt->lowered);   // assert(...), see check_assert_call()
-        else                    lower_expr(L, expr_stmt->expr);
-        return;
-    }
+    case AST_EXPR_STMT:         lower_expr(L, ((AstExprStmt *) stmt)->expr); return;
     case AST_BLOCK:             lower_block(L, (AstBlock *) stmt); return;
     case AST_IF:                lower_if(L, (AstIf *) stmt); return;
     case AST_SWITCH:            lower_block(L, ((AstSwitch *) stmt)->lowered); return;
@@ -3889,6 +4016,34 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     default:
         lower_fail(L, stmt, "Not implemented in the IR backend yet: statement '%s'", ast_to_str(stmt));
     }
+}
+
+// A call of a function with Code parameters: its copy for the call is put in here, like a block. Its parameters are locals
+// with the values of the arguments, and the code of a Code parameter is put in by its insertcode's, where it runs with the
+// names of where it was written. A return goes to the end, with the value of the call
+static Value lower_inline_call(Lowerer *L, AstFunctionCall *call) {
+    AstFunctionDefn *func = call->func_defn;
+    Type *type = func->return_types.count > 0 ? da_get_deref(func->return_types, 0) : NULL;
+    if (type && type->kind == TYPE_VOID) type = NULL;
+
+    int outer = enter_scope(L, (Ast *) call);
+    InlineTarget target = { func, create_block(L, "after inline"), -1, type, L->defers.count };
+    if (type) target.result_slot = new_temp_slot(L, type, "inline result");
+    for (int i = 0; i < func->parameters.count && i < call->arguments.count; i++) {
+        AstIdentifier *param = da_get_deref(func->parameters, i);
+        if (param->type->kind == TYPE_CODE) continue;   // Put in where it is inserted
+        AstArgument *arg = da_get_deref(call->arguments, i);
+        int slot = declare_local(L, param);
+        store_expr(L, addr_slot(slot, 0), param->type, arg->value, true);
+    }
+    ir_array_push(L->inlines, target);
+    lower_block(L, func->body);
+    L->inlines.count -= 1;
+    terminate_jmp(L, target.exit);
+    set_block(L, target.exit);
+    L->scope = outer;
+    if (!type) return value_none();
+    return value_place(addr_slot(target.result_slot, 0), type);
 }
 
 static void lower_block(Lowerer *L, AstBlock *block) {
@@ -4137,6 +4292,13 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
             if (type->size > 16) func->copies_big_params = true;
             break;
         }
+    }
+
+    // The block of the captures of a lambda, see closure_value
+    L->captures_vreg = IR_NO_VREG;
+    if (func_defn->captures.count > 0) {
+        L->captures_vreg = ir_new_vreg(func, IR_PTR);
+        ir_array_push(func->params, L->captures_vreg);
     }
 
     lower_block(L, func_defn->body);

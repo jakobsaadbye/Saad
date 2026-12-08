@@ -1,0 +1,8 @@
+// expect-error: This lambda captures variables, and can't be returned
+makeAdder :: (n: int) -> ((int) -> int) {
+    return x => x + n;
+}
+
+main :: () {
+    print("%", makeAdder(1)(2));
+}

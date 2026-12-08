@@ -44,7 +44,7 @@ Five features, each useful by itself, in the order they can be built:
 | Types as values | A type name where a value is wanted is its descriptor, a `*Type`, also while compiling | `t := Vector2;`, `T.asStruct().members` |
 | Compile-time parameters | A parameter whose value is known while compiling: the function is made for each value, like a generic for each type | `(#n: int)`, `(#T: Type)` |
 | `insertcode` | Code from a string (later from a `Code` value) where it is written | `insertcode "x := 1;";` |
-| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: #code T)`, `insertcode b` |
+| `Code` values | Code as a value: a parameter that takes code, not its value | `(b: Code<T>)`, `insertcode b` |
 
 ## 1. `eval`
 
@@ -263,27 +263,110 @@ extend User {
 
 ## 5. `Code` values
 
-A parameter written `name: #code T` takes the code of its argument instead of its value. `insertcode name` puts it where
-it is written, so it runs there, as often as it is inserted: zero times, once, or in a loop.
+A parameter of type `Code<T>` or `Code` takes the code of its argument instead of its value. The function is put in where
+it is called, and `insertcode name` puts the code in, so it runs there as often as the function wants: zero times, once,
+or in a loop. The code keeps the names of where it was written.
 
 ```odin
-// ?? as library code: b only runs when a is empty
-operator ?? :: <T>(a: ?T, b: #code T) -> T {
-    if a.present { return a.item; }
+// b only runs when a is empty
+orElse :: <T>(a: ?T, b: Code<T>) -> T {
+    if a.hasValue() { return a.value(); }
     return insertcode b;
 }
 
-// assert with the text of its condition, from its code
-assert :: (#code condition: bool) {
-    if !insertcode condition { panic("Assertion failed: %", condition.text()); }
+// The text of any code and its value
+dbg :: (x: Code) { print("% = %", x.text, insertcode x); }
+
+// Runs the work between two readings of the clock
+measure :: (name: string, work: Code) {
+    start := now();
+    insertcode work;
+    print("% took %", name, now() - start);
+}
+
+measure("load", loadAssets());
+dbg(xs.count * 2);   // xs.count * 2 = 6
+```
+
+* `Code<T>`: an expression of type `T`, checked as one where it is written, so an error points at the caller. `T` may be
+  a type parameter, which the argument gives, e.g `orElse(age, 0)`.
+* `Code`: any expression, of any type. `c.type` is its type.
+* `c.text` is the text it was written with, a constant. `c.text` and `c.type` are constants.
+* The function is copied for each call and put in there (like an inline function), so the inserted code uses the
+  locals of the caller and runs at full speed. A `return` in the function gives the value of the call.
+* The code of an argument keeps its meaning: its names are of where it was written, even when the function has a local
+  of the same name.
+* The code is an expression, like any argument. A block of statements isn't one: a function that wants a scope around
+  the code puts its `insertcode` in a block of its own.
+* It works in methods, generic structs and `eval`. Arguments are given by place or by name, and a parameter may have a
+  default value, e.g `message := ""` (not a `Code` one). For now it has no variadic parameter and gives at most one
+  value. Being copied into each call, it isn't a value: `f := assert;` is an error.
+* Read as a value, a `Code` parameter is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
+  (`std/prelude/ast.sd`). There is a struct for each kind of node: `Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
+  `FunctionCall`, and `Expr` for an expression without a node of its own yet, e.g a struct literal. A member `a.b` and
+  an index `a[i]` are a `BinaryExpr` with the op `.` and `[`. Every node starts with `kind` (an `ast.AstKind`), `type`
+  and `text`, so an `*ast.Code` is cast to the struct of its kind. `Code` alone is the type of a parameter that takes
+  the code of the argument.
+
+```
+explain :: (c: Code<bool>) -> string {
+    if insertcode c { return ""; }
+    if c.kind != .binary { return c.text; }
+    b := c as *ast.BinaryExpr;
+    return sprint("% % %", b.left.text, b.op, b.right.text);
 }
 ```
 
-* A function with a `#code` parameter is made for each call, like one with a compile-time parameter, so the inserted
-  code is checked in its function, and runs at full speed.
-* The inserted code sees the names of the place it was written (the caller), not of the function it is inserted in.
-* `code.text()` is the text it was written with; `code.tree()` is its tree, the one of expression trees
-  (`docs/expression_trees.md`). `Expr<F>` becomes a library type over `Code`.
+* A lambda in the code, e.g the argument of `where :: <T>(c: Code<(T) -> bool>)`, is an `ast.Function` (with `isLambda`): an `Identifier` of one of its parameters has its index in `parameter` (else -1), and each part that
+  doesn't use the parameters is an `ast.Value`, whose `value()` computes it when it is called, e.g `minAge` in
+  `u => u.age >= minAge`. The lambda is a closure (`docs/closures.md`), so `insertcode c` gives a function that runs
+  it. A struct literal in it is an `ast.StructLiteral`. `Code<(T) -> U>` takes the types of the lambda's parameters
+  from `T`, and its result binds `U`.
+
+### What is known while compiling
+
+The tree of the code is known while compiling, and so are the parts of it: `c`, a member that is a part, e.g `b.left`,
+`b.right`, `u.operand`, `call.callee` or `call.args[0]`, a cast of one e.g `c as *ast.BinaryExpr`, and a local given
+one, e.g `b := c as *ast.BinaryExpr;` (which can't be assigned to).
+
+* `kind`, `op`, `text`, `name` and `type` of a known part are constants, and so is `call.args.count`. Reading a member
+  that its kind doesn't have, e.g the `left` of an identifier, is an error.
+* An `if` whose condition compares them with literals, e.g `c.kind == .binary` or `b.op == "<"`, with `&&`, `||` and
+  `!`, is folded: only the branch that runs is checked and compiled. An `if` like that which returns leaves out the rest
+  of its block, so `if c.kind != .binary { return ...; }` guards what comes after it. An `if` of anything else, e.g
+  `if true`, is an `if` like any other.
+* `insertcode b.left` puts the part in, which was checked where it was written. A number in it, or a constant without
+  a type, has the type of the other side of its comparison, e.g the `3` of `xs.count == 3` is an `int` like `xs.count`.
+* Read as a value, a known part is the `*ast.Code` of it, made where it is read, so a function only pays for a tree
+  that it hands on.
+
+`assert` is library code made of it (`std/prelude/assert.sd`): a comparison's sides are worked out once, and given to
+the `Panic` with the text of the condition:
+
+```
+assert :: (condition: Code<bool>, message := "") {
+    if condition.kind == .binary {
+        b := condition as *ast.BinaryExpr;
+        if (b.op == "==" || b.op == "<" || ...) && b.left.text != "null" && b.right.text != "null" {
+            left  := insertcode b.left;
+            right := insertcode b.right;
+            ok := false;
+            if b.op == "==" { ok = left == right; }
+            else if b.op == "<" { ok = left < right; }
+            ...
+            if !ok { assertFailed(message, condition.text, left, right); }
+            return;
+        }
+    }
+    if !insertcode condition { assertFailed(message, condition.text); }
+}
+```
+
+* dbms takes its lambdas as `Code<F>` and makes SQL of their trees when the query runs; `Expr<F>` is gone. A call in
+  such a lambda that gives a value and an error is its value, e.g `p.author()` of `p => p.author().name`, as the tree
+  is made into SQL. A lambda that uses that can't be run with `insertcode`.
+* Next: `compiler.error(node, message)` in an `eval`, and statement nodes. dbms keeps making its SQL when the query
+  runs, to keep compile times small.
 
 ## Use cases, step by step
 
@@ -432,11 +515,11 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | --- | --- | --- |
 | The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
 | ~~`E.count`, `E.names`, `E.values`, `E.from(n)` of an enum~~ | ~~`src/typer.c` and `src/ir_lower.c`~~ | Done: `extend enum E` in `std/prelude/any.sd` |
-| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `#code` parameter |
+| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, read as an `*ast.Code` |
 | Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
-| `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `#code` parameter |
+| `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `Code` parameter |
 | The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |
-| Expression trees of short lambdas | `check_expression_tree` in `src/typer.c` | `Code` values; `Expr<F>` in the library |
+| Expression trees of short lambdas | **Done:** `Expr<F>` is gone; dbms reads the tree of a `Code<F>` | `Code` values |
 | Generics and their instances | `<T>` throughout | One kind of instance: compile-time parameters |
 
 ## Not covered here
@@ -474,13 +557,14 @@ Some special cases are better done without compile-time code, as interfaces of t
    `generated.sd` (for now it shows the line of the `insertcode`). Then move the default `hash` out. Done:
    `extend enum E`, and with it `count`/`names`/`values`/`from` of enums are library code.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
-6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.
+6. **Partly done: `Code` values.** `assert` is library code (`std/prelude/assert.sd`), and dbms reads the trees of
+   `Code<F>` lambdas instead of expression trees, which are gone. Still to do: `??`.
 
 Each step is a pull request with its tests, and each step that moves something out deletes the compiler's code for it.
 
 ## Open
 
-* The syntax: `eval`, `insertcode` and `typeof` are keywords; `#code` and `#name:` may follow `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
+* The syntax: `eval`, `insertcode` and `typeof` are keywords; `Code` is a type of the compiler, and `#name:` may follow `#if`. `insert` as a keyword was left out, as it is a name of methods and enum values, e.g `KeyboardKey.insert`. Jai writes compile-time parameters with
   `$`, which Saad doesn't use yet.
 * Whether an `eval` may write files only into the build directory.
 * What the language server does with a slow `eval`: wait (with the time limit), or use the last result it had.

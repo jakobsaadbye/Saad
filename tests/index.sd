@@ -71,9 +71,9 @@ main :: () {
     assert(matching(x => x.radius > 1.0) == 1);
 }
 
-// A lambda given as the tree of what it does
-matching :: (f: Expr<(Circle) -> bool>) -> int {
-    return f.parameters.count as int;
+// A lambda given as code, whose tree can be read
+matching :: (f: Code<(Circle) -> bool>) -> int {
+    return (f as *ast.Function).params.count as int;
 }
 
 // An error that isn't taken is thrown

@@ -1,0 +1,10 @@
+// expect-error: This lambda captures variables, which a C function can't take
+extern "C" {
+    qsort :: (base: *void, count: u64, size: u64, compare: (a: *void, b: *void) -> i32);
+}
+
+main :: () {
+    xs := [3, 1, 2];
+    flip := 1;
+    qsort(xs.data, 3, 8, (a: *void, b: *void) -> i32 { return (*(a as *i64) - *(b as *i64)) as i32 * flip; });
+}

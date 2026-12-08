@@ -1,6 +1,6 @@
 // expect-error: 'agee' is not a member of 'User'
 User :: struct { age: int; }
-where :: (f: Expr<(User) -> bool>) {}
+where :: (f: Code<(User) -> bool>) {}
 main :: () {
     limit := 3;
     where(x => x.agee > limit);

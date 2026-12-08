@@ -1,0 +1,6 @@
+// expect-error: 'size' is not a member of 'ast.Code'
+f :: (c: Code) { x := c.size; }
+
+main :: () {
+    f(1);
+}

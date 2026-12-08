@@ -546,11 +546,12 @@ static bool is_visible_name(const char *name) {
     return name && name[0] && name[0] != '$' && name[0] != '_';
 }
 
-// The functions the compiler builds an expression tree with (std/prelude/expression_trees.sd), e.g exprMember. A program
-// doesn't call them, so they aren't offered
+// The functions the compiler builds the tree of a Code with (std/prelude/ast.sd), e.g astBinary. A program doesn't call
+// them, so they aren't offered
 static bool is_compiler_helper(Typer *typer, AstIdentifier *declared) {
-    AstFile *trees = typer ? typer->parser->expression_trees_file : NULL;
-    return trees && declared->head.file == trees && declared->type && declared->type->kind == TYPE_FUNCTION;
+    AstFile *ast_nodes = typer ? typer->parser->ast_file : NULL;
+    if (!declared->type || declared->type->kind != TYPE_FUNCTION) return false;
+    return ast_nodes && declared->head.file == ast_nodes;
 }
 static Typer *completing_typer;
 

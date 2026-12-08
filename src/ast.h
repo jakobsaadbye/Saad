@@ -134,7 +134,7 @@ typedef enum AstFlags {
     AST_FLAG_DECL_IS_CONSTANT_FUNCTION_DEFN        = 1 << 8, // Set on constant identifiers having a function as value
     AST_FLAG_IS_BEING_CHECKED                      = 1 << 9, // Set on a type alias while its type is resolved, to find aliases that refer to themselves
     AST_FLAG_HAS_ERRORS                            = 1 << 10, // Type checking it failed. It isn't checked again, see check_declaration_of()
-    AST_FLAG_TREE_VALUE_OF_RESULTS                 = 1 << 11, // A call in an expression tree that gives a value and an error, which is its value, e.g a.posts().count()
+    AST_FLAG_TREE_VALUE_OF_RESULTS                 = 1 << 11, // A call in a Code lambda that gives a value and an error, which is its value, e.g a.posts().count()
     AST_FLAG_THROWS_ON_ERROR                       = 1 << 12, // A call that gives an error which isn't taken, e.g 'text := os.readFile(p);'. The error is thrown
     AST_FLAG_OPERAND_CHECKED                       = 1 << 13, // An operand of an operator of its own, which was checked before the call that replaces the operator. It isn't checked again
     AST_FLAG_WARNED                                = 1 << 14, // A warning was given about it, so that an expression that is checked again doesn't warn twice
@@ -268,6 +268,14 @@ typedef struct AstIdentifier {
     AstBlock       *scope; // The scope this identifier was declared in
     AstDeclaration *decl; // The declaration it belongs to
 
+    bool           holds_frame_closure;   // A local that was given a lambda with captures, which can't leave the function (docs/closures.md)
+    AstExpr       *code;   // Of a parameter of type Code, in the copy of the function made for a call: the code of its
+                           // argument, checked where it was written
+    AstBlock      *code_scope;   // ... and the scope and file where it was written, where the values of a lambda in it are made
+    AstFile       *code_file;
+    struct AstFunctionDefn *code_function;
+    AstExpr       *known_code;   // A local given a part of a Code that is known while compiling, e.g b := c as *ast.BinaryExpr: the part
+    AstIdentifier *known_from;   // ... and the Code parameter it is a part of
     AstIdentifier *ident_override; // Set on certain identifiers to tell codegen to use a lowered identifier representation instead. E.g variadic parameters are overriden
     int member_index;   // Used to know the insertion order of a struct member
     int member_offset;  // Relative positive offset of the member within the struct
@@ -455,10 +463,13 @@ typedef struct AstFunctionDefn {
     bool            is_lambda;
     bool            is_short_lambda;     // x => expr. The types of its parameters come from where it is used
     bool            infer_return_type;   // The return type is the type of the expression of a short lambda
+    bool            has_code_params;     // A parameter is of type Code: the function is copied and put in where it is called
     bool            is_enum_constant;    // A constant of extend enum E, e.g count :: E.type.values.count: a function of E that runs
                                          // while compiling, once for each enum, and E.count is its value
-    bool            is_expression_tree;  // A short lambda given for an Expr<F>. It is only checked, and can use the variables around it.
-                                         // head.replacement is the expression that makes the Expr<F>, which the backend lowers instead
+    bool            is_code_lambda;      // A short lambda given for a Code<F>: a closure, whose tree is read too, e.g by dbms. A call in it
+                                         // that gives a value and an error is its value, e.g p.author() of p => p.author().name
+    bool            runs_only_as_tree;   // ... which uses a call that gives a value and an error as its value, e.g p.author().name,
+                                         // so it can only be read as a tree, e.g by dbms, and not run with insertcode
     bool            is_extern;
     bool            is_given_method;     // A method of an interface with a body: given to the types that @implements it, with self: *Self
     bool            is_interface_method; // A method of an interface, without a body. A call of it goes through the table of the interface value
@@ -468,6 +479,8 @@ typedef struct AstFunctionDefn {
 
     // Misc. stuff
     AstFunctionDefn *parent_function;
+    DynamicArray     captures;   // Of a lambda: the locals of the functions around it that it uses (AstIdentifier *), copied
+                                 // when it is made. See docs/closures.md
 
     // Parser specific stuff
     bool            parser_is_inside_parameter_list;
@@ -550,12 +563,12 @@ typedef struct AstFunctionCall {
 
     DynamicArray     lowered_arguments;      // of *AstExpr. A lowered representation of the argument list including hidden return arguments
     Type            *results;                // With AST_FLAG_THROWS_ON_ERROR: all the results, with the error last
+    bool             is_inline;              // A call of a function with Code parameters: func_defn is its copy for this call, which is put in here
 } AstFunctionCall;
 
 typedef struct AstExprStmt {
     AstExpr  head;
     AstExpr *expr;
-    AstBlock *lowered;   // Set for assert(...) of the prelude: what is checked and lowered instead (check_assert_call)
 } AstExprStmt;
 
 
@@ -635,6 +648,8 @@ typedef struct AstIf {
     AstBlock     *then_block;
     AstBlock     *else_block;
     DynamicArray  else_ifs;  // of *AstIf
+    bool          is_known;     // Its condition is known while compiling, e.g c.kind == .binary of a Code c. Only the block
+    AstBlock     *known_block;  // that runs is checked and compiled: this one, or none when it is NULL
 } AstIf;
 
 // switch status { case .open { ... } case 1..5 { ... } else { ... } }   One value per case. Cases right after each other share the block
@@ -870,6 +885,7 @@ typedef enum TypeKind {
     TYPE_ANY,
     TYPE_GENERIC_INSTANCE, // Like TYPE_NAME, but with type arguments e.g List<int>. Is replaced by the instantiated struct in the typing phase
     TYPE_FROM_VALUE,       // eval expr or typeof(expr) where a type is written. Is replaced by that type in the typing phase
+    TYPE_CODE,             // Code or Code<T>: a parameter that takes the code of its argument instead of its value, see TypeCode
 } TypeKind;
 
 typedef enum TypeFlags {
@@ -929,6 +945,14 @@ typedef struct TypePrimitive {
 
 extern TypePrimitive primitive_types[PRIMITIVE_COUNT]; // Defined in ast.c
 Type *primitive_type(PrimitiveKind kind);              // Defined in ast.c
+
+// Code<T> or Code: the type of a parameter that takes the code of its argument, not its value. The function is put in
+// where it is called, and 'insertcode c' puts the code there, so it runs as often as the function wants, with the names
+// of where it was written. c.text is its text and c.type its type. See docs/compile_time.md
+typedef struct TypeCode {
+    Type  head;
+    Type *of;   // T of Code<T>: the argument is checked as a T. NULL for Code: any expression
+} TypeCode;
 
 typedef struct TypePointer {
     Type head;

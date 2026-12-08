@@ -1084,6 +1084,7 @@ static void x64_emit_function(X64Emitter *x, IrFunction *func) {
     x64_layout_frame(x);
 
     if (x->dump) sb_append(&x->listing, "\n");
+    asm_align_text(&x->as, 16);   // A function's address is even: an odd function value is a closure (docs/closures.md)
     x64_place(x, x64_global_symbol(x, func->global));
 
     // Prologue

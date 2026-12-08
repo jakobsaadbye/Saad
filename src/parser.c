@@ -836,11 +836,11 @@ AstFile *parse_file(Parser *parser, char *file_path) {
             prelude->is_prelude = true;
         }
 
-        if (parser->expression_trees_file_path && strcmp(file_path, parser->expression_trees_file_path) == 0) {
-            parser->expression_trees_file = file;
+        if (parser->ast_file_path && strcmp(file_path, parser->ast_file_path) == 0) {
+            parser->ast_file = file;
         }
-        else if (parser->expression_trees_file_path) {
-            ok = generate_and_add_import(parser, "expression_trees", parser->expression_trees_file_path);
+        else if (parser->ast_file_path) {
+            ok = generate_and_add_import(parser, "ast", parser->ast_file_path);
             if (!ok) return NULL;
             prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
             prelude->is_prelude = true;
@@ -2144,7 +2144,9 @@ bool parse_parameter_list(Parser *parser, AstFunctionDefn *func_defn) {
             }
         }
 
+        parser->parsing_parameter_type = true;   // Code or Code<T> is the code parameter type only as the type of a parameter
         AstDeclaration *decl = unnamed ? parse_unnamed_parameter(parser, func_defn->parameters.count) : parse_declaration(parser);
+        parser->parsing_parameter_type = false;
         if (!decl) {
             return false;
         }
@@ -2311,6 +2313,8 @@ TypeFunction *parse_function_signature(Parser *parser) {
 
 Type *parse_type(Parser *parser) {
     Token next = peek_next_token(parser);
+    bool parameter_type = parser->parsing_parameter_type;
+    parser->parsing_parameter_type = false;
 
     if (is_old_type_directive(parser, 0)) {
         report_error_token(parser, LABEL_ERROR, next, "#type(...) is written eval now, e.g buffer: eval pickType(); or Buffer :: eval pickType();");
@@ -2382,6 +2386,33 @@ Type *parse_type(Parser *parser) {
         any->struct_defn     = NULL; // Is added in typechecking
 
         return (Type *)(any);
+    }
+
+    // Code or Code<T>: a parameter that takes the code of its argument, see TypeCode. Elsewhere Code is a name, e.g the
+    // ast.Code of std/prelude/ast.sd
+    if (parameter_type && next.type == TOKEN_LITERAL_IDENTIFIER && strcmp(next.as_value.value.identifier.name, "Code") == 0 && peek_token(parser, 1).type != '.') {
+        eat_token(parser);
+        TypeCode *code = type_alloc(&parser->type_table, sizeof(TypeCode));
+        code->head.head.kind  = AST_TYPE;
+        code->head.head.file  = parser->current_file;
+        code->head.head.start = next.start;
+        code->head.kind       = TYPE_CODE;
+        code->head.size       = 0;
+        if (peek_next_token(parser).type == '<') {
+            eat_token(parser);
+            code->of = parse_type(parser);
+            if (!code->of) return NULL;
+            Token close = peek_next_token(parser);
+            if (close.type == TOKEN_BITWISE_SHIFT_RIGHT && parser->split_shift_right_token == parser->current_token_index + 1) {
+                parser->split_shift_right_token = 0;   // The second > of Code<List<int>>
+                eat_token(parser);
+            } else {
+                expect(parser, close, '>');
+                eat_token(parser);
+            }
+        }
+        code->head.head.end = peek_token(parser, -1).end;
+        return (Type *)code;
     }
 
     if (next.type == TOKEN_STRUCT) return (Type *)parse_anonymous_struct_type(parser);
@@ -3970,6 +4001,7 @@ AstFunctionCall *parse_function_call(Parser *parser, AstExpr *lhs) {
     call->head.head.end   = next.end;
     call->expression      = lhs;
 
+
     return call;
 }
 
@@ -4266,6 +4298,10 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
 
     bool ok = parse_parameter_list(parser, func_defn);
     if (!ok) return NULL;
+    for (int i = 0; i < func_defn->parameters.count; i++) {
+        AstIdentifier *param = ((AstIdentifier **)func_defn->parameters.items)[i];
+        if (param->type && param->type->kind == TYPE_CODE) func_defn->has_code_params = true;   // Copied for each call
+    }
 
     // A method of an interface gets its self after its result: with a body, it is given to the types that implement the
     // interface, and its self is a *Self of the type it is made for

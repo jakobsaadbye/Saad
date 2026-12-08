@@ -2,6 +2,47 @@
 
 What changed in each version of Saad: the language, the compiler, the standard library and the tools. The newest is first.
 
+## Unreleased
+
+* Closures: a lambda can use the locals and parameters of the functions around it, e.g
+  `ages.filter(a => a >= minAge)`. Each one is copied when the lambda is made, and assigning to it in the lambda is an
+  error (capture a pointer to change a variable). The copies are in the frame of the function that made the lambda,
+  so returning such a lambda, giving it to a global or storing it through a pointer is an error. `escape(f)` copies
+  them to an allocator, so the lambda can outlive its function. A function value is still one word, and a lambda with
+  captures can't be given to a C function. See docs/closures.md
+* A generic function whose result is a type parameter takes it from the type wanted of the call, e.g `F` in
+  `return escape(x => x + n);`
+* `Code` parameters: a parameter of type `Code<T>` or `Code` takes the code of its argument instead of its value. The
+  function is put in where it is called, and `insertcode c` puts the code there, where it runs with the names of where
+  it was written, as often as the function wants. `c.text` is its text and `c.type` its type. The code is an
+  expression, e.g `measure("load", loadAssets())` or `orElse(age, defaultAge())`. See docs/compile_time.md
+* A `Code` parameter read as a value is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
+  (`std/prelude/ast.sd`): a struct for each kind of node (`Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
+  `FunctionCall`, and `Expr` for the rest), each with `kind`, `type` and `text`. A member `a.b` and an index `a[i]` are
+  a `BinaryExpr` with the op `.` and `[`, e.g `if c.kind == .binary { b := c as *ast.BinaryExpr; ... }`
+* A lambda given for a `Code<(T) -> U>`, e.g `where(u => u.age >= minAge)`, is an `ast.Function` with `isLambda`, like an expression tree:
+  its parameters are `Identifier`s with their index in `parameter`, a part that doesn't use them is an `ast.Value`
+  whose `value()` computes it when called (with the captures of the lambda), and a struct literal is an
+  `ast.StructLiteral`. The lambda is a closure, so `insertcode c` runs it. The lambda's result binds `U`
+
+* The tree of a `Code` is known while compiling: `c.kind`, `b.op`, `text`, `name`, `type` and `call.args.count` of it
+  and of its parts (e.g `b.left`, `call.args[0]`, and a local `b := c as *ast.BinaryExpr`) are constants. An `if` that
+  compares them with literals checks and compiles only the branch that runs, and one that returns leaves out the rest of
+  its block. `insertcode b.left` puts a part in
+* `assert` is library code: a function with a `Code<bool>` parameter in `std/prelude/assert.sd`, and the compiler's
+  special case for it is gone. It can't be a value anymore (`f := assert;`), and a failing comparison of two constants
+  also says their values
+* A function with `Code` parameters takes arguments by name and default values
+* Expression trees are gone: `Expr<F>`, `ExprNode` and `std/prelude/expression_trees.sd`. dbms takes its lambdas as
+  `Code<F>` and makes SQL of their `ast` trees when the query runs, as before. A lambda given for a `Code<F>` is checked
+  like an expression tree was: a call in it that gives a value and an error is its value, e.g `p.author()` of
+  `p => p.author().name`, and then the lambda can only be read as a tree, not run with `insertcode`. Unlike an `Expr`, a
+  `Code` can't be the type of a variable or returned
+* A method of a generic struct with a `Code` parameter, e.g `where :: (c: Code<(T) -> bool>)` of `Query<T>`, takes `T`
+  from its receiver
+* The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
+  without its type on one side takes the type of the other
+
 ## Update v0.27.0 - 8. Dec 2026
 
 * `extend enum E { ... }` gives constants and static functions to every enum, with `E` the enum. `count`, `names` and

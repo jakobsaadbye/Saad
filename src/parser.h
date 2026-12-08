@@ -34,7 +34,7 @@ typedef struct Parser {
     // imports the layers below it (see docs/standard_library.md):
     //   0  runtime.sd, allocator.sd, thread_blocks.sd, std/c   only std/c and the runtime
     //   1  slices.sd, collections/ (the namespace collections)   and allocator.sd
-    //   2  string.sd, expression_trees.sd, errors.sd           and the collections
+    //   2  string.sd, ast.sd, errors.sd                        and the collections
     //   Every other file imports all of them
     char *runtime_file_path;
     char *allocator_file_path;     // std/prelude/allocator.sd: Allocator, the heap, the allocator of the thread, --check-memory
@@ -47,11 +47,12 @@ typedef struct Parser {
     char *any_file_path;       // std/prelude/any.sd, the methods of any, and what every enum has
     AstFile *any_file;
     char *slices_file_path;    // std/prelude/slices.sd, the methods on slices. Every file but itself imports it
-    char *expression_trees_file_path; // std/prelude/expression_trees.sd, Expr<F> and the functions that build one
-    AstFile *expression_trees_file;   // Every file that imports the collections imports it, but itself
+    bool     parsing_parameter_type;  // The next type parsed is the type of a parameter, where Code is the Code parameter type
+    char    *ast_file_path;      // std/prelude/ast.sd, the nodes of Code, which a Code parameter read as a value is made of
+    AstFile *ast_file;           // Every file that imports the collections imports it, but itself
     char *assert_file_path;  // std/prelude/assert.sd, assert and assertFailed. Imported like errors.sd
     AstFile *assert_file;
-    char *errors_file_path;  // std/prelude/errors.sd, error and the functions that throw. Imported like expression_trees.sd
+    char *errors_file_path;  // std/prelude/errors.sd, error and the functions that throw. Imported like ast.sd
     AstFile *errors_file;
     char *c_bindings_path;     // Absolute path of std/c. The prelude is built on these files, so they don't import it
     char *stdlib_path;         // Absolute path of std, to count its lines apart from the program's

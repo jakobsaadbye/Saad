@@ -269,3 +269,15 @@ allocateCopy :: <T>(value: T, allocator: Allocator = null) -> *T {
     *memory = value;
     return memory;
 }
+
+// A closure that can outlive the function that made it: a copy of its captures in the allocator (currentAllocator()
+// when null). A lambda with captures keeps them in the frame of the function that made it, so it is valid only until
+// that function returns (docs/closures.md). A function without captures is given back as it is
+escape :: <F>(f: F, allocator: Allocator = null) -> F {
+    if (f as *void) as u64 & 1 == 0 { return f; }
+    block := &(f as *u8)[-1];   // The value of a closure is its block + 1
+    size  := (block as *i64)[1];
+    copy  := resizeMemory(allocator, null, 0, size) as *u8;
+    memcpy(copy, block, size);
+    return (&copy[1]) as *void as F;
+}
