@@ -393,6 +393,7 @@ typedef struct AsmItem {
     int      reloc_start;  // The relocations of the instruction, in the pending list
     int      reloc_count;
     int      line;
+    int      align;        // Padding to this alignment, e.g before a function, whose address must be even (docs/closures.md)
 } AsmItem;
 
 typedef struct AsmEncoder {
@@ -949,7 +950,7 @@ static bool asm_emit(Assembler *as, AsmOp op, int cc, AsmOperand *ops, int n) {
     // Instructions after each other are one item, until a jump or a label: only those need items of their own, as the
     // jumps are sized and the labels placed in asm_layout, which goes over the items several times
     AsmItem *last = as->item_count > 0 ? &as->items[as->item_count - 1] : NULL;
-    if (last && !last->is_jump && as->label_before_item != as->item_count) {
+    if (last && !last->is_jump && !last->align && as->label_before_item != as->item_count) {
         last->size        += e.size;
         last->reloc_count += e.reloc_count;
     } else {
@@ -957,6 +958,11 @@ static bool asm_emit(Assembler *as, AsmOp op, int cc, AsmOperand *ops, int n) {
     }
     asm_put(&as->item_bytes, e.bytes, e.size);
     return true;
+}
+
+// Pads the text to the alignment, with int3
+static void asm_align_text(Assembler *as, int align) {
+    asm_add_item(as, (AsmItem){ .start = as->item_bytes.size, .condition = -1, .align = align });
 }
 
 // Gives the jumps their sizes, starting short and making the ones that don't reach long until nothing changes
@@ -969,6 +975,7 @@ static void asm_layout(Assembler *as, int *offsets) {
             AsmItem *item = &as->items[i];
             offsets[i] = offset;
             if (item->is_jump) item->size = item->is_short ? 2 : (item->condition < 0 ? 5 : 6);
+            if (item->align)   item->size = (item->align - offset % item->align) % item->align;
             offset += item->size;
         }
         offsets[as->item_count] = offset;
@@ -1008,6 +1015,10 @@ static bool asm_finish_text(Assembler *as) {
                 int32_t d = (int32_t)displacement;
                 asm_put(text, &d, 4);
             }
+            continue;
+        }
+        if (item->align) {
+            for (int b = 0; b < item->size; b++) asm_put_byte(text, 0xCC);
             continue;
         }
         int start = text->size;

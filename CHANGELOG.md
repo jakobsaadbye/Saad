@@ -4,6 +4,14 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* Closures: a lambda can use the locals and parameters of the functions around it, e.g
+  `ages.filter(a => a >= minAge)`. Each one is copied when the lambda is made, and assigning to it in the lambda is an
+  error (capture a pointer to change a variable). The copies are in the frame of the function that made the lambda,
+  so returning such a lambda, giving it to a global or storing it through a pointer is an error. `escape(f)` copies
+  them to an allocator, so the lambda can outlive its function. A function value is still one word, and a lambda with
+  captures can't be given to a C function. See docs/closures.md
+* A generic function whose result is a type parameter takes it from the type wanted of the call, e.g `F` in
+  `return escape(x => x + n);`
 * `Code` parameters: a parameter of type `Code<T>` or `Code` takes the code of its argument instead of its value. The
   function is put in where it is called, and `insertcode c` puts the code there, where it runs with the names of where
   it was written, as often as the function wants. `c.text` is its text and `c.type` its type. The code is an

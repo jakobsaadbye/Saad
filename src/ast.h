@@ -268,6 +268,7 @@ typedef struct AstIdentifier {
     AstBlock       *scope; // The scope this identifier was declared in
     AstDeclaration *decl; // The declaration it belongs to
 
+    bool           holds_frame_closure;   // A local that was given a lambda with captures, which can't leave the function (docs/closures.md)
     AstExpr       *code;   // Of a parameter of type Code, in the copy of the function made for a call: the code of its
                            // argument, checked where it was written
     AstBlock      *code_scope;   // ... and the scope and file where it was written, where the values of a lambda in it are made
@@ -474,6 +475,8 @@ typedef struct AstFunctionDefn {
 
     // Misc. stuff
     AstFunctionDefn *parent_function;
+    DynamicArray     captures;   // Of a lambda: the locals of the functions around it that it uses (AstIdentifier *), copied
+                                 // when it is made. See docs/closures.md
 
     // Parser specific stuff
     bool            parser_is_inside_parameter_list;

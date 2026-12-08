@@ -101,6 +101,7 @@ typedef struct Lowerer {
     AstFunctionDefn *ast_func;
     int              scope;     // The lexical scope of the instructions, an index of func->scopes
     PtrMap           locals;          // AstIdentifier* -> slot index
+    int              captures_vreg;   // Of a lambda with captures: its block of captures, the hidden last parameter, else IR_NO_VREG
     IrArray(LoopTargets) loops;
     IrArray(Ast *)   defers;          // The deferred statements of the blocks that are being lowered, innermost last
     IrArray(TryTarget) tries;         // The try blocks that are being lowered, innermost last
@@ -1595,6 +1596,76 @@ static IrAddr global_variable_addr(Lowerer *L, AstIdentifier *ident) {
     return global_variable_addr_of(L, ident, false);
 }
 
+//////////////////////////////////////////////////////////////////////////////////////////
+// Closures (docs/closures.md)
+//
+// A lambda with captures is a block in the frame of the function that makes it:
+//
+//     [function: ptr] [size: i64] [capture 0] [capture 1] ...
+//
+// and its value is the address of the block + 1. A plain function's value is its address, which is even, so a call
+// through a function value calls the function of the block with the block as a hidden last argument when the value is odd
+//////////////////////////////////////////////////////////////////////////////////////////
+
+// The offset of capture 'index' in the block, or the size of the block when index is the count of the captures
+static int capture_offset(AstFunctionDefn *lambda, int index) {
+    int offset = 16;
+    for (int i = 0; i < lambda->captures.count; i++) {
+        Type *type = ((AstIdentifier **) lambda->captures.items)[i]->type;
+        int align = type_alignment(type);
+        if (align > 1) offset = (offset + align - 1) / align * align;
+        if (i == index) return offset;
+        offset += type_storage_size(type);
+    }
+    return (offset + 7) / 8 * 8;
+}
+
+static int capture_index(AstFunctionDefn *lambda, AstIdentifier *ident) {
+    if (lambda == NULL) return -1;
+    for (int i = 0; i < lambda->captures.count; i++) {
+        AstIdentifier *capture = ((AstIdentifier **) lambda->captures.items)[i];
+        if (capture == ident || resolve_override(capture) == ident) return i;
+    }
+    return -1;
+}
+
+// A local of the function, or a capture of the lambda that is lowered
+static Value local_place(Lowerer *L, AstIdentifier *ident, Ast *site) {
+    int capture = L->captures_vreg != IR_NO_VREG ? capture_index(L->ast_func, ident) : -1;
+    if (capture >= 0) return value_place(addr_vreg(L->captures_vreg, capture_offset(L->ast_func, capture)), ident->type);
+
+    int slot = local_slot(L, ident);
+    if (slot < 0) {
+        if (ident->type && ident->type->kind == TYPE_FUNCTION) {
+            return function_address(L, ((TypeFunction *) ident->type)->node, ident->type);
+        }
+        lower_fail(L, site, "Compiler Error: No storage for identifier '%s' (globals are not supported yet)", ident->name);
+    }
+    return value_place(addr_slot(slot, 0), ident->type);
+}
+
+// The value of a lambda with captures: its block, filled with copies of the captures
+static Value closure_value(Lowerer *L, AstFunctionDefn *lambda, Type *type) {
+    int size = capture_offset(lambda, lambda->captures.count);
+    int align = 8;
+    for (int i = 0; i < lambda->captures.count; i++) {
+        int a = type_alignment(((AstIdentifier **) lambda->captures.items)[i]->type);
+        if (a > align) align = a;
+    }
+    int slot = ir_new_slot(L->func, size, align, "captures");
+    emit_store(L, IR_PTR, addr_slot(slot, 0), emit_global_addr(L, function_global(L, lambda)));
+    emit_store(L, IR_I64, addr_slot(slot, 8), emit_const(L, IR_I64, size));
+    for (int i = 0; i < lambda->captures.count; i++) {
+        AstIdentifier *capture = resolve_override(((AstIdentifier **) lambda->captures.items)[i]);
+        Value from = local_place(L, capture, (Ast *) lambda);
+        IrAddr to = addr_slot(slot, capture_offset(lambda, i));
+        if (type_is_aggregate(capture->type)) copy_aggregate(L, to, from, capture->type->size);
+        else emit_store(L, ir_type_of(capture->type), to, value_to_scalar(L, from));
+    }
+    int tagged = emit_ptr_add(L, emit_slot_addr(L, slot), emit_const(L, IR_I64, 1));
+    return value_scalar(tagged, type);
+}
+
 static Value lower_identifier(Lowerer *L, AstLiteral *lit) {
     AstIdentifier *ident = lit->as.value.identifier.resolved_identifier;
     if (ident == NULL) lower_fail(L, (Ast *) lit, "Compiler Error: Unresolved identifier");
@@ -1609,14 +1680,7 @@ static Value lower_identifier(Lowerer *L, AstLiteral *lit) {
         return value_place(global_variable_addr(L, declared), declared->type);
     }
 
-    int slot = local_slot(L, ident);
-    if (slot < 0) {
-        if (ident->type && ident->type->kind == TYPE_FUNCTION) {
-            return function_address(L, ((TypeFunction *) ident->type)->node, ident->type);
-        }
-        lower_fail(L, (Ast *) lit, "Compiler Error: No storage for identifier '%s' (globals are not supported yet)", ident->name);
-    }
-    return value_place(addr_slot(slot, 0), ident->type);
+    return local_place(L, ident, (Ast *) lit);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -2772,7 +2836,7 @@ static bool call_is_direct(AstFunctionCall *call) {
     if (call->is_method_call) return true;
 
     AstExpr *expr = call->expression;
-    if (expr->head.kind == AST_FUNCTION_DEFN) return true;
+    if (expr->head.kind == AST_FUNCTION_DEFN) return ((AstFunctionDefn *) expr)->captures.count == 0;   // A closure is called through its value
 
     AstIdentifier *ident = NULL;
     if (expr->head.kind == AST_LITERAL && ((AstLiteral *) expr)->kind == LITERAL_IDENTIFIER) {
@@ -2871,6 +2935,8 @@ static Value lower_call(Lowerer *L, AstFunctionCall *call, int *ret_slots, int m
         callee_kind = IR_CALLEE_VREG;
         callee = value_to_scalar(L, lower_expr(L, call->expression));
     }
+    // A function value of the program can be a closure, see closure_value
+    bool maybe_closure = callee_kind == IR_CALLEE_VREG && interface_value == IR_NO_VREG && !is_c;
 
     int ret_count = func_defn->lowered_return_params.count;
     int arg_count = call->lowered_arguments.count;
@@ -2923,7 +2989,35 @@ static Value lower_call(Lowerer *L, AstFunctionCall *call, int *ret_slots, int m
         call_add_arg(ir_call, value, is_vararg);
     }
 
-    int result = emit_call(L, ir_call);
+    int result;
+    if (maybe_closure) {
+        int bits = emit_unop(L, IR_BITCAST, IR_I64, callee);
+        int tag  = emit_binop(L, IR_AND, IR_I64, bits, emit_const(L, IR_I64, 1));
+        int is_closure = emit_cmp(L, IR_ICMP, IR_CMP_NE, IR_I64, tag, emit_const(L, IR_I64, 0));
+        int result_slot = ir_new_slot(L->func, 4, 4, "call result");
+        IrBlock *closure_block = create_block(L, "closure call");
+        IrBlock *plain_block   = create_block(L, "plain call");
+        IrBlock *done_block    = create_block(L, "after call");
+        terminate_br(L, is_closure, closure_block, plain_block);
+
+        set_block(L, closure_block);
+        int block    = emit_ptr_add(L, callee, emit_const(L, IR_I64, -1));
+        int function = emit_load(L, IR_PTR, addr_vreg(block, 0));
+        IrCall *closure_call = new_call(L, IR_CALLEE_VREG, function, ir_call->return_type, ir_call->arg_count + 1);
+        for (int i = 0; i < ir_call->arg_count; i++) call_add_arg(closure_call, ir_call->args[i], ir_call->arg_is_vararg[i]);
+        call_add_arg(closure_call, block, false);
+        emit_store(L, IR_I32, addr_slot(result_slot, 0), emit_call(L, closure_call));
+        terminate_jmp(L, done_block);
+
+        set_block(L, plain_block);
+        emit_store(L, IR_I32, addr_slot(result_slot, 0), emit_call(L, ir_call));
+        terminate_jmp(L, done_block);
+
+        set_block(L, done_block);
+        result = emit_load(L, IR_I32, addr_slot(result_slot, 0));
+    } else {
+        result = emit_call(L, ir_call);
+    }
 
     // An error that the callee threw goes on, and so does the error result that isn't taken, e.g of 'x := f();'
     if (!is_c) {
@@ -2976,6 +3070,7 @@ static Value lower_expr(Lowerer *L, AstExpr *expr) {
     case AST_FUNCTION_CALL:
         return lower_call(L, (AstFunctionCall *) expr, NULL, 0);
     case AST_FUNCTION_DEFN:
+        if (((AstFunctionDefn *) expr)->captures.count > 0) return closure_value(L, (AstFunctionDefn *) expr, expr->type);
         return function_address(L, (AstFunctionDefn *) expr, expr->type);
     case AST_MEMBER_ACCESS:
         return lower_member_access(L, (AstMemberAccess *) expr);
@@ -4198,6 +4293,13 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
             if (type->size > 16) func->copies_big_params = true;
             break;
         }
+    }
+
+    // The block of the captures of a lambda, see closure_value
+    L->captures_vreg = IR_NO_VREG;
+    if (func_defn->captures.count > 0) {
+        L->captures_vreg = ir_new_vreg(func, IR_PTR);
+        ir_array_push(func->params, L->captures_vreg);
     }
 
     lower_block(L, func_defn->body);

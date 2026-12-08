@@ -1,0 +1,6 @@
+// expect-error: 'n' is a copy in the lambda, it can't be assigned
+main :: () {
+    n := 1;
+    f := () { n += 1; };
+    f();
+}

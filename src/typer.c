@@ -38,6 +38,7 @@ typedef struct Typer {
     int array_literal_depth;
 
     int  generic_depth;               // How many generic function instances are currently being checked inside each other
+    Type *call_result_type;           // The type wanted of the result of the call that is checked, e.g of escape(x => x + n), or NULL
     bool tree_as_ast;                 // tree_of makes the ast.Code of a lambda that is code, with the functions of std/prelude/ast.sd
     bool generic_depth_limit_reached; // Set when generic_depth hits GENERIC_DEPTH_LIMIT, so that the error is not followed by a note for every level
     bool checking_callee;             // Set while checking the function expression of a call. Generic functions may only be used as a callee
@@ -126,6 +127,10 @@ bool is_untyped_type(Type *type);
 bool is_untyped_literal(AstExpr *expr);
 bool is_literal_identifier(AstExpr *expr);
 bool is_non_constant_identifier_found_inside_current_function(Typer *typer, AstIdentifier *ident);
+static bool is_frame_closure(Typer *typer, AstExpr *expr);
+static bool check_closures_for_c(Typer *typer, AstFunctionCall *call);
+static AstIdentifier *place_variable(Typer *typer, AstExpr *place);
+static bool check_not_capture(Typer *typer, AstExpr *place);
 void statically_cast_literal(AstLiteral *untyped_literal, Type *cast_into);
 void reserve_local_storage(AstFunctionDefn *func_defn, int size);
 void reserve_temporary_storage(AstFunctionDefn *func_defn, int size);
@@ -2354,6 +2359,19 @@ static bool check_short_lambda_argument(Typer *typer, AstFunctionDefn *generic, 
         wanted = ((Type **)((TypeGenericInstance *)wanted)->type_args.items)[0]; // Expr<(T) -> bool> is checked like (T) -> bool
         lambda->is_expression_tree = true;
     }
+    // A parameter of a type parameter, e.g f: F, is the function type that it is bound to, or the lambda gives it its type
+    // when it needs none, e.g () => i * 10
+    if (wanted->kind == TYPE_NAME) {
+        int index = type_param_index(generic->type_params, wanted->name);
+        if (index >= 0 && bindings[index].kind == BINDING_TYPED && bindings[index].type->kind == TYPE_FUNCTION) {
+            wanted = bindings[index].type;
+        } else if (index >= 0 && bindings[index].kind == BINDING_NONE && lambda->parameters.count == 0) {
+            Type *lambda_type = check_short_lambda(typer, lambda, NULL, 0, NULL);
+            if (!lambda_type) return false;
+            bindings[index] = (TypeBinding){ lambda_type, BINDING_TYPED, (Ast *)lambda };
+            return true;
+        }
+    }
     if (wanted->kind != TYPE_FUNCTION) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)lambda, "A lambda is given for the parameter '%s' of '%s', which is of type %s", param->name, generic->identifier->name, text_bold(type_to_str(param->type)));
         return false;
@@ -2400,6 +2418,8 @@ AstFunctionDefn *instantiate_generic_function_call(Typer *typer, AstFunctionCall
 
     TypeBinding *bindings = calloc(generic->type_params.count, sizeof(TypeBinding));
     bool        *explicit = calloc(generic->type_params.count, sizeof(bool));
+    Type *wanted_result = typer->call_result_type;   // e.g the type of a variable the result is assigned to
+    typer->call_result_type = NULL;
 
     // The type arguments given at the call e.g max<f64>(a, b). For a method they are the method's own type parameters, the
     // ones that its receiver doesn't decide e.g the U of 'map :: method <T, U>(xs: []T, f: (T) -> U) -> [..]U'
@@ -2521,6 +2541,14 @@ AstFunctionDefn *instantiate_generic_function_call(Typer *typer, AstFunctionCall
 
         bool unified = unify_types(typer, generic, bindings, param->type, arg_type, arg->value, param);
         if (!unified) return NULL;
+    }
+
+    // A result of a type parameter that nothing bound takes the type that is wanted of the call, which can give a lambda its
+    // types, e.g the F of escape :: <F>(f: F) -> F in 'return escape(x => x + n);'
+    if (wanted_result && !is_untyped_type(wanted_result) && generic->return_types.count == 1) {
+        Type *result = ((Type **)generic->return_types.items)[0];
+        int index = result->kind == TYPE_NAME ? type_param_index(generic->type_params, result->name) : -1;
+        if (index >= 0 && bindings[index].kind == BINDING_NONE) bindings[index] = (TypeBinding){ wanted_result, BINDING_TYPED, (Ast *)call };
     }
 
     for (int i = 0; i < lambdas.count; i++) {
@@ -4458,6 +4486,8 @@ bool check_assignment(Typer *typer, AstAssignment *assign) {
     Type *lhs_type  = check_expression(typer, assign->lhs, NULL);
     typer->plain_assignment_target = false;
     if (!lhs_type) return false;
+
+    if (!check_not_capture(typer, assign->lhs)) return false;
 
     if (assign->lhs->replacement && assign->lhs->replacement->head.kind == AST_OPTIONAL_CHAIN) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)assign->lhs, "Can't assign through ?., as there may be nothing to assign to");
@@ -6547,6 +6577,76 @@ bool check_if(Typer *typer, AstIf *ast_if) {
     return true;
 }
 
+
+// A C function takes a function pointer, which can't be a closure: C can't pass its captures (docs/closures.md)
+static bool check_closures_for_c(Typer *typer, AstFunctionCall *call) {
+    AstFunctionDefn *callee = call->func_defn;
+    if (!callee || !(callee->is_extern || callee->calling_convention == CALLING_CONV_MSVC)) return true;
+    for (int i = 0; i < call->arguments.count; i++) {
+        AstExpr *value = ((AstArgument **)call->arguments.items)[i]->value;
+        if (!is_frame_closure(typer, value)) continue;
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)value, "This lambda captures variables, which a C function can't take");
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "Pass the state through the argument that the C function gives the callback, e.g a *void");
+        return false;
+    }
+    return true;
+}
+
+// Closures keep their captures in the frame of the function that made them (docs/closures.md). A lambda with captures, or
+// a local that was given one, can't leave the function, unless escape() copies its captures
+static AstIdentifier *closure_local(Typer *typer, AstExpr *expr) {
+    if (!is_literal_identifier(expr)) return NULL;
+    AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)expr)->as.value.identifier.name);
+    return ident && ident->holds_frame_closure ? ident : NULL;
+}
+
+static bool is_frame_closure(Typer *typer, AstExpr *expr) {
+    if (expr == NULL) return false;
+    if (expr->head.kind == AST_FUNCTION_DEFN) return ((AstFunctionDefn *)expr)->captures.count > 0;
+    return closure_local(typer, expr) != NULL;
+}
+
+static void report_frame_closure(Typer *typer, AstExpr *expr, const char *where) {
+    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)expr, "This lambda captures variables, and can't %s, as its captures are in the frame of this function", where);
+    report_error_ast(typer->parser, LABEL_HINT, NULL, "Copy its captures with escape(...), e.g escape(x => x + n)");
+}
+
+static bool check_closure_declaration(Typer *typer, AstDeclaration *decl) {
+    if (decl->flags & DECLARATION_CONSTANT) return true;
+    for (int i = 0; i < decl->idents.count && i < decl->values.count; i++) {
+        AstIdentifier *ident = ((AstIdentifier **)decl->idents.items)[i];
+        AstExpr *value = ((AstExpr **)decl->values.items)[i];
+        if (!is_frame_closure(typer, value)) continue;
+        if (ident->flags & IDENTIFIER_IS_GLOBAL) { report_frame_closure(typer, value, "be the value of a global"); return false; }
+        ident->holds_frame_closure = true;
+    }
+    return true;
+}
+
+static bool check_closure_assignment(Typer *typer, AstAssignment *assign) {
+    if (!is_frame_closure(typer, assign->expr)) return true;
+    AstExpr *place = assign->lhs->replacement ? assign->lhs->replacement : assign->lhs;
+    if (is_literal_identifier(place)) {
+        AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)place)->as.value.identifier.name);
+        AstIdentifier *declared = ident && ident->imported_from ? ident->imported_from : ident;
+        if (declared && (declared->flags & IDENTIFIER_IS_GLOBAL)) { report_frame_closure(typer, assign->expr, "be stored in a global"); return false; }
+        if (ident) ident->holds_frame_closure = true;
+        return true;
+    }
+    // A place in memory through a pointer, e.g button.onClick = () => ..., can outlive the function
+    if (place_variable(typer, place) == NULL) { report_frame_closure(typer, assign->expr, "be stored through a pointer"); return false; }
+    return true;
+}
+
+static bool check_closure_return(Typer *typer, AstReturn *ast_return) {
+    for (int i = 0; i < ast_return->values.count; i++) {
+        AstExpr *value = ((AstExpr **)ast_return->values.items)[i];
+        // The expression of a short lambda is its own return, which is fine: what it returns isn't the lambda itself
+        if (is_frame_closure(typer, value)) { report_frame_closure(typer, value, "be returned"); return false; }
+    }
+    return true;
+}
+
 bool check_statement(Typer *typer, Ast *stmt) {
 
     // When doing sizing of a function, we sometimes reserve temporary space for array literals
@@ -6562,8 +6662,8 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_IMPORT:            return check_import(typer, (AstImport *)(stmt));
     case AST_EXTERN:            return check_extern(typer, (AstExtern *)(stmt));
     case AST_BLOCK:             return check_block(typer, (AstBlock *)(stmt));
-    case AST_DECLARATION:       return check_declaration(typer, (AstDeclaration *)(stmt));
-    case AST_ASSIGNMENT:        return check_assignment(typer, (AstAssignment *)(stmt));
+    case AST_DECLARATION:       return check_declaration(typer, (AstDeclaration *)(stmt)) && check_closure_declaration(typer, (AstDeclaration *)(stmt));
+    case AST_ASSIGNMENT:        return check_assignment(typer, (AstAssignment *)(stmt)) && check_closure_assignment(typer, (AstAssignment *)(stmt));
     case AST_STRUCT:            return check_struct_statement(typer, (AstStruct *)(stmt));
     case AST_ENUM:              return check_enum_defn(typer, (AstEnum *)stmt);
     case AST_FOR:               return check_for(typer, (AstFor *)(stmt));
@@ -6572,7 +6672,7 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_EXPR_STMT:         return check_expr_stmt(typer, (AstExprStmt *)(stmt));
     case AST_RUN:               return check_run(typer, (AstRun *)(stmt)) != NULL; // eval ... at the top of a file
     case AST_INSERT:            return check_insert(typer, (AstInsert *)(stmt), NULL) != NULL;
-    case AST_RETURN:            return check_return(typer, (AstReturn *)(stmt));
+    case AST_RETURN:            return check_return(typer, (AstReturn *)(stmt)) && check_closure_return(typer, (AstReturn *)(stmt));
     case AST_DEFER:             return check_defer(typer, (AstDefer *)(stmt));
     case AST_TRY:               return check_try(typer, (AstTry *)(stmt));
     case AST_THROW:             return check_throw(typer, (AstThrow *)(stmt));
@@ -9972,7 +10072,12 @@ Type *check_expression(Typer *typer, AstExpr *expr, Type *ctx_type) {
         ((AstCast *)expr)->with_ok = wants_all_results;   // c, ok := s as *Circle
         result = check_cast(typer, (AstCast *)(expr), ctx_type);
     }
-    else if (expr->head.kind == AST_FUNCTION_CALL)  result = check_function_call(typer, (AstFunctionCall *)(expr));
+    else if (expr->head.kind == AST_FUNCTION_CALL) {
+        typer->call_result_type = ctx_type;
+        result = check_function_call(typer, (AstFunctionCall *)(expr));
+        typer->call_result_type = NULL;
+        if (result && !check_closures_for_c(typer, (AstFunctionCall *)expr)) return NULL;
+    }
     else if (expr->head.kind == AST_RUN)            result = check_run(typer, (AstRun *)(expr));
     else if (expr->head.kind == AST_TYPE_VALUE)     result = check_type_value(typer, (AstTypeValue *)(expr));
     else if (expr->head.kind == AST_INSERT)         result = check_insert(typer, (AstInsert *)(expr), ctx_type);
@@ -13349,21 +13454,70 @@ Type *check_cast(Typer *typer, AstCast *cast, Type *ctx_type) {
     return wanted_type;
 }
 
+static bool is_capture_of(AstFunctionDefn *lambda, AstIdentifier *ident) {
+    for (int i = 0; i < lambda->captures.count; i++) {
+        if (((AstIdentifier **)lambda->captures.items)[i] == ident) return true;
+    }
+    return false;
+}
+
+static void add_capture(AstFunctionDefn *lambda, AstIdentifier *ident) {
+    if (is_capture_of(lambda, ident)) return;
+    if (lambda->captures.items == NULL) lambda->captures = da_init(2, sizeof(AstIdentifier *));
+    da_append(&lambda->captures, ident);
+}
+
 bool is_non_constant_identifier_found_inside_current_function(Typer *typer, AstIdentifier *ident) {
     AstIdentifier *declared = ident->imported_from ? ident->imported_from : ident;
     if (declared->flags & IDENTIFIER_IS_GLOBAL) return true;
+    if (ident->flags & IDENTIFIER_IS_CONSTANT) return true;
 
-    // A lambda for an Expr<F> can use the variables of the functions around it, as their values are put in the tree
+    AstFunctionDefn *home = ident->scope ? ident->scope->enclosing_function : NULL;
     AstFunctionDefn *current = typer->enclosing_function;
-    while (current && current->is_expression_tree && current != ident->scope->enclosing_function) current = current->parent_function;
+    if (current == NULL || current == home) return true;
 
-    if (!(ident->flags & IDENTIFIER_IS_CONSTANT) 
-    && current && current != ident->scope->enclosing_function) 
-    {
-        return false;
+    // A lambda can use the locals of the functions around it: each lambda between them captures a copy (docs/closures.md).
+    // A lambda for an Expr<F> doesn't capture, as the values are put in its tree
+    AstFunctionDefn *lambda = current;
+    while (lambda && lambda != home) {
+        if (!lambda->is_lambda) return false;   // A function declared with :: in a function doesn't capture
+        lambda = lambda->parent_function;
     }
-
+    if (lambda != home) return false;
+    for (lambda = current; lambda != home; lambda = lambda->parent_function) {
+        if (!lambda->is_expression_tree) add_capture(lambda, ident);
+    }
     return true;
+}
+
+// The local that a place is part of, e.g p of p.x = 1 of a struct p, or NULL when it is through a pointer
+static AstIdentifier *place_variable(Typer *typer, AstExpr *place) {
+    while (true) {
+        if (place->head.kind == AST_MEMBER_ACCESS) {
+            AstExpr *left = ((AstMemberAccess *)place)->left;
+            if (!left->type || left->type->kind == TYPE_POINTER) return NULL;
+            place = left;
+        } else if (place->head.kind == AST_ARRAY_ACCESS) {
+            AstExpr *left = ((AstArrayAccess *)place)->left;
+            if (!left->type || left->type->kind != TYPE_ARRAY || ((TypeArray *)left->type)->array_kind != ARRAY_FIXED) return NULL;
+            place = left;
+        } else {
+            break;
+        }
+    }
+    if (!is_literal_identifier(place)) return NULL;
+    return lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)place)->as.value.identifier.name);
+}
+
+// An assignment to a capture of the lambda, which is a copy, is an error
+static bool check_not_capture(Typer *typer, AstExpr *place) {
+    AstFunctionDefn *lambda = typer->enclosing_function;
+    if (!lambda || lambda->captures.count == 0) return true;
+    AstIdentifier *variable = place_variable(typer, place);
+    if (!variable || !is_capture_of(lambda, variable)) return true;
+    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)place, "'%s' is a copy in the lambda, it can't be assigned", variable->name);
+    report_error_ast(typer->parser, LABEL_HINT, NULL, "To change the variable, capture a pointer to it, e.g p := &%s; and assign *p", variable->name);
+    return false;
 }
 
 Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
@@ -13503,8 +13657,8 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
 
         if (!is_non_constant_identifier_found_inside_current_function(typer, ident)) {
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)literal, "Undeclared identifier '%s'", ident->name);
-            if (typer->enclosing_function->is_short_lambda) {
-                report_error_ast(typer->parser, LABEL_NOTE, (Ast *)typer->enclosing_function, "A lambda can't use the variables of the function around it, only its parameters, constants and globals");
+            if (typer->enclosing_function->is_lambda) {
+                report_error_ast(typer->parser, LABEL_NOTE, (Ast *)typer->enclosing_function, "A lambda can only use the variables of the functions around it through lambdas, not through a function declared with ::");
             } else {
                 report_error_ast(typer->parser, LABEL_NOTE, (Ast *)typer->enclosing_function, "If you intended to use identifier '%s' inside this function then specify it as a parameter", ident->name, typer->enclosing_function->identifier->name);
             }

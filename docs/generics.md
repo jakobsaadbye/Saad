@@ -95,8 +95,10 @@ answer := () => 42;                                 // no parameters, so nothing
   (`check_short_lambda_argument()`). Its parameter types are the types as written (e.g `(T) -> U`) with the type
   parameters that the other arguments bound put in (`bound_param_type()`), and the type of the checked lambda then
   binds the rest through `unify_types()`, e.g the `U` of `map`. A parameter type that isn't known is an error.
-* Like other lambdas, it can use its parameters, constants and globals, but not the variables of the function
-  around it: there are no closures.
+* Like other lambdas, it can use the variables of the functions around it, as copies (see `docs/closures.md`).
+* A parameter of a type parameter, e.g `f: F` of `escape :: <F>(f: F) -> F`, takes its function type from the type
+  wanted of the call's result, e.g the return type in `return escape(x => x + n);`, or from a lambda without
+  parameters, e.g `escape(() => i)`.
 
 ## Methods
 

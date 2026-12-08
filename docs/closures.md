@@ -1,6 +1,7 @@
 # Closures
 
-**Status:** a design, nothing of it is built yet. It comes before the new dbms (see "Order" at the end).
+**Status:** closures are built (step 1 of "Order" at the end), with the captures in the frame (way A below). The
+parts about `Code` and dbms are a design.
 
 A lambda can use the locals of the function around it. It gets a copy of each one it uses, made when the lambda is
 made:
@@ -13,10 +14,9 @@ scale := 2.5;
 scaled := points.map(p => Point{p.x * scale, p.y * scale});
 ```
 
-Today a lambda can only use its parameters, constants and globals, and `minAge` above is an error ("A lambda can't use
-the variables of the function around it"). Only the lambda of an expression tree can, and only because the compiler
-puts the values in the tree. Closures make that one rule for every lambda, so a library like dbms needs nothing of
-its own from the compiler (see "Code and dbms").
+Before closures a lambda could only use its parameters, constants and globals. Only the lambda of an expression tree
+could use more, because the compiler put the values in the tree. Closures make that one rule for every lambda, so a
+library like dbms needs nothing of its own from the compiler (see "Code and dbms").
 
 ## The rules
 
@@ -34,13 +34,14 @@ its own from the compiler (see "Code and dbms").
   g := () -> int { n += 1; return n; };   // error: 'n' is a copy in the lambda, it can't be assigned
   ```
 
-  To share a variable, capture a pointer to it: `p := &n; g := () { p.* += 1; };`.
+  To share a variable, capture a pointer to it: `p := &n; g := () { *p += 1; };`.
 * A copy is like an assignment: a struct is copied, a `[..]T` or a string copies its header and shares its memory,
   as `b := a` does.
-* A lambda in a loop captures the values of that turn:
+* A lambda in a loop captures the values of that turn. To keep each one after the turn, `escape` it (see "Where the
+  captures live"), as the block of captures of a lambda is made again in each turn:
 
   ```odin
-  for i in 0..3 { callbacks.add(() => i); }   // 0, 1 and 2, not 3, 3 and 3
+  for i in 0..3 { callbacks.add(escape(() => i)); }   // 0, 1 and 2
   ```
 * A lambda in a lambda can capture the captures and parameters of the lambdas around it, e.g
   `teams.filter(t => t.members.some(m => m.age >= minAge))`.
@@ -51,27 +52,27 @@ its own from the compiler (see "Code and dbms").
 
 ## What a function value is
 
-A value of a function type, e.g `(T) -> bool`, is two words: the function, and a pointer to its captures:
+A value of a function type, e.g `(T) -> bool`, is one word, as before:
 
-```
-Function value          Captures (a block made when the lambda is made)
-+----------+--------+   +------+---------+-----------+
-| function | ------------>| size | minAge  | scale ... |
-+----------+--------+   +------+---------+-----------+
-```
+* A plain function, and a lambda without captures, is the address of the function.
+* A lambda with captures is the address of its block of captures + 1. The block is:
 
-* For a plain function, and a lambda without captures, the captures pointer is `null`.
-* A closure's function takes the captures as a hidden first parameter. A call of a function value calls
-  `function(captures, args...)` when `captures` isn't null, and `function(args...)` when it is. So a plain function
-  can be given for any function type, and needs no change.
-* The block starts with its size, so it can be copied without knowing what's in it (see "Where the captures live").
-* `sizeof((int) -> int)` is 16. A struct with a member of a function type grows by 8 bytes for each one.
+  ```
+  +----------+--------+-----------+-----------+
+  | function | size   | capture 0 | capture 1 | ...
+  +----------+--------+-----------+-----------+
+  ```
+
+* A function's address is even (the compiler aligns each function), so the lowest bit says which it is. A call through
+  a function value checks it: an odd value calls the function of the block, with the block as a hidden last argument,
+  and an even one calls the function as before. So a plain function can be given for any function type, and a struct
+  with a member of a function type keeps its size.
+* The block has its size, so `escape` can copy it without knowing what's in it.
 
 ### C
 
-A function type in an `extern` block, and in a struct of one, is a C function pointer: one word, no captures, as
-today. A plain function or a lambda without captures can be given there. A lambda with captures is an error, as C
-can't pass them:
+A C function takes a plain function pointer. A plain function or a lambda without captures can be given to one. A lambda
+with captures is an error, as C can't pass them:
 
 ```odin
 pthread_create(&id, null, worker, &job);         // fine: worker is a plain function
@@ -82,23 +83,23 @@ The `argument: *void` of a C callback is how C passes state.
 
 ## Where the captures live
 
-This is the main decision. Two ways:
+Two ways were weighed, and A is built:
 
 **A. In the frame of the function that makes the lambda.** The block is a hidden local, so making a closure allocates
 nothing. It is valid until that function returns. That covers most uses: `map`, `filter`, `sortBy`, `find`, a
 query, a callback used while the function runs.
 
-* A lambda with captures that leaves its function is an error where the compiler sees it: `return` of it, assigning it
-  to a global, to a member through a pointer, or adding it to a collection that isn't local.
+* A lambda with captures that leaves its function is an error where the compiler sees it: `return` of it (or of a local
+  that was given one), giving it to a global, or storing it through a pointer, e.g `button.onClick = () => n`.
 * To keep a closure for longer, copy its captures to an allocator: `kept := escape(f)` (to `currentAllocator()`) or
-  `escape(f, allocator)`. Then the closure is valid as long as that memory is. `free(kept)` frees it.
+  `escape(f, allocator)`, in `std/prelude/allocator.sd`. Then the closure is valid as long as that memory is.
 * A function that keeps a function value it was given, e.g `onClick(handler)`, has to `escape` it. It can't know
   whether the value has captures, so `escape` of one without captures returns it as it is.
 
 **B. Always in `currentAllocator()`.** It's simpler to use, as every closure can be kept. But every `filter(u => u.age
 >= minAge)` allocates, the memory has no owner, and `--check-memory` reports each one as a leak unless an arena is used.
 
-**I suggest A.** It costs nothing in the usual case, and fits a language without a GC. What A can't catch is a function
+**A is built.** It costs nothing in the usual case, and fits a language without a GC. What A can't catch is a function
 that keeps a parameter of a function type without `escape`, e.g by storing it in a member of its struct. This is the
 same as keeping a pointer to a local, which Saad doesn't catch either. `--check-memory` could catch it later by
 poisoning a frame's captures when the function returns.
@@ -170,20 +171,17 @@ the code it is given, like the compiler checks its own.
   of a `Code` parameter).
 * A lambda in a lambda of a query can use the locals around it, which today is an error.
 
-## How to build it
+## How it is built
 
-* **Typer:** an identifier in a lambda that is a local of a function around it becomes a capture of the lambda, and of
-  each lambda between them. The list of captures is on the lambda, with their types. Assigning to a capture is an
-  error. The checks of escaping (way A).
-* **IR:** making a lambda with captures stores them in its block (a hidden local of the frame) and gives a function
-  value of two words. The closure's function reads them from its hidden first parameter. A call of a function value
-  checks the captures pointer.
-* **Backends:** the interpreter (so closures work in `eval`), C and LLVM: function values of two words, and C function
-  pointers for `extern`.
-* **Reflection:** a function type has size 16, and `Type` says whether a value has captures.
-* **LSP:** the hover of a lambda lists its captures.
-* **Tests:** captures of each kind (number, struct, list, pointer, `self`), loops, nested lambdas, copies, the errors
-  (assigning a capture, escaping, a capturing lambda for C), `escape`, closures in `eval` and in generic functions.
+* **Typer** (`src/typer.c`): an identifier in a lambda that is a local of a function around it becomes a capture of the
+  lambda, and of each lambda between them (`captures` of the lambda). Assigning to a capture is an error, and so are
+  the escapes of way A and a lambda with captures for a C function.
+* **IR** (`src/ir_lower.c`, see `closure_value`): making a lambda with captures fills its block, a slot of the frame.
+  The lambda reads its captures from its hidden last parameter. A call through a function value checks the lowest bit.
+  Nothing of it is new to the IR, so the backends and the interpreter (closures work in `eval`) are as they were, but
+  for the alignment of functions in `src/x64_asm.c`.
+* **Tests:** `tests/closures.sd`, and `tests/should_fail/closure_*.sd`.
+* **Later:** the hover of a lambda lists its captures.
 
 ## Order
 
@@ -197,8 +195,8 @@ the code it is given, like the compiler checks its own.
 
 ## Open
 
-* Way A or B for the captures (above).
-* The name `escape`. Other names: `keep`, `copyClosure`.
+* The name `escape`. Other names: `keep`, `copyClosure`. And a way to free what it copied.
+* A function that keeps a function value it was given, e.g in a member of its struct, without `escape`, isn't caught.
 * Capture by reference, e.g a `&n` in the lambda that captures the pointer. Copies are enough for now: a pointer can be
   captured by hand.
 * Whether a `::` function in a function, which today can't use the locals around it, should be able to.

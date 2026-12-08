@@ -1,0 +1,11 @@
+// expect-error: This lambda captures variables, and can't be stored through a pointer
+Button :: struct { onClick: () -> int; }
+
+wire :: (b: *Button, n: int) {
+    b.onClick = () => n;
+}
+
+main :: () {
+    b: Button;
+    wire(&b, 1);
+}
