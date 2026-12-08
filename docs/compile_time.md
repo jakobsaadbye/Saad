@@ -318,14 +318,13 @@ explain :: (c: Code<bool>) -> string {
 
 * A lambda in the code, e.g the argument of `where :: <T>(c: Code<(T) -> bool>)`, is an `ast.Function` (with `isLambda`) made like an
   expression tree: an `Identifier` of one of its parameters has its index in `parameter` (else -1), and each part that
-  doesn't use the parameters is an `ast.Value`, made where the lambda was written, e.g the `18` of `minAge` in
-  `u => u.age >= minAge`. So such a lambda can use the locals around it. A struct literal in it is an
-  `ast.StructLiteral`. Other code has no values: it runs only where it is inserted. `Code<(T) -> U>` takes the types of
-  the lambda's parameters from `T`, and its result binds `U`.
-* Next: closures (`docs/closures.md`). A `Code` lambda becomes a closure, whose captures replace `ast.Value`, so the
-  tree has no values and can be a constant while compiling. Then `insertcode b.left` puts in a part, an `if` with a
-  constant condition, e.g `if c.kind != .binary`, leaves out the other branch, and `assert` moves to the library.
-  Later: statement nodes, and `Expr<F>` becomes `Code<F>`, so dbms makes its SQL while compiling.
+  doesn't use the parameters is an `ast.Value`, whose `value()` computes it when it is called, e.g `minAge` in
+  `u => u.age >= minAge`. The lambda is a closure (`docs/closures.md`), so `insertcode c` gives a function that runs
+  it. A struct literal in it is an `ast.StructLiteral`. `Code<(T) -> U>` takes the types of the lambda's parameters
+  from `T`, and its result binds `U`.
+* Next: the tree is a constant while compiling. Then `insertcode b.left` puts in a part, an `if` with a constant
+  condition, e.g `if c.kind != .binary`, leaves out the other branch, and `assert` moves to the library. Later:
+  statement nodes, and `Expr<F>` becomes `Code<F>`, so dbms makes its SQL while compiling.
 
 ## Use cases, step by step
 

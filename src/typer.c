@@ -7487,7 +7487,6 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
             TypeBinding bindings[32] = {0};
             int n = generic->type_params.count < 32 ? generic->type_params.count : 32;
             for (int k = 0; k < n; k++) if (bound[k]) bindings[k] = (TypeBinding){ bound[k], BINDING_TYPED, (Ast *)value };
-            ((AstFunctionDefn *)value)->is_expression_tree = true;   // Read as a tree, so it can use the locals around it
             AstIdentifier lambda_param = *param;
             lambda_param.type = wanted;
             if (!check_short_lambda_argument(typer, generic, bindings, (AstFunctionDefn *)value, &lambda_param)) return NULL;
@@ -8677,6 +8676,64 @@ static AstExpr *tree_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, AstExpr
     return typed;
 }
 
+AstFunctionDefn *new_function_defn(Parser *parser);
+
+// The short lambda () => expr, made in the current scope, e.g for the value of a part of the code of a lambda
+static AstFunctionDefn *make_thunk(Typer *typer, AstExpr *expr, Ast *at) {
+    Parser *parser = typer->parser;
+    AstBlock        *saved_scope    = parser->current_scope;
+    AstFunctionDefn *saved_function = parser->enclosing_function;
+    parser->current_scope      = typer->current_scope;
+    parser->enclosing_function = typer->enclosing_function;
+
+    AstFunctionDefn *thunk = new_function_defn(parser);
+    thunk->is_lambda         = true;
+    thunk->is_short_lambda   = true;
+    thunk->infer_return_type = true;
+    thunk->type_params = da_init(1, sizeof(AstIdentifier *));
+    thunk->instances   = da_init(1, sizeof(AstFunctionDefn *));
+    thunk->default_parameter_index = -1;
+    thunk->calling_convention = CALLING_CONV_SAAD;
+    parser->enclosing_function = thunk;
+    thunk->body = new_block(parser, BLOCK_IMPERATIVE);
+    thunk->body->head.start = expr->head.start;
+    thunk->body->head.end   = expr->head.end;
+
+    AstReturn *ret = ast_allocate(parser, sizeof(AstReturn));
+    ret->head.kind  = AST_RETURN;
+    ret->head.file  = expr->head.file;
+    ret->head.start = expr->head.start;
+    ret->head.end   = expr->head.end;
+    ret->values     = da_init(1, sizeof(AstExpr *));
+    da_append(&ret->values, expr);
+    ret->enclosing_function = thunk;
+    da_append(&thunk->body->statements, ret);
+    close_block(parser);
+    parser->current_scope      = saved_scope;
+    parser->enclosing_function = saved_function;
+
+    Type *void_type = primitive_type(PRIMITIVE_VOID);
+    da_append(&thunk->return_types, void_type);
+    AstIdentifier *ident = make_identifier_from_string(parser, "lambda", NULL);
+    ident->flags |= IDENTIFIER_IS_NAME_OF_FUNCTION;
+    thunk->identifier       = ident;
+    thunk->head.head.kind  = AST_FUNCTION_DEFN;
+    thunk->head.head.file  = expr->head.file;
+    thunk->head.head.start = at->start;
+    thunk->head.head.end   = at->end;
+
+    TypeFunction *type = type_alloc(&parser->type_table, sizeof(TypeFunction));
+    type->head.head.kind  = AST_TYPE;
+    type->head.head.file  = expr->head.file;
+    type->head.head.start = at->start;
+    type->head.head.end   = at->end;
+    type->head.kind       = TYPE_FUNCTION;
+    type->head.size       = 8;
+    type->node            = thunk;
+    ident->type = (Type *)type;
+    return thunk;
+}
+
 static AstExpr *tree_node_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, AstExpr *a) {
     Ast *at = (Ast *)b;
 
@@ -8690,6 +8747,12 @@ static AstExpr *tree_node_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, As
         // An enum value e.g .admin gets the type it has in the lambda, as the any of exprValue doesn't say it
         if (b->head.kind == AST_ENUM_LITERAL && !((AstEnumLiteral *)b)->explicit_type && a && a->type && a->type->kind == TYPE_ENUM) {
             ((AstEnumLiteral *)b)->explicit_type = a->type;
+        }
+        // The code of a lambda (ast.sd): the part is computed when value() of its node is called, by a lambda that
+        // captures what it uses, e.g () => time.now().addDays(-7)
+        if (typer->tree_as_ast) {
+            AstExpr *thunk = (AstExpr *)make_thunk(typer, b, at);
+            return code_call(typer, "astTreeLazy", &thunk, 1, at);
         }
         return tree_call(typer, "exprValue", &b, 1, at);
     }

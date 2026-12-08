@@ -1,7 +1,7 @@
 # Closures
 
-**Status:** closures are built (step 1 of "Order" at the end), with the captures in the frame (way A below). The
-parts about `Code` and dbms are a design.
+**Status:** closures are built, with the captures in the frame (way A below), and a `Code` lambda is a closure (steps 1
+and 2 of "Order" at the end). The rest of the parts about dbms are a design.
 
 A lambda can use the locals of the function around it. It gets a copy of each one it uses, made when the lambda is
 made:
@@ -108,14 +108,18 @@ poisoning a frame's captures when the function returns.
 
 A lambda given for a `Code<F>` parameter is a closure like any other, which also has its tree:
 
-* `c(user)` calls it, so the same lambda can run on a `List` in memory or become SQL.
+* `run := insertcode c; run(user)` runs it, so the same lambda can run on a `List` in memory or become SQL.
 * The lambda is an `ast.Function` with `isLambda` set (a function defined with `::` is one without it), so a `switch`
   on `kind` handles every function in one case.
-* In the tree, a capture is an `ast.Identifier` with `capture` set to its index (`-1` when it isn't a capture), like
-  `parameter` for a parameter. `ast.Function` gets `captures: []any`, the values of the closure this call was given.
-* A part of the lambda that doesn't use its parameters gets `value: () -> any`, a small closure that computes it with
-  the same captures. It runs when the library calls it, like the lambda would, never on its own. `ast.Value` goes away.
-* So the tree has no values, and is the same for every call: a constant while compiling.
+* A part of the lambda that doesn't use its parameters, e.g `minAge` or `time.now().addDays(-7)`, is an `ast.Value`
+  with `value: () -> any`, a small closure that computes it, capturing what it uses. It runs only when the library
+  calls it, like the lambda would. So nothing is computed when the tree is made.
+* The tree's structure is the same for every call, so it can be a constant while compiling (step 3); only the
+  closures of its values change.
+
+The design had a capture as an `ast.Identifier` with its index, and the values of the captures in `ast.Function`.
+`value()` made that unneeded: a capture on its own, e.g `minAge`, is a part without the parameters too, so a library
+gets the value of every such part the same way.
 
 ### How dbms makes SQL of it
 
@@ -167,9 +171,7 @@ the code it is given, like the compiler checks its own.
 * `std/prelude/expression_trees.sd` (`Expr<F>`, `ExprNode`) and the tree code of `src/typer.c` (`tree_of`,
   `check_expression_tree`, the re-parse of the lambda for its values, the flag `is_expression_tree`) are deleted once
   dbms is on `Code<F>`.
-* The lambda of a `Code<F>` doesn't need the scope of the caller to make its values (`code_scope` and `code_function`
-  of a `Code` parameter).
-* A lambda in a lambda of a query can use the locals around it, which today is an error.
+* A lambda in a lambda of a query can use the locals around it, which before was an error.
 
 ## How it is built
 
@@ -180,14 +182,17 @@ the code it is given, like the compiler checks its own.
   The lambda reads its captures from its hidden last parameter. A call through a function value checks the lowest bit.
   Nothing of it is new to the IR, so the backends and the interpreter (closures work in `eval`) are as they were, but
   for the alignment of functions in `src/x64_asm.c`.
-* **Tests:** `tests/closures.sd`, and `tests/should_fail/closure_*.sd`.
+* **Code** (`code_lambda_of` and `make_thunk` in `src/typer.c`): the tree of a `Code` lambda is made from a re-parse of
+  it in the caller's scope, as an expression tree is, but each part without the parameters is the lambda
+  `() => part`, given to `astTreeLazy` of `std/prelude/ast.sd`.
+* **Tests:** `tests/closures.sd`, `tests/should_fail/closure_*.sd`, and the lambdas of `tests/code_parameters.sd`.
 * **Later:** the hover of a lambda lists its captures.
 
 ## Order
 
-1. Closures as above.
-2. A `Code` lambda is a closure: `Identifier.capture`, `Function.captures` and `value` of the parts that don't use
-   the parameters replace `ast.Value`.
+1. **Done** Closures as above.
+2. **Done** A `Code` lambda is a closure, and the `value()` of the parts that don't use the parameters replaces the
+   values that were computed when the tree was made.
 3. The tree of a `Code` is a constant while compiling, with `insertcode` of a part, and an `if` with a constant
    condition leaving out the other branch.
 4. `compiler.error` and `compiler.warning` in an `eval`.

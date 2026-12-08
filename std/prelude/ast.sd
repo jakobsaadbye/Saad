@@ -75,13 +75,14 @@ FunctionCall :: struct {
     args:   [..]*Code;
 }
 
-// In a lambda, a part that doesn't use the lambda's parameters, e.g minAge of u => u.age >= minAge, with the value it
-// had where the lambda was written. Only the code of a lambda has values: other code runs only where it is inserted
+// In a lambda, a part that doesn't use the lambda's parameters, e.g minAge, or time.now().addDays(-7), of
+// p => p.createdAt > time.now().addDays(-7). value() computes it, with the captures of the lambda, when it is called,
+// like the lambda would. It runs only when a library calls it, e.g dbms when it runs the query. null gives an empty any
 Value :: struct {
     kind:  AstKind;
     type:  *Type;
     text:  string;
-    value: any;     // An empty value (type null) is null
+    value: () -> any;
 }
 
 // A function: a lambda, e.g u => u.age >= minAge, with isLambda, or else a function defined with ::, by its name
@@ -175,19 +176,18 @@ astTreeMember :: (left: *Code, name: string) -> *Code {
     return astBinary("", ".", left, astIdentifier(name, name));
 }
 
-// A copy of the value, so the tree can outlive it
-astTreeValue :: (value: any) -> *Code {
+// A part that doesn't use the parameters: f computes it
+astTreeLazy :: <T>(f: () -> T) -> *Code {
     node := astNode<Value>(.value, "");
-    node.value.type = value.type;
-    node.type       = value.type;
-    if value.type != null && value.data != null {
-        copy := resizeMemory(null, null, 0, value.type.size) as *u8;
-        from := value.data as *u8;
-        for i in 0..value.type.size {
-            copy[i] = from[i];
-        }
-        node.value.data = copy;
-    }
+    node.type  = typeInfo<T>();
+    node.value = escape(() -> any {
+        copy := new(T);
+        *copy = f();
+        result: any;
+        result.type = typeInfo<T>();
+        result.data = copy;
+        return result;
+    });
     return node as *Code;
 }
 
@@ -197,7 +197,12 @@ astTreeTyped :: <T>(node: *Code) -> *Code {
 }
 
 astTreeNull :: () -> *Code {
-    return astNode<Value>(.value, "null") as *Code;
+    node := astNode<Value>(.value, "null");
+    node.value = () -> any {
+        empty: any;
+        return empty;
+    };
+    return node as *Code;
 }
 
 astTreeUnary :: (op: string, operand: *Code) -> *Code {

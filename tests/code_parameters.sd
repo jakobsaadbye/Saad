@@ -75,7 +75,7 @@ shape :: (c: *ast.Code) -> string {
             if id.parameter >= 0 { return fmt.sprint("$%", id.name); }
             return id.name;
         }
-        case .value { return fmt.sprint("<%>", (c as *ast.Value).value); }
+        case .value { return fmt.sprint("<%>", (c as *ast.Value).value()); }
         case .function {
             l := c as *ast.Function;
             return fmt.sprint("% => %", l.params[0], shape(l.body));
@@ -114,6 +114,22 @@ Named :: struct { name: string; n: int; }
 
 lambdaOf :: <T, U>(c: Code<(T) -> U>) -> string {
     return fmt.sprint("% : %", shape(c), typeInfo<U>().name);
+}
+
+// The value of a part that doesn't use the lambda's parameters is computed only when value() is called, and the same
+// lambda can be run
+lookups := 0;
+limit :: (n: int) -> int {
+    lookups += 1;
+    return n * 2;
+}
+
+valueThenRun :: (c: Code<(Person) -> bool>, p: Person) -> string {
+    before := lookups;
+    side := ((c as *ast.Function).body as *ast.BinaryExpr).right as *ast.Value;
+    value := side.value();
+    run := insertcode c;
+    return fmt.sprint("% % %", before, value, run(p));
 }
 
 shapeOf :: (c: Code) -> string {
@@ -163,5 +179,6 @@ main :: () {
     minAge := 18;
     assert(lambdaOf<Person>(p => p.age >= minAge && !p.name.startsWith("A")) == "p => (($p.age >= <18>) && !call($p.name.startsWith, <A>)) : bool");
     assert(lambdaOf<Person>(p => Named{name: p.name, n: minAge * 2}) == "p => { name: $p.name n: <36> } : Named");
+    assert(valueThenRun(p => p.age > limit(minAge), Person{name: "x", age: 40}) == "0 36 true" && lookups == 2);
     fmt.print("code parameters: ok");
 }
