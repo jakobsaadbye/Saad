@@ -12,6 +12,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
   (`std/prelude/ast.sd`): a struct for each kind of node (`Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
   `FunctionCall`, and `Expr` for the rest), each with `kind`, `type` and `text`. A member `a.b` and an index `a[i]` are
   a `BinaryExpr` with the op `.` and `[`, e.g `if c.kind == .binary { b := c as *ast.BinaryExpr; ... }`
+* A lambda given for a `Code<(T) -> U>`, e.g `where(u => u.age >= minAge)`, is an `ast.Lambda` like an expression tree:
+  its parameters are `Identifier`s with their index in `parameter`, the parts that don't use them are `ast.Value`s made
+  at the call (so it can use the locals around it), and a struct literal is an `ast.StructLiteral`. The lambda's result
+  binds `U`
 
 ## Update v0.27.0 - 8. Dec 2026
 

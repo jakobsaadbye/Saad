@@ -270,6 +270,9 @@ typedef struct AstIdentifier {
 
     AstExpr       *code;   // Of a parameter of type Code, in the copy of the function made for a call: the code of its
                            // argument, checked where it was written
+    AstBlock      *code_scope;   // ... and the scope and file where it was written, where the values of a lambda in it are made
+    AstFile       *code_file;
+    struct AstFunctionDefn *code_function;
     AstIdentifier *ident_override; // Set on certain identifiers to tell codegen to use a lowered identifier representation instead. E.g variadic parameters are overriden
     int member_index;   // Used to know the insertion order of a struct member
     int member_offset;  // Relative positive offset of the member within the struct

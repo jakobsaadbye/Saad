@@ -70,8 +70,23 @@ explain :: (c: Code<bool>) -> string {
 // The tree of the code written out with the kind of each node
 shape :: (c: *ast.Code) -> string {
     switch c.kind {
-        case .identifier { return (c as *ast.Identifier).name; }
-        case .literal    { return fmt.sprint("lit(%)", c.text); }
+        case .identifier {
+            id := c as *ast.Identifier;
+            if id.parameter >= 0 { return fmt.sprint("$%", id.name); }
+            return id.name;
+        }
+        case .value { return fmt.sprint("<%>", (c as *ast.Value).value); }
+        case .lambda {
+            l := c as *ast.Lambda;
+            return fmt.sprint("% => %", l.params[0], shape(l.body));
+        }
+        case .struct_literal {
+            literal := c as *ast.StructLiteral;
+            text := "{";
+            for v, i in literal.values { text = fmt.sprint("% %: %", text, literal.names[i], shape(v)); }
+            return fmt.sprint("% }", text);
+        }
+        case .literal { return fmt.sprint("lit(%)", c.text); }
         case .binary {
             b := c as *ast.BinaryExpr;
             if b.op == "." { return fmt.sprint("%.%", shape(b.left), shape(b.right)); }
@@ -91,6 +106,14 @@ shape :: (c: *ast.Code) -> string {
         case .expr { return fmt.sprint("expr(%)", c.text); }
     }
     return "";
+}
+
+// A lambda given as code, like the condition of a query
+Person :: struct { name: string; age: int; }
+Named :: struct { name: string; n: int; }
+
+lambdaOf :: <T, U>(c: Code<(T) -> U>) -> string {
+    return fmt.sprint("% : %", shape(c), typeInfo<U>().name);
 }
 
 shapeOf :: (c: Code) -> string {
@@ -137,5 +160,8 @@ main :: () {
     assert(shapeOf(!(xs[0] > 1) && c.n == 10) == "(!(xs[lit(0)] > lit(1)) && (c.n == lit(10)))");
     assert(shapeOf(log.add(fmt.sprint("%", -n))) == "call(log.add, call(sprint, lit(\"%\"), -n))");
     assert(shapeOf(Counter{n: 1}) == "expr(Counter{n: 1})");
+    minAge := 18;
+    assert(lambdaOf<Person>(p => p.age >= minAge && !p.name.startsWith("A")) == "p => (($p.age >= <18>) && !call($p.name.startsWith, <A>)) : bool");
+    assert(lambdaOf<Person>(p => Named{name: p.name, n: minAge * 2}) == "p => { name: $p.name n: <36> } : Named");
     fmt.print("code parameters: ok");
 }
