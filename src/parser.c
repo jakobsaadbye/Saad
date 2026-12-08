@@ -858,6 +858,16 @@ AstFile *parse_file(Parser *parser, char *file_path) {
             prelude->is_prelude = true;
         }
 
+        if (parser->compiler_file_path && strcmp(file_path, parser->compiler_file_path) == 0) {
+            parser->compiler_file = file;
+        }
+        else if (parser->compiler_file_path) {
+            ok = generate_and_add_import(parser, "compiler", parser->compiler_file_path);
+            if (!ok) return NULL;
+            prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
+            prelude->is_prelude = true;
+        }
+
         if (parser->errors_file_path && strcmp(file_path, parser->errors_file_path) == 0) {
             parser->errors_file = file;
         }
@@ -3599,6 +3609,7 @@ AstFor *parse_for(Parser *parser) {
 
     parser->inside_statement_header = false;
     
+    int body_token_index = parser->current_token_index;
 
     AstBlock *body;
     if (iterator || index) {
@@ -3627,6 +3638,8 @@ AstFor *parse_for(Parser *parser) {
     ast_for->body = body;
     ast_for->is_by_pointer = is_by_pointer;
     ast_for->asterix = asterix;
+    ast_for->body_token_index = body_token_index;
+    { int *field = &ast_for->body_token_index; da_append(&parser->token_index_fields, field); }
 
     return ast_for;
 }
@@ -4507,6 +4520,48 @@ bool reparse_type_list(Parser *parser, int token_index, AstBlock *scope, AstFile
     parser->current_file            = saved_file;
     parser->split_shift_right_token = saved_split_token;
     return ok;
+}
+
+// The body of a for loop parsed again in 'scope', with 'iterator' in its scope. NULL after a syntax error, which was
+// reported when the file was parsed
+AstBlock *reparse_loop_body(Parser *parser, AstFor *loop, AstBlock *scope, AstFunctionDefn *enclosing, AstIdentifier *iterator) {
+    int              saved_token_index = parser->current_token_index;
+    AstBlock        *saved_scope       = parser->current_scope;
+    AstFile         *saved_file        = parser->current_file;
+    AstFunctionDefn *saved_enclosing   = parser->enclosing_function;
+    int              saved_split_token = parser->split_shift_right_token;
+    bool             saved_header      = parser->inside_statement_header;
+
+    parser->current_token_index     = loop->body_token_index;
+    parser->current_scope           = scope;
+    parser->current_file            = loop->head.file;
+    parser->enclosing_function      = enclosing;
+    parser->split_shift_right_token = 0;
+    parser->inside_statement_header = false;
+
+    jmp_buf  on_syntax_error;
+    jmp_buf *saved_syntax_error = parser->syntax_error;
+    parser->syntax_error = &on_syntax_error;
+    diagnostics.muted += 1;
+    int skipped = parser->skipped_statements;
+    AstBlock *volatile body = NULL;
+    if (setjmp(on_syntax_error) == 0) {
+        AstBlock *block = new_block(parser, BLOCK_IMPERATIVE);
+        if (iterator) add_identifier_to_scope(parser, block, iterator);
+        body = parse_block(parser, block);
+        close_block(parser);
+    }
+    if (parser->skipped_statements != skipped) body = NULL;
+    diagnostics.muted -= 1;
+    parser->syntax_error = saved_syntax_error;
+
+    parser->current_token_index     = saved_token_index;
+    parser->current_scope           = saved_scope;
+    parser->current_file            = saved_file;
+    parser->enclosing_function      = saved_enclosing;
+    parser->split_shift_right_token = saved_split_token;
+    parser->inside_statement_header = saved_header;
+    return body;
 }
 
 // The type of an extend block, parsed again in 'scope'

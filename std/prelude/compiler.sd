@@ -1,0 +1,34 @@
+namespace compiler;
+
+// Reports like the compiler does: an error, which fails the build, a warning, an info or a hint. Every file has them like
+// the rest of the prelude, e.g
+//
+//     div :: (a: Code<int>, b: Code<int>) -> int {
+//         if b.text == "0" { compiler.error(b, "% divides by zero", a.text); }
+//         return (insertcode a) / (insertcode b);
+//     }
+//
+// In a function with Code parameters, a report that is reached while compiling is reported then, at the part of the code
+// it is given (null: the call of the function), e.g in an if of what is known of a Code, or not in an if at all. Its
+// format and values must be known then: literals, and what is known of the Code, e.g b.text. Each % is the place of the
+// next value. In eval, it is reported at the eval, with the values worked out by it. A program has no compiler to report
+// to: a report that runs in it panics
+
+ReportKind :: enum { error, warning, info, hint }
+
+error   :: (at: *ast.Code, format: string, args: ...any) { report(.error, format, ...args); }
+warning :: (at: *ast.Code, format: string, args: ...any) { report(.warning, format, ...args); }
+info    :: (at: *ast.Code, format: string, args: ...any) { report(.info, format, ...args); }
+hint    :: (at: *ast.Code, format: string, args: ...any) { report(.hint, format, ...args); }
+
+@private
+report :: (kind: ReportKind, format: string, args: ...any) {
+    text := formatValues(format, ...args);
+    reportInEval(kind as int, text.data, text.len);
+}
+
+// The compiler takes the report when eval runs it
+@private
+reportInEval :: (kind: int, data: *u8, count: i64) {
+    panic("compiler.error, warning, info and hint run while compiling, not in a program");
+}
