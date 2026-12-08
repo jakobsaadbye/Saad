@@ -63,38 +63,32 @@ Twenty :: eval sumTimes(4, 5);   // Also while compiling
 explain :: (c: Code<bool>) -> string {
     if insertcode c { return ""; }
     if c.kind != .binary { return c.text; }
-    b := c as *BinaryExpr;
+    b := c as *ast.BinaryExpr;
     return fmt.sprint("% | % | % : %", b.left.text, b.op, b.right.text, b.left.type.name);
 }
 
 // The tree of the code written out with the kind of each node
-shape :: (c: *Code) -> string {
+shape :: (c: *ast.Code) -> string {
     switch c.kind {
-        case .identifier { return (c as *IdentifierExpr).name; }
+        case .identifier { return (c as *ast.Identifier).name; }
         case .literal    { return fmt.sprint("lit(%)", c.text); }
         case .binary {
-            b := c as *BinaryExpr;
+            b := c as *ast.BinaryExpr;
+            if b.op == "." { return fmt.sprint("%.%", shape(b.left), shape(b.right)); }
+            if b.op == "[" { return fmt.sprint("%[%]", shape(b.left), shape(b.right)); }
             return fmt.sprint("(% % %)", shape(b.left), b.op, shape(b.right));
         }
         case .unary {
-            u := c as *UnaryExpr;
+            u := c as *ast.UnaryExpr;
             return fmt.sprint("%%", u.op, shape(u.operand));
         }
-        case .member {
-            m := c as *MemberExpr;
-            return fmt.sprint("%.%", shape(m.left), m.name);
-        }
-        case .index {
-            i := c as *IndexExpr;
-            return fmt.sprint("%[%]", shape(i.left), shape(i.index));
-        }
         case .call {
-            call := c as *CallExpr;
+            call := c as *ast.FunctionCall;
             text := fmt.sprint("call(%", shape(call.callee));
             for arg in call.args { text = fmt.sprint("%, %", text, shape(arg)); }
             return fmt.sprint("%)", text);
         }
-        case .other { return fmt.sprint("other(%)", c.text); }
+        case .expr { return fmt.sprint("expr(%)", c.text); }
     }
     return "";
 }
@@ -142,6 +136,6 @@ main :: () {
     assert(explain(!hit) == "!hit");
     assert(shapeOf(!(xs[0] > 1) && c.n == 10) == "(!(xs[lit(0)] > lit(1)) && (c.n == lit(10)))");
     assert(shapeOf(log.add(fmt.sprint("%", -n))) == "call(log.add, call(sprint, lit(\"%\"), -n))");
-    assert(shapeOf(Counter{n: 1}) == "other(Counter{n: 1})");
+    assert(shapeOf(Counter{n: 1}) == "expr(Counter{n: 1})");
     fmt.print("code parameters: ok");
 }

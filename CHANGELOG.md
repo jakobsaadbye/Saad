@@ -8,9 +8,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
   function is put in where it is called, and `insertcode c` puts the code there, where it runs with the names of where
   it was written, as often as the function wants. `c.text` is its text and `c.type` its type. The code is an
   expression, e.g `measure("load", loadAssets())` or `orElse(age, defaultAge())`. See docs/compile_time.md
-* A `Code` parameter read as a value is a `*Code`, the tree of its code, from `std/prelude/compiler.sd`: a struct for
-  each kind of node (`BinaryExpr`, `UnaryExpr`, `CallExpr`, `MemberExpr`, `IndexExpr`, `IdentifierExpr`, `LiteralExpr`,
-  `OtherExpr`), each with `kind`, `type` and `text`, e.g `if c.kind == .binary { b := c as *BinaryExpr; ... }`
+* A `Code` parameter read as a value is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
+  (`std/prelude/ast.sd`): a struct for each kind of node (`Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
+  `FunctionCall`, and `Expr` for the rest), each with `kind`, `type` and `text`. A member `a.b` and an index `a[i]` are
+  a `BinaryExpr` with the op `.` and `[`, e.g `if c.kind == .binary { b := c as *ast.BinaryExpr; ... }`
 
 ## Update v0.27.0 - 8. Dec 2026
 

@@ -531,7 +531,7 @@ static Parser fork_parser(Parser *main, Lexer *lexer) {
     parser.any_file_path              = main->any_file_path;
     parser.slices_file_path           = main->slices_file_path;
     parser.expression_trees_file_path = main->expression_trees_file_path;
-    parser.compiler_file_path         = main->compiler_file_path;
+    parser.ast_file_path         = main->ast_file_path;
     parser.errors_file_path           = main->errors_file_path;
     parser.assert_file_path           = main->assert_file_path;
     parser.builtin_string_file_path   = main->builtin_string_file_path;
@@ -603,7 +603,7 @@ static AstFile *take_parsed_file(Parser *main, ParseJob *job) {
     if (parsed->thread_blocks_file)    main->thread_blocks_file    = parsed->thread_blocks_file;
     if (parsed->any_file)              main->any_file              = parsed->any_file;
     if (parsed->expression_trees_file) main->expression_trees_file = parsed->expression_trees_file;
-    if (parsed->compiler_file)         main->compiler_file         = parsed->compiler_file;
+    if (parsed->ast_file)         main->ast_file         = parsed->ast_file;
     if (parsed->errors_file)           main->errors_file           = parsed->errors_file;
     if (parsed->assert_file)           main->assert_file           = parsed->assert_file;
     if (parsed->reported_error)        main->reported_error        = true;
@@ -1116,7 +1116,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     parser.slices_file_path         = join_path(prelude_path, "slices.sd");
     parser.any_file_path            = join_path(prelude_path, "any.sd");
     parser.expression_trees_file_path = join_path(prelude_path, "expression_trees.sd");
-    parser.compiler_file_path       = join_path(prelude_path, "compiler.sd");
+    parser.ast_file_path       = join_path(prelude_path, "ast.sd");
     parser.errors_file_path         = join_path(prelude_path, "errors.sd");
     parser.assert_file_path         = join_path(prelude_path, "assert.sd");
     parser.allocator_file_path      = join_path(prelude_path, "allocator.sd");

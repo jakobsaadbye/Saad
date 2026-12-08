@@ -300,17 +300,18 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
   the code puts its `insertcode` in a block of its own.
 * It works in methods, generic structs and `eval`. For now arguments of a function with `Code` parameters are given by
   their place, not by name, it has no variadic parameter, and gives at most one value.
-* Read as a value, a `Code` parameter is a `*Code`, the tree of its code (`std/prelude/compiler.sd`, in the prelude).
-  There is a struct for each kind of node: `IdentifierExpr`, `LiteralExpr`, `BinaryExpr`, `UnaryExpr`, `MemberExpr`,
-  `CallExpr`, `IndexExpr`, and `OtherExpr` for code without a node of its own yet, e.g a struct literal. Every node
-  starts with `kind`, `type` and `text`, so a `*Code` is cast to the struct of its kind. `Code` is the name of the struct
-  everywhere but as the type of a parameter, where it takes the code of the argument.
+* Read as a value, a `Code` parameter is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
+  (`std/prelude/ast.sd`). There is a struct for each kind of node: `Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
+  `FunctionCall`, and `Expr` for an expression without a node of its own yet, e.g a struct literal. A member `a.b` and
+  an index `a[i]` are a `BinaryExpr` with the op `.` and `[`. Every node starts with `kind` (an `ast.AstKind`), `type`
+  and `text`, so an `*ast.Code` is cast to the struct of its kind. `Code` alone is the type of a parameter that takes
+  the code of the argument.
 
 ```
 explain :: (c: Code<bool>) -> string {
     if insertcode c { return ""; }
     if c.kind != .binary { return c.text; }
-    b := c as *BinaryExpr;
+    b := c as *ast.BinaryExpr;
     return sprint("% % %", b.left.text, b.op, b.right.text);
 }
 ```
@@ -466,7 +467,7 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | --- | --- | --- |
 | The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
 | ~~`E.count`, `E.names`, `E.values`, `E.from(n)` of an enum~~ | ~~`src/typer.c` and `src/ir_lower.c`~~ | Done: `extend enum E` in `std/prelude/any.sd` |
-| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, read as a `*Code` |
+| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, read as an `*ast.Code` |
 | Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
 | `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `Code` parameter |
 | The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |

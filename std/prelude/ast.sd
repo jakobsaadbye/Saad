@@ -1,0 +1,129 @@
+namespace ast;
+
+// The code of a Code parameter as data: a tree of nodes, one struct for each kind of node. Every file has it like the
+// rest of the prelude. A Code parameter c read as a value is the *ast.Code of its argument, e.g
+//
+//     show :: (c: Code) {
+//         if c.kind == .binary {
+//             b := c as *ast.BinaryExpr;
+//             print("% % %", b.left.text, b.op, b.right.text);
+//         }
+//     }
+//
+// Every node starts with kind, type and text, so a *Code is cast to the struct of its kind. The nodes are a simplified
+// version of the language, not the compiler's own. A member a.b and an index a[i] are binary, with the op "." and "[".
+// An expression that has no node of its own yet is an Expr with its text, e.g a struct literal.
+// Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument
+
+AstKind :: enum { identifier, literal, binary, unary, call, expr }
+
+Code :: struct {
+    kind: AstKind;
+    type: *Type;    // The type of the code, e.g int of xs.count, or null
+    text: string;   // The code as it is written, e.g "xs.count + 1"
+}
+
+// An expression that has no node of its own yet, e.g a struct literal
+Expr :: struct {
+    kind: AstKind;
+    type: *Type;
+    text: string;
+}
+
+// A name, e.g xs, or the b of a.b
+Identifier :: struct {
+    kind: AstKind;
+    type: *Type;
+    text: string;
+    name: string;
+}
+
+// A literal, e.g 1, "hi", true or null
+Literal :: struct {
+    kind: AstKind;
+    type: *Type;
+    text: string;
+}
+
+// left op right, e.g a + 1, a == b or a && b. Also a member a.b, with the op "." and the Identifier b on the right, and
+// an index a[i], with the op "["
+BinaryExpr :: struct {
+    kind:  AstKind;
+    type:  *Type;
+    text:  string;
+    op:    string;
+    left:  *Code;
+    right: *Code;
+}
+
+// op operand, e.g !done or -x
+UnaryExpr :: struct {
+    kind:    AstKind;
+    type:    *Type;
+    text:    string;
+    op:      string;
+    operand: *Code;
+}
+
+// callee(args...), e.g f(1) or xs.add(2), whose callee is the member xs.add
+FunctionCall :: struct {
+    kind:   AstKind;
+    type:   *Type;
+    text:   string;
+    callee: *Code;
+    args:   [..]*Code;
+}
+
+// The functions that the compiler makes the nodes with
+astNode :: <T>(kind: AstKind, text: string) -> *T {
+    node := new(T);
+    node.kind = kind;
+    node.text = text;
+    return node;
+}
+
+astIdentifier :: (text: string, name: string) -> *Code {
+    node := astNode<Identifier>(.identifier, text);
+    node.name = name;
+    return node as *Code;
+}
+
+astLiteral :: (text: string) -> *Code {
+    return astNode<Literal>(.literal, text) as *Code;
+}
+
+astBinary :: (text: string, op: string, left: *Code, right: *Code) -> *Code {
+    node := astNode<BinaryExpr>(.binary, text);
+    node.op    = op;
+    node.left  = left;
+    node.right = right;
+    return node as *Code;
+}
+
+astUnary :: (text: string, op: string, operand: *Code) -> *Code {
+    node := astNode<UnaryExpr>(.unary, text);
+    node.op      = op;
+    node.operand = operand;
+    return node as *Code;
+}
+
+astCall :: (text: string, callee: *Code) -> *Code {
+    node := astNode<FunctionCall>(.call, text);
+    node.callee = callee;
+    return node as *Code;
+}
+
+astArgument :: (call: *Code, arg: *Code) -> *Code {
+    (call as *FunctionCall).args.add(arg);
+    return call;
+}
+
+astExpr :: (text: string) -> *Code {
+    return astNode<Expr>(.expr, text) as *Code;
+}
+
+// Gives a node its type T
+astTyped :: <T>(node: *Code) -> *Code {
+    node.type = typeInfo<T>();
+    return node;
+}
