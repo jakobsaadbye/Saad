@@ -49,6 +49,9 @@ typedef struct Parser {
     char *slices_file_path;    // std/prelude/slices.sd, the methods on slices. Every file but itself imports it
     char *expression_trees_file_path; // std/prelude/expression_trees.sd, Expr<F> and the functions that build one
     AstFile *expression_trees_file;   // Every file that imports the collections imports it, but itself
+    bool     parsing_parameter_type;  // The next type parsed is the type of a parameter, where Code is the Code parameter type
+    char    *compiler_file_path;      // std/prelude/compiler.sd, the nodes of Code, which a Code parameter read as a value is made of
+    AstFile *compiler_file;           // Every file that imports the collections imports it, but itself
     char *assert_file_path;  // std/prelude/assert.sd, assert and assertFailed. Imported like errors.sd
     AstFile *assert_file;
     char *errors_file_path;  // std/prelude/errors.sd, error and the functions that throw. Imported like expression_trees.sd

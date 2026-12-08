@@ -846,6 +846,16 @@ AstFile *parse_file(Parser *parser, char *file_path) {
             prelude->is_prelude = true;
         }
 
+        if (parser->compiler_file_path && strcmp(file_path, parser->compiler_file_path) == 0) {
+            parser->compiler_file = file;
+        }
+        else if (parser->compiler_file_path) {
+            ok = generate_and_add_import(parser, "compiler", parser->compiler_file_path);
+            if (!ok) return NULL;
+            prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
+            prelude->is_prelude = true;
+        }
+
         if (parser->assert_file_path && strcmp(file_path, parser->assert_file_path) == 0) {
             parser->assert_file = file;
         }
@@ -2144,7 +2154,9 @@ bool parse_parameter_list(Parser *parser, AstFunctionDefn *func_defn) {
             }
         }
 
+        parser->parsing_parameter_type = true;   // Code or Code<T> is the code parameter type only as the type of a parameter
         AstDeclaration *decl = unnamed ? parse_unnamed_parameter(parser, func_defn->parameters.count) : parse_declaration(parser);
+        parser->parsing_parameter_type = false;
         if (!decl) {
             return false;
         }
@@ -2311,6 +2323,8 @@ TypeFunction *parse_function_signature(Parser *parser) {
 
 Type *parse_type(Parser *parser) {
     Token next = peek_next_token(parser);
+    bool parameter_type = parser->parsing_parameter_type;
+    parser->parsing_parameter_type = false;
 
     if (is_old_type_directive(parser, 0)) {
         report_error_token(parser, LABEL_ERROR, next, "#type(...) is written eval now, e.g buffer: eval pickType(); or Buffer :: eval pickType();");
@@ -2384,8 +2398,9 @@ Type *parse_type(Parser *parser) {
         return (Type *)(any);
     }
 
-    // Code or Code<T>: a parameter that takes the code of its argument, see TypeCode
-    if (next.type == TOKEN_LITERAL_IDENTIFIER && strcmp(next.as_value.value.identifier.name, "Code") == 0 && peek_token(parser, 1).type != '.') {
+    // Code or Code<T>: a parameter that takes the code of its argument, see TypeCode. Elsewhere Code is a name, e.g the
+    // compiler.Code of std/compiler.sd
+    if (parameter_type && next.type == TOKEN_LITERAL_IDENTIFIER && strcmp(next.as_value.value.identifier.name, "Code") == 0 && peek_token(parser, 1).type != '.') {
         eat_token(parser);
         TypeCode *code = type_alloc(&parser->type_table, sizeof(TypeCode));
         code->head.head.kind  = AST_TYPE;

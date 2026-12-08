@@ -291,8 +291,7 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
 * `Code<T>`: an expression of type `T`, checked as one where it is written, so an error points at the caller. `T` may be
   a type parameter, which the argument gives, e.g `orElse(age, 0)`.
 * `Code`: any expression, of any type. `c.type` is its type.
-* `c.text` is the text it was written with, a constant. A `Code` parameter is only inserted or read with `.text`,
-  `.type` and `.tree`; used as a value it is an error.
+* `c.text` is the text it was written with, a constant. `c.text` and `c.type` are constants.
 * The function is copied for each call and put in there (like an inline function), so the inserted code uses the
   locals of the caller and runs at full speed. A `return` in the function gives the value of the call.
 * The code of an argument keeps its meaning: its names are of where it was written, even when the function has a local
@@ -301,22 +300,24 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
   the code puts its `insertcode` in a block of its own.
 * It works in methods, generic structs and `eval`. For now arguments of a function with `Code` parameters are given by
   their place, not by name, it has no variadic parameter, and gives at most one value.
-* `c.tree` is the tree of the code, an `*ExprNode` (the one of expression trees, `docs/expression_trees.md`), made
-  when it is read: binary, unary, member and call nodes, and a `.code` node with its text for the rest, e.g a name or a
-  literal. Every node has its type and, in `index`, the number of its part.
-* `c.part(i)` is the code of part `i`, with `i` a number: `insertcode c.part(i)` puts it in, like `insertcode c`. The
-  parts are numbered by level: 0 is the whole code, then its parts, then theirs, so in `a == b + 1` the parts 1 and 2
-  are `a` and `b + 1`. A part that isn't there is an error at the call.
+* Read as a value, a `Code` parameter is a `*Code`, the tree of its code (`std/prelude/compiler.sd`, in the prelude).
+  There is a struct for each kind of node: `IdentifierExpr`, `LiteralExpr`, `BinaryExpr`, `UnaryExpr`, `MemberExpr`,
+  `CallExpr`, `IndexExpr`, and `OtherExpr` for code without a node of its own yet, e.g a struct literal. Every node
+  starts with `kind`, `type` and `text`, so a `*Code` is cast to the struct of its kind. `Code` is the name of the struct
+  everywhere but as the type of a parameter, where it takes the code of the argument.
 
 ```
 explain :: (c: Code<bool>) -> string {
     if insertcode c { return ""; }
-    return sprint("% (% vs %)", c.text, insertcode c.part(1), insertcode c.part(2));
+    if c.kind != .binary { return c.text; }
+    b := c as *BinaryExpr;
+    return sprint("% % %", b.left.text, b.op, b.right.text);
 }
 ```
 
-* Next: `assert` in the library. It needs to know while compiling whether the code is a comparison, to insert its
-  parts only then. Then `Expr<F>` becomes `Code<F>`, so dbms makes its SQL while compiling.
+* Next: the tree is a constant while compiling, so `insertcode b.left` puts in a part, and an `if` with a constant
+  condition, e.g `if c.kind != .binary`, leaves out the other branch. Then `assert` moves to the library. Later:
+  statement nodes, and `Expr<F>` becomes `Code<F>`, so dbms makes its SQL while compiling.
 
 ## Use cases, step by step
 
@@ -465,7 +466,7 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | --- | --- | --- |
 | The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
 | ~~`E.count`, `E.names`, `E.values`, `E.from(n)` of an enum~~ | ~~`src/typer.c` and `src/ir_lower.c`~~ | Done: `extend enum E` in `std/prelude/any.sd` |
-| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, with `c.tree` |
+| The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, read as a `*Code` |
 | Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
 | `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `Code` parameter |
 | The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |

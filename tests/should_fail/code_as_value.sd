@@ -1,6 +1,0 @@
-// expect-error: 'c' is code, not a value
-f :: (c: Code) { y := c; }
-
-main :: () {
-    f(1);
-}
