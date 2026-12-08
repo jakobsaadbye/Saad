@@ -40,6 +40,13 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `Code` can't be the type of a variable or returned
 * A method of a generic struct with a `Code` parameter, e.g `where :: (c: Code<(T) -> bool>)` of `Query<T>`, takes `T`
   from its receiver
+* `compiler.error`, `compiler.warning`, `compiler.info` and `compiler.hint` (`std/prelude/compiler.sd`) report like the
+  compiler: at a known part of a `Code`, e.g `compiler.error(b, "% is divided by zero", a.text)`, while compiling a
+  function with `Code` parameters, or at the `eval` that runs them. An error fails the build
+* A local given what is known of a `Code` is known too, e.g `op := b.op;` and `isComparison := op == "==" || ...;`,
+  and an `if` of it is folded. `for arg in call.args { ... }` of a known call puts its body in for each argument
+* The format of `print` and the others is checked against the number of values also when it is a constant, e.g
+  `LINE :: "% of %";`
 * The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
   without its type on one side takes the type of the other
 

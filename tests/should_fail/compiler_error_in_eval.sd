@@ -1,0 +1,11 @@
+// expect-error: a table can't have -1 rows
+tableSize :: (rows: int) -> int {
+    if rows < 0 { compiler.error(null, "a table can't have % rows", rows); }
+    return rows * 8;
+}
+
+TABLE :: eval tableSize(-1);
+
+main :: () {
+    x := TABLE;
+}

@@ -331,6 +331,10 @@ one, e.g `b := c as *ast.BinaryExpr;` (which can't be assigned to).
 
 * `kind`, `op`, `text`, `name` and `type` of a known part are constants, and so is `call.args.count`. Reading a member
   that its kind doesn't have, e.g the `left` of an identifier, is an error.
+* A local given one of them is known too: `op := b.op;` is a known string, and `isComparison := op == "==" || op == "<";`
+  a known bool, which an `if` folds. They are constants where they are read, and can't be assigned to.
+* `for arg in call.args { ... }` of a known call puts the body in for each argument, with `arg` the argument as a known
+  part, so `insertcode arg` works. It isn't a loop of the program: it has no index, and no `break` or `continue`.
 * An `if` whose condition compares them with literals, e.g `c.kind == .binary` or `b.op == "<"`, with `&&`, `||` and
   `!`, is folded: only the branch that runs is checked and compiled. An `if` like that which returns leaves out the rest
   of its block, so `if c.kind != .binary { return ...; }` guards what comes after it. An `if` of anything else, e.g
@@ -347,7 +351,8 @@ the `Panic` with the text of the condition:
 assert :: (condition: Code<bool>, message := "") {
     if condition.kind == .binary {
         b := condition as *ast.BinaryExpr;
-        if (b.op == "==" || b.op == "<" || ...) && b.left.text != "null" && b.right.text != "null" {
+        isComparison := b.op == "==" || b.op == "<" || ...;
+        if isComparison && b.left.text != "null" && b.right.text != "null" {
             left  := insertcode b.left;
             right := insertcode b.right;
             ok := false;
@@ -365,8 +370,33 @@ assert :: (condition: Code<bool>, message := "") {
 * dbms takes its lambdas as `Code<F>` and makes SQL of their trees when the query runs; `Expr<F>` is gone. A call in
   such a lambda that gives a value and an error is its value, e.g `p.author()` of `p => p.author().name`, as the tree
   is made into SQL. A lambda that uses that can't be run with `insertcode`.
-* Next: `compiler.error(node, message)` in an `eval`, and statement nodes. dbms keeps making its SQL when the query
-  runs, to keep compile times small.
+* Next: statement nodes. dbms keeps making its SQL when the query runs, to keep compile times small.
+
+### Reporting like the compiler
+
+`compiler.error`, `compiler.warning`, `compiler.info` and `compiler.hint` (`std/prelude/compiler.sd`) report like the
+compiler does. An error fails the build. Each takes where, a format and its values, e.g
+
+```
+divide :: (a: Code<int>, b: Code<int>) -> int {
+    if b.text == "0" { compiler.error(b, "% is divided by zero", a.text); }
+    return (insertcode a) / (insertcode b);
+}
+
+x := divide(n, 0);   // error: n is divided by zero, at the 0
+```
+
+* In a copy of a function with `Code` parameters, a report that is reached while compiling is reported then: one in a
+  folded `if`, or not in an `if` at all. One in an `if`, a loop or a switch that runs in the program is an error. Where
+  is a known part, e.g `b`, or `null` for the call. The format and its values are literals or what is known of a
+  `Code`, e.g `b.op`, or a known part, which is its text. A warning, info or hint isn't a part of the program.
+* In `eval`, a report is at the `eval`, with the values that the eval worked out, e.g
+  `SIZE :: eval tableSize(-1);` where `tableSize` calls `compiler.error(null, "a table can't have % rows", rows)`.
+  The interpreter takes `compiler.reportInEval` in place of the program (`src/ir_interp.c`).
+* A program has no compiler to report to: a report that runs in it panics.
+
+The format of `print`, `sprint` and the others with a `format: string` and `...any` is checked against its values when
+it is a literal or a constant of one, e.g `LINE :: "% of %";`.
 
 ## Use cases, step by step
 

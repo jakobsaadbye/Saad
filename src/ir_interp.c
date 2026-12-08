@@ -51,6 +51,11 @@ typedef struct Interp {
     uintptr_t  *block_keys;
     int        *block_index;
     int         block_capacity;
+
+    // compiler.error, warning, info and hint of the eval are reported at it
+    Parser     *parser;
+    Ast        *at;
+    bool        reported_error;
 } Interp;
 
 typedef struct InterpBlock {
@@ -400,6 +405,13 @@ static uint8_t *interp_address_of(Interp *I, int64_t *regs, uint8_t **slots, IrA
     }
 }
 
+// compiler.reportInEval of std/prelude/compiler.sd, which the compiler takes in place of the program
+static bool interp_is_compiler_report(Interp *I, IrFunction *func) {
+    if (func == NULL || I->parser == NULL || I->parser->compiler_file_path == NULL || func->source_file == NULL) return false;
+    if (func->source_name == NULL || strstr(func->source_name, "reportInEval") == NULL) return false;
+    return strcmp(func->source_file, I->parser->compiler_file_path) == 0 || strstr(func->source_file, "compiler.sd") != NULL;
+}
+
 static int64_t interp_call_instruction(Interp *I, IrFunction *func, int64_t *regs, IrCall *call) {
     int64_t args[64];
     IrType  types[64];
@@ -415,6 +427,14 @@ static int64_t interp_call_instruction(Interp *I, IrFunction *func, int64_t *reg
     } else {
         global = interp_function_at(I, (uint8_t *) regs[call->callee]);
         if (global == NULL) interp_fail(I, "eval called a pointer that isn't a function");
+    }
+    if (global->kind == IR_GLOBAL_FUNCTION && interp_is_compiler_report(I, global->function) && call->arg_count == 3) {
+        // compiler.reportInEval(kind, data, count)
+        const char *labels[] = { LABEL_ERROR, LABEL_WARNING, LABEL_NOTE, LABEL_HINT };
+        int64_t kind = args[0] >= 0 && args[0] < 4 ? args[0] : 0;
+        report_error_ast(I->parser, labels[kind], I->at, "%.*s", (int) args[2], (const char *) args[1]);
+        if (kind == 0) I->reported_error = true;
+        return 0;
     }
     if (global->kind == IR_GLOBAL_FUNCTION) return interp_call(I, global->function, args, call->arg_count);
     return interp_call_c_function(I, global, call, args, types);
@@ -962,6 +982,8 @@ static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_chec
 
     Interp *I = calloc(1, sizeof(Interp));
     I->module = module;
+    I->parser = parser;
+    I->at     = (Ast *)thunk;
     interp_place_globals(I);
 
     IrFunction *func = module->globals.items[thunk_global]->function;
@@ -1000,6 +1022,7 @@ static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_chec
         else                   report_error_ast(parser, LABEL_ERROR, (Ast *)thunk, "eval threw an error");
         return false;
     }
+    if (I->reported_error) return false;
     memcpy(out, result, 16);
     if (type && type->kind == TYPE_POINTER) {
         // A descriptor is a global of the type it describes, e.g a *Type of #type(T)

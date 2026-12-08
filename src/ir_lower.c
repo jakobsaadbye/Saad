@@ -2896,6 +2896,7 @@ static Value lower_inline_call(Lowerer *L, AstFunctionCall *call);
 static Value lower_call(Lowerer *L, AstFunctionCall *call, int *ret_slots, int max_ret_slots) {
     AstFunctionDefn *func_defn = call->func_defn;
     if (func_defn == NULL) lower_fail(L, (Ast *) call, "Compiler Error: Call without a resolved function");
+    if (call->is_compile_time_only) return value_none();   // compiler.warning, reported while compiling
     if (call->is_inline) {
         Value v = lower_inline_call(L, call);
         if (ret_slots && max_ret_slots > 0 && v.kind == VALUE_PLACE) ret_slots[0] = v.addr.base;
@@ -3957,6 +3958,7 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     }
     case AST_WHILE:             lower_while(L, (AstWhile *) stmt); return;
     case AST_FOR: {
+        if (((AstFor *) stmt)->unrolled) { lower_block(L, ((AstFor *) stmt)->unrolled); return; }   // for arg in call.args
         // The loop variables are in a scope of the for, so two loops can have an 'i' each
         int outer = enter_scope(L, stmt);
         lower_for(L, (AstFor *) stmt);
