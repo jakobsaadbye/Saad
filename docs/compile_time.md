@@ -277,27 +277,28 @@ orElse :: <T>(a: ?T, b: Code<T>) -> T {
 // The text of any code and its value
 dbg :: (x: Code) { print("% = %", x.text, insertcode x); }
 
-// A { ... } after the arguments is the last argument
-measure :: (name: string, body: Code) {
+// Runs the work between two readings of the clock
+measure :: (name: string, work: Code) {
     start := now();
-    insertcode body;
+    insertcode work;
     print("% took %", name, now() - start);
 }
 
-measure("load") { loadAssets(); }
+measure("load", loadAssets());
 dbg(xs.count * 2);   // xs.count * 2 = 6
 ```
 
 * `Code<T>`: an expression of type `T`, checked as one where it is written, so an error points at the caller. `T` may be
   a type parameter, which the argument gives, e.g `orElse(age, 0)`.
-* `Code`: any expression, of any type, or a block `{ ... }` of statements. `c.type` is its type.
+* `Code`: any expression, of any type. `c.type` is its type.
 * `c.text` is the text it was written with, a constant. A `Code` parameter is only inserted or read with `.text` and
   `.type`; used as a value it is an error.
 * The function is copied for each call and put in there (like an inline function), so the inserted code uses the
   locals of the caller and runs at full speed. A `return` in the function gives the value of the call.
 * The code of an argument keeps its meaning: its names are of where it was written, even when the function has a local
-  of the same name, and a `return`, `break` or `continue` in a `{ ... }` is of the caller, e.g a `break` in
-  `repeat(3) { if done { break; } }` leaves the caller's loop.
+  of the same name.
+* The code is an expression, like any argument. A block of statements isn't one: a function that wants a scope around
+  the code puts its `insertcode` in a block of its own.
 * It works in methods, generic structs and `eval`. For now arguments of a function with `Code` parameters are given by
   their place, not by name, it has no variadic parameter, and gives at most one value.
 * Next: `c.tree`, the tree of the code (the one of expression trees, `docs/expression_trees.md`), with `c.part(i)` the

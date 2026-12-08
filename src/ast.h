@@ -83,7 +83,6 @@ typedef enum AstKind {
     AST_RUN,            // eval expr: the expression runs while compiling, and its value is a constant. See docs/compile_time.md
     AST_TYPE_VALUE,     // A type where a value is wanted, e.g t := User;: its descriptor, a *Type
     AST_INSERT,         // insertcode text: code from a string known while compiling, see docs/compile_time.md
-    AST_CODE_BLOCK,     // A { ... } after the arguments of a call, for a parameter of type Code: its statements, see AstCodeBlock
     AST_EXTEND,         // An extend block. Its methods are statements of the file, the block itself isn't one
 } AstKind;
 
@@ -269,8 +268,8 @@ typedef struct AstIdentifier {
     AstBlock       *scope; // The scope this identifier was declared in
     AstDeclaration *decl; // The declaration it belongs to
 
-    struct Ast    *code;   // Of a parameter of type Code, in the copy of the function made for a call: the code of its
-                           // argument (an AstExpr, or the AstBlock of a { ... }), checked where it was written
+    AstExpr       *code;   // Of a parameter of type Code, in the copy of the function made for a call: the code of its
+                           // argument, checked where it was written
     AstIdentifier *ident_override; // Set on certain identifiers to tell codegen to use a lowered identifier representation instead. E.g variadic parameters are overriden
     int member_index;   // Used to know the insertion order of a struct member
     int member_offset;  // Relative positive offset of the member within the struct
@@ -556,12 +555,6 @@ typedef struct AstFunctionCall {
     Type            *results;                // With AST_FLAG_THROWS_ON_ERROR: all the results, with the error last
     bool             is_inline;              // A call of a function with Code parameters: func_defn is its copy for this call, which is put in here
 } AstFunctionCall;
-
-// { ... } after the arguments of a call, e.g measure("load") { load(); }: the last argument, for a parameter of type Code
-typedef struct AstCodeBlock {
-    AstExpr   head;
-    AstBlock *block;
-} AstCodeBlock;
 
 typedef struct AstExprStmt {
     AstExpr  head;
@@ -947,7 +940,7 @@ Type *primitive_type(PrimitiveKind kind);              // Defined in ast.c
 // of where it was written. c.text is its text and c.type its type. See docs/compile_time.md
 typedef struct TypeCode {
     Type  head;
-    Type *of;   // T of Code<T>: the argument is checked as a T. NULL for Code: any expression, or a block { ... }
+    Type *of;   // T of Code<T>: the argument is checked as a T. NULL for Code: any expression
 } TypeCode;
 
 typedef struct TypePointer {

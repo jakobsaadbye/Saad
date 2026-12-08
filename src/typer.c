@@ -7288,10 +7288,10 @@ static AstIdentifier *code_parameter(Typer *typer, AstExpr *expr) {
 }
 
 // The text of the code as it is written, e.g "xs.count == 3"
-static char *code_text(Ast *code) {
-    AstFile *file = code->file;
-    int start = code->kind == AST_BLOCK ? code->start.input_idx : expression_text_start((AstExpr *)code);
-    int end   = code->end.input_idx;
+static char *code_text(AstExpr *code) {
+    AstFile *file = code->head.file;
+    int start = expression_text_start(code);
+    int end   = code->head.end.input_idx;
     if (!file || !file->text || end <= start) return "";
     char *text = malloc(end - start + 1);
     memcpy(text, file->text + start, end - start);
@@ -7366,16 +7366,6 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
         bool is_code = wanted->kind == TYPE_CODE;
         if (is_code) wanted = ((TypeCode *)wanted)->of;
 
-        if (value->head.kind == AST_CODE_BLOCK) {
-            if (!is_code || (wanted && wanted->kind != TYPE_VOID)) {
-                report_error_ast(parser, LABEL_ERROR, (Ast *)value, "A { ... } is given to a parameter of type Code, and '%s' is %s", param->name, type_to_str(param->type));
-                return NULL;
-            }
-            AstBlock *block = ((AstCodeBlock *)value)->block;
-            if (!check_statement(typer, (Ast *)block)) return NULL;
-            value->type = primitive_type(PRIMITIVE_VOID);
-            continue;
-        }
         int index = type_parameter_index(generic, wanted);
         if (!is_code && index < 0) continue;   // After the copy is made, against its type
 
@@ -7439,7 +7429,7 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
         AstIdentifier *param = ((AstIdentifier **)instance->parameters.items)[i];
         AstExpr *value = ((AstArgument **)call->arguments.items)[i]->value;
         if (param->type->kind != TYPE_CODE) continue;
-        param->code = value->head.kind == AST_CODE_BLOCK ? (Ast *)((AstCodeBlock *)value)->block : (Ast *)value;
+        param->code = value;
     }
 
     Typer saved_state = *typer;
@@ -7491,19 +7481,10 @@ static Type *insert_code_parameter(Typer *typer, AstInsert *insert, bool *handle
     AstIdentifier *param = code_parameter(typer, insert->text);
     *handled = param != NULL;
     if (!param) return NULL;
-    Ast *code = param->code;
+    AstExpr *expr = param->code;
     insert->statements = da_init(1, sizeof(Ast *));
     insert->inserted   = true;
     insert->generated  = true;
-    if (code->kind == AST_BLOCK) {
-        if (!insert->is_statement) {
-            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)insert, "'%s' is a block of statements, so it is put in as a statement, e.g insertcode %s;", param->name, param->name);
-            return NULL;
-        }
-        da_append(&insert->statements, code);
-        return primitive_type(PRIMITIVE_VOID);
-    }
-    AstExpr *expr = (AstExpr *)code;
     if (insert->is_statement) {
         AstExprStmt *stmt = ast_allocate(typer->parser, sizeof(AstExprStmt));
         stmt->head.head = expr->head;
@@ -7526,8 +7507,7 @@ static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled)
     if (strcmp(member, "text") == 0) {
         value = tree_string(typer, code_text(param->code), (Ast *)ma);
     } else if (strcmp(member, "type") == 0) {
-        Type *type = param->code->kind == AST_BLOCK ? primitive_type(PRIMITIVE_VOID) : ((AstExpr *)param->code)->type;
-        value = make_type_value(typer, type, (Ast *)ma);
+        value = make_type_value(typer, param->code->type, (Ast *)ma);
     } else {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "Code has 'text' and 'type', and not '%s'", member);
         return NULL;

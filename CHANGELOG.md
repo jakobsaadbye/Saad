@@ -6,9 +6,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 * `Code` parameters: a parameter of type `Code<T>` or `Code` takes the code of its argument instead of its value. The
   function is put in where it is called, and `insertcode c` puts the code there, where it runs with the names of where
-  it was written, as often as the function wants. `c.text` is its text and `c.type` its type. A `{ ... }` after the
-  arguments of a call is its last argument, e.g `measure("load") { loadAssets(); }`; a `return`, `break` or `continue`
-  in it is of the caller. See docs/compile_time.md
+  it was written, as often as the function wants. `c.text` is its text and `c.type` its type. The code is an
+  expression, e.g `measure("load", loadAssets())` or `orElse(age, defaultAge())`. See docs/compile_time.md
 
 ## Update v0.27.0 - 8. Dec 2026
 
