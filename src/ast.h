@@ -274,6 +274,8 @@ typedef struct AstIdentifier {
     AstBlock      *code_scope;   // ... and the scope and file where it was written, where the values of a lambda in it are made
     AstFile       *code_file;
     struct AstFunctionDefn *code_function;
+    AstExpr       *known_code;   // A local given a part of a Code that is known while compiling, e.g b := c as *ast.BinaryExpr: the part
+    AstIdentifier *known_from;   // ... and the Code parameter it is a part of
     AstIdentifier *ident_override; // Set on certain identifiers to tell codegen to use a lowered identifier representation instead. E.g variadic parameters are overriden
     int member_index;   // Used to know the insertion order of a struct member
     int member_offset;  // Relative positive offset of the member within the struct
@@ -565,7 +567,6 @@ typedef struct AstFunctionCall {
 typedef struct AstExprStmt {
     AstExpr  head;
     AstExpr *expr;
-    AstBlock *lowered;   // Set for assert(...) of the prelude: what is checked and lowered instead (check_assert_call)
 } AstExprStmt;
 
 
@@ -645,6 +646,8 @@ typedef struct AstIf {
     AstBlock     *then_block;
     AstBlock     *else_block;
     DynamicArray  else_ifs;  // of *AstIf
+    bool          is_known;     // Its condition is known while compiling, e.g c.kind == .binary of a Code c. Only the block
+    AstBlock     *known_block;  // that runs is checked and compiled: this one, or none when it is NULL
 } AstIf;
 
 // switch status { case .open { ... } case 1..5 { ... } else { ... } }   One value per case. Cases right after each other share the block

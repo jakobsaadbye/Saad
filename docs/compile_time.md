@@ -298,8 +298,9 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
   of the same name.
 * The code is an expression, like any argument. A block of statements isn't one: a function that wants a scope around
   the code puts its `insertcode` in a block of its own.
-* It works in methods, generic structs and `eval`. For now arguments of a function with `Code` parameters are given by
-  their place, not by name, it has no variadic parameter, and gives at most one value.
+* It works in methods, generic structs and `eval`. Arguments are given by place or by name, and a parameter may have a
+  default value, e.g `message := ""` (not a `Code` one). For now it has no variadic parameter and gives at most one
+  value. Being copied into each call, it isn't a value: `f := assert;` is an error.
 * Read as a value, a `Code` parameter is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
   (`std/prelude/ast.sd`). There is a struct for each kind of node: `Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
   `FunctionCall`, and `Expr` for an expression without a node of its own yet, e.g a struct literal. A member `a.b` and
@@ -322,9 +323,48 @@ explain :: (c: Code<bool>) -> string {
   `u => u.age >= minAge`. The lambda is a closure (`docs/closures.md`), so `insertcode c` gives a function that runs
   it. A struct literal in it is an `ast.StructLiteral`. `Code<(T) -> U>` takes the types of the lambda's parameters
   from `T`, and its result binds `U`.
-* Next: the tree is a constant while compiling. Then `insertcode b.left` puts in a part, an `if` with a constant
-  condition, e.g `if c.kind != .binary`, leaves out the other branch, and `assert` moves to the library. Later:
-  statement nodes, and `Expr<F>` becomes `Code<F>`, so dbms makes its SQL while compiling.
+
+### What is known while compiling
+
+The tree of the code is known while compiling, and so are the parts of it: `c`, a member that is a part, e.g `b.left`,
+`b.right`, `u.operand`, `call.callee` or `call.args[0]`, a cast of one e.g `c as *ast.BinaryExpr`, and a local given
+one, e.g `b := c as *ast.BinaryExpr;` (which can't be assigned to).
+
+* `kind`, `op`, `text`, `name` and `type` of a known part are constants, and so is `call.args.count`. Reading a member
+  that its kind doesn't have, e.g the `left` of an identifier, is an error.
+* An `if` whose condition compares them with literals, e.g `c.kind == .binary` or `b.op == "<"`, with `&&`, `||` and
+  `!`, is folded: only the branch that runs is checked and compiled. An `if` like that which returns leaves out the rest
+  of its block, so `if c.kind != .binary { return ...; }` guards what comes after it. An `if` of anything else, e.g
+  `if true`, is an `if` like any other.
+* `insertcode b.left` puts the part in, which was checked where it was written. A number in it, or a constant without
+  a type, has the type of the other side of its comparison, e.g the `3` of `xs.count == 3` is an `int` like `xs.count`.
+* Read as a value, a known part is the `*ast.Code` of it, made where it is read, so a function only pays for a tree
+  that it hands on.
+
+`assert` is library code made of it (`std/prelude/assert.sd`): a comparison's sides are worked out once, and given to
+the `Panic` with the text of the condition:
+
+```
+assert :: (condition: Code<bool>, message := "") {
+    if condition.kind == .binary {
+        b := condition as *ast.BinaryExpr;
+        if (b.op == "==" || b.op == "<" || ...) && b.left.text != "null" && b.right.text != "null" {
+            left  := insertcode b.left;
+            right := insertcode b.right;
+            ok := false;
+            if b.op == "==" { ok = left == right; }
+            else if b.op == "<" { ok = left < right; }
+            ...
+            if !ok { assertFailed(message, condition.text, left, right); }
+            return;
+        }
+    }
+    if !insertcode condition { assertFailed(message, condition.text); }
+}
+```
+
+* Next: `compiler.error(node, message)` in an `eval`, statement nodes, and `Expr<F>` becomes `Code<F>`, so dbms makes
+  its SQL while compiling and the expression trees go.
 
 ## Use cases, step by step
 
@@ -515,7 +555,8 @@ Some special cases are better done without compile-time code, as interfaces of t
    `generated.sd` (for now it shows the line of the `insertcode`). Then move the default `hash` out. Done:
    `extend enum E`, and with it `count`/`names`/`values`/`from` of enums are library code.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
-6. **`Code` values.** Move `??`, the text of `assert` and expression trees out.
+6. **Partly done: `Code` values.** `assert` is library code (`std/prelude/assert.sd`). Still to do: `??` and the
+   expression trees.
 
 Each step is a pull request with its tests, and each step that moves something out deletes the compiler's code for it.
 

@@ -51,7 +51,7 @@ main :: () {
     {
         message := "";
         try { assert(5 < 2 * 2); } catch (e) { message = e.message; }
-        assert(message == "Assertion failed: 5 < 2 * 2", message);
+        assert(message == "Assertion failed: 5 < 2 * 2\n    left:  5\n    right: 4", message);
     }
     {
         x := 1;
@@ -73,10 +73,4 @@ main :: () {
 
     // Each side is worked out once
     assert(calls == 1);
-
-    // assert is a function, so it can be given as a value. Then it doesn't know the text of the condition
-    check := assert;
-    message := "";
-    try { check(false, "a value"); } catch (e) { message = e.message; }
-    assert(message == "Assertion failed: a value", message);
 }

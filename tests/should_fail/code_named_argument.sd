@@ -1,0 +1,6 @@
+// expect-error: 'f' has no parameter named 'size'
+f :: (c: Code, label := "") { x := insertcode c; }
+
+main :: () {
+    f(1, size: 2);
+}

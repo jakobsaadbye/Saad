@@ -1,0 +1,7 @@
+// expect-error: This code is an identifier, which has no 'left'
+f :: (c: Code) { x := c.left; }
+
+main :: () {
+    n := 1;
+    f(n);
+}

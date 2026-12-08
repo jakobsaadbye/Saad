@@ -15,7 +15,7 @@ std/
                     toUpper, toLower, digitValue, ...)
     errors.sd       error, err.is, newError and panic, and the functions the compiler calls to throw, e.g for a
                     null pointer (@private: only the compiler calls them)
-    assert.sd       assert(condition, message), and assertFailed (@private), which the compiler calls for an assert
+    assert.sd       assert(condition, message) with a Code<bool> condition, and assertFailed (@private), which it calls
                     that fails with the text of its condition and the values of the two sides of a comparison
   allocators/   namespace allocators: Arena (arena.sd) and Pool (pool.sd) (see docs/allocators.md)
   c/            namespace c: bindings for the C runtime (stdio, stdlib, string)
@@ -936,6 +936,6 @@ c.string{p}.toString();             // a pointer of C, made into one
 * `math` vectors of its own, apart from raylib's.
 * `hash` (e.g fnv1a, crc32), `base64` (e.g fnv1a, crc32) and `threads` (a portable layer over `os.windows`).
 
-The functions of the prelude that only the compiler calls, e.g `assertFailed`, `traceThrow`, the `panic...` of a failed
+The functions of the prelude that only the compiler calls, e.g `traceThrow`, the `panic...` of a failed
 check and `startThreadBlocks`, are `@private`: a program doesn't see them (they aren't imported into its files), and the
 compiler finds them by name in their own file. `reportUncaught` stays public, as `std/thread` calls it.

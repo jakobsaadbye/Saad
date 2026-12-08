@@ -131,6 +131,11 @@ static bool is_frame_closure(Typer *typer, AstExpr *expr);
 static bool check_closures_for_c(Typer *typer, AstFunctionCall *call);
 static AstIdentifier *place_variable(Typer *typer, AstExpr *place);
 static bool check_not_capture(Typer *typer, AstExpr *place);
+static bool fold_condition(Typer *typer, AstExpr *condition, bool *value);
+bool always_returns(Ast *stmt);
+static AstExpr *tree_null(Typer *typer, Ast *at);
+static Type *pointer_to(Typer *typer, Type *type);
+static bool check_known_declaration(Typer *typer, AstDeclaration *decl, bool *handled);
 void statically_cast_literal(AstLiteral *untyped_literal, Type *cast_into);
 void reserve_local_storage(AstFunctionDefn *func_defn, int size);
 void reserve_temporary_storage(AstFunctionDefn *func_defn, int size);
@@ -880,11 +885,15 @@ bool check_block(Typer *typer, AstBlock *block) {
         Ast *stmt = ((Ast **)block->statements.items)[i];
         if (typer->generic_depth > 0 && !typer->indexing_unused_generics) {
             if (!check_statement(typer, stmt)) return false;
-            continue;
-        }
-        if (!check_statement_and_recover(typer, stmt)) {
+        } else if (!check_statement_and_recover(typer, stmt)) {
             all_ok = false;
             typer->current_scope = block;
+        }
+        // After an if that is known while compiling and returns, e.g if c.kind != .binary { return c.text; } of a Code c, the
+        // rest doesn't run, and isn't checked nor compiled
+        if (stmt->kind == AST_IF && ((AstIf *)stmt)->is_known && ((AstIf *)stmt)->known_block && always_returns((Ast *)((AstIf *)stmt)->known_block)) {
+            block->statements.count = i + 1;
+            break;
         }
     }
     if (!all_ok) return false;
@@ -5288,67 +5297,6 @@ AstEnumerator *enum_value_is_unique(AstEnum *ast_enum, int value) {
     return NULL;
 }
 
-// How a side of a comparison in an assert is worked out
-typedef enum AssertOperand {
-    ASSERT_VALUE,      // Once, into a hidden local, e.g xs.count
-    ASSERT_CONSTANT,   // Where it is written, as it has no effects and takes its type from the other side, e.g 5, "ada"
-    ASSERT_TAKES_TYPE, // Into a hidden local of the type of the other side, e.g .open, default, {1, 2}, .verbose | .color
-} AssertOperand;
-
-static AssertOperand assert_operand_kind(AstExpr *expr) {
-    switch (expr->head.kind) {
-    case AST_LITERAL: {
-        LiteralKind kind = ((AstLiteral *)expr)->kind;
-        return kind == LITERAL_IDENTIFIER || kind == LITERAL_NULL ? ASSERT_VALUE : ASSERT_CONSTANT;
-    }
-    case AST_ENUM_LITERAL:   return ((AstEnumLiteral *)expr)->explicit_type == NULL ? ASSERT_TAKES_TYPE : ASSERT_VALUE;
-    case AST_STRUCT_LITERAL: return ((AstStructLiteral *)expr)->explicit_type == NULL ? ASSERT_TAKES_TYPE : ASSERT_VALUE;
-    case AST_DEFAULT_VALUE:  return ASSERT_TAKES_TYPE;
-    case AST_UNARY:          return assert_operand_kind(((AstUnary *)expr)->expr);
-    case AST_BINARY: {
-        // e.g -1 + 2 is a constant, and .verbose | .color takes the type of the other side
-        AssertOperand left  = assert_operand_kind(((AstBinary *)expr)->left);
-        AssertOperand right = assert_operand_kind(((AstBinary *)expr)->right);
-        if (left == right) return left;
-        return ASSERT_VALUE;
-    }
-    default:
-        return ASSERT_VALUE;
-    }
-}
-
-// A copy of a constant of an assert (ASSERT_CONSTANT), to give it to assertFailed too: an expression is checked once
-static AstExpr *copy_assert_constant(Typer *typer, AstExpr *expr) {
-    switch (expr->head.kind) {
-    case AST_LITERAL: {
-        AstLiteral *copy = ast_allocate(typer->parser, sizeof(AstLiteral));
-        *copy = *(AstLiteral *)expr;
-        copy->head.type = NULL;
-        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
-        return (AstExpr *)copy;
-    }
-    case AST_UNARY: {
-        AstUnary *copy = ast_allocate(typer->parser, sizeof(AstUnary));
-        *copy = *(AstUnary *)expr;
-        copy->head.type = NULL;
-        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
-        copy->expr = copy_assert_constant(typer, ((AstUnary *)expr)->expr);
-        return (AstExpr *)copy;
-    }
-    case AST_BINARY: {
-        AstBinary *copy = ast_allocate(typer->parser, sizeof(AstBinary));
-        *copy = *(AstBinary *)expr;
-        copy->head.type = NULL;
-        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
-        copy->left  = copy_assert_constant(typer, ((AstBinary *)expr)->left);
-        copy->right = copy_assert_constant(typer, ((AstBinary *)expr)->right);
-        return (AstExpr *)copy;
-    }
-    default:
-        return expr;
-    }
-}
-
 // Where the text of an expression starts: some nodes start at their operator, e.g a call at its '(', so this is the
 // start of the leftmost part of it, e.g the n of next() == 5
 static int expression_text_start(AstExpr *expr) {
@@ -5369,223 +5317,7 @@ static int expression_text_start(AstExpr *expr) {
     return start;
 }
 
-static bool is_null_literal(AstExpr *expr) {
-    return expr->head.kind == AST_LITERAL && ((AstLiteral *)expr)->kind == LITERAL_NULL;
-}
-
-// A local of the block that holds the value, checked, of the type, or of the type of the value when type is NULL
-// It is declared at 'at', the start of the assert, so that the uses in the condition and the call come after it
-static AstIdentifier *make_assert_local(Typer *typer, AstBlock *block, const char *side, AstExpr *value, Type *type, Ast *at) {
-    Parser *parser = typer->parser;
-    char *name = malloc(40);
-    snprintf(name, 40, "$assert%d_%s", typer->next_hidden_local_id++, side);
-
-    AstIdentifier *ident = ast_allocate(parser, sizeof(AstIdentifier));
-    ident->head.kind  = AST_IDENTIFIER;
-    ident->head.file  = value->head.file;
-    ident->head.start = at->start;
-    ident->head.end   = at->start;
-    ident->name       = name;
-    ident->scope      = block;
-
-    AstDeclaration *decl = ast_allocate(parser, sizeof(AstDeclaration));
-    decl->head.kind  = AST_DECLARATION;
-    decl->head.file  = value->head.file;
-    decl->head.start = at->start;
-    decl->head.end   = value->head.end;
-    decl->head.flags = AST_FLAG_COMPILER_GENERATED;
-    decl->idents     = da_init(1, sizeof(AstIdentifier *));
-    decl->values     = da_init(1, sizeof(AstExpr *));
-    decl->type       = type;
-    decl->flags      = (type ? DECLARATION_TYPED : DECLARATION_INFER) | DECLARATION_IS_COMPILER_GENERATED;
-    da_append(&decl->idents, ident);
-    da_append(&decl->values, value);
-    ident->decl = decl;
-    if (type) ident->type = type;
-
-    da_append(&block->identifiers, ident);
-    da_append(&block->statements, decl);
-    if (!check_statement(typer, (Ast *)decl)) return NULL;
-    return ident;
-}
-
-// assert(condition) and assert(condition, message) of the prelude (std/prelude/assert.sd) as a statement: the condition
-// is checked where it is written, and assertFailed of assert.sd is called when it is false, with the text of the
-// condition. For a comparison, the values of its two sides are worked out once, into hidden locals, and given too:
-//
-//     { $left := a; $right := b; if !($left == $right) { assertFailed(message, "a == b", $left, $right); } }
-//
-// The statement is that block (AstExprStmt.lowered). Returns 1 when it is done, 0 on an error, and -1 when the call
-// isn't one of the assert of the prelude, e.g of a function of the program named assert
-static int check_assert_call(Typer *typer, AstExprStmt *expr_stmt) {
-    Parser *parser = typer->parser;
-    AstExpr *expr  = expr_stmt->expr;
-    if (expr->head.kind != AST_FUNCTION_CALL || parser->assert_file == NULL) return -1;
-    AstFunctionCall *call = (AstFunctionCall *)expr;
-    if (call->expression->head.kind != AST_LITERAL || ((AstLiteral *)call->expression)->kind != LITERAL_IDENTIFIER) return -1;
-    if (strcmp(((AstLiteral *)call->expression)->as.value.identifier.name, "assert") != 0) return -1;
-
-    AstIdentifier *callee = lookup_from_scope(parser, typer->current_scope, "assert");
-    if (callee == NULL) callee = find_identifier_in_scope(parser->assert_file->scope, "assert");   // e.g in the collections
-    while (callee && callee->imported_from) callee = callee->imported_from;
-    if (callee == NULL || callee->head.file != parser->assert_file) return -1;
-
-    // The condition, and the message by its place or its name
-    AstExpr *condition = NULL, *message = NULL;
-    for (int i = 0; i < call->arguments.count; i++) {
-        AstArgument *arg = ((AstArgument **)call->arguments.items)[i];
-        bool named_message = arg->ident && strcmp(arg->ident->name, "message") == 0;
-        bool named_condition = arg->ident && strcmp(arg->ident->name, "condition") == 0;
-        if (arg->ident && !named_message && !named_condition) return -1;   // Checked as a call, which reports it
-        if (named_condition || (!arg->ident && condition == NULL)) condition = arg->value;
-        else if (named_message || (!arg->ident && message == NULL)) message = arg->value;
-        else return -1;
-    }
-    if (condition == NULL) return -1;
-
-    // The name is a use of the function, for the editor (go to definition, hover, references), like any call's
-    index_identifier_use((Ast *)call->expression, callee);
-
-    AstBlock *scope_before = typer->current_scope;
-    parser->current_scope  = typer->current_scope;
-    AstBlock *lowered      = new_block(parser, BLOCK_IMPERATIVE);
-    parser->current_scope  = scope_before;
-    lowered->head.file          = expr->head.file;
-    lowered->head.start         = expr->head.start;
-    lowered->head.end           = expr->head.end;
-    lowered->enclosing_function = scope_before->enclosing_function;
-    expr_stmt->lowered   = lowered;
-    typer->current_scope = lowered;
-
-    // The text of the condition, as it is written
-    AstFile *file = condition->head.file;
-    char *text = "";
-    int text_start = expression_text_start(condition);
-    if (file && file->text && condition->head.end.input_idx > text_start) {
-        int length = condition->head.end.input_idx - text_start;
-        text = malloc(length + 1);
-        memcpy(text, file->text + text_start, length);
-        text[length] = 0;
-    }
-
-    // A comparison of two values, which aren't both numbers or names of enum values without a type, nor null
-    AstExpr *test = condition;
-    AstIdentifier *left = NULL, *right = NULL;
-    AstExpr *shown_left = NULL, *shown_right = NULL;   // What assertFailed gets: a hidden local, or a constant as it is written
-    bool ok = true;
-    if (condition->head.kind == AST_BINARY) {
-        AstBinary *binary = (AstBinary *)condition;
-        TokenType op = binary->operator;
-        bool is_comparison = op == TOKEN_DOUBLE_EQUAL || op == TOKEN_NOT_EQUAL || op == '<' || op == '>' || op == TOKEN_LESS_EQUAL || op == TOKEN_GREATER_EQUAL;
-        AssertOperand left_kind  = assert_operand_kind(binary->left);
-        AssertOperand right_kind = assert_operand_kind(binary->right);
-        bool one_is_value = left_kind == ASSERT_VALUE || right_kind == ASSERT_VALUE;
-        if (is_comparison && one_is_value && !is_null_literal(binary->left) && !is_null_literal(binary->right)) {
-            // The value first, as a side that takes its type takes the type of the value, e.g x of .open == x
-            AstExpr *left_test = binary->left, *right_test = binary->right;
-            if (left_kind == ASSERT_VALUE) {
-                left = make_assert_local(typer, lowered, "left", binary->left, NULL, (Ast *)expr);
-                ok = left != NULL;
-                if (ok && right_kind != ASSERT_CONSTANT) {
-                    right = make_assert_local(typer, lowered, "right", binary->right, right_kind == ASSERT_TAKES_TYPE ? left->type : NULL, (Ast *)expr);
-                    ok = right != NULL;
-                }
-            } else {
-                right = make_assert_local(typer, lowered, "right", binary->right, NULL, (Ast *)expr);
-                ok = right != NULL;
-                if (ok && left_kind != ASSERT_CONSTANT) {
-                    left = make_assert_local(typer, lowered, "left", binary->left, right->type, (Ast *)expr);
-                    ok = left != NULL;
-                }
-            }
-            if (ok) {
-                if (left)  left_test  = (AstExpr *)make_resolved_identifier_literal(typer, left, (Ast *)binary->left);
-                if (right) right_test = (AstExpr *)make_resolved_identifier_literal(typer, right, (Ast *)binary->right);
-                test = (AstExpr *)make_binary(typer, op, left_test, right_test, (Ast *)binary);
-                shown_left  = left  ? (AstExpr *)make_resolved_identifier_literal(typer, left, (Ast *)condition)  : copy_assert_constant(typer, binary->left);
-                shown_right = right ? (AstExpr *)make_resolved_identifier_literal(typer, right, (Ast *)condition) : copy_assert_constant(typer, binary->right);
-            }
-        }
-    }
-
-    // if !(test) { assertFailed(message, "text", left, right); }
-    AstIdentifier *failed = ok ? find_identifier_in_scope(parser->assert_file->scope, "assertFailed") : NULL;
-    if (ok && failed == NULL) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)expr, "Compiler Error: assertFailed isn't in std/prelude/assert.sd");
-        ok = false;
-    }
-    if (ok) {
-        AstFunctionCall *fail = ast_allocate(parser, sizeof(AstFunctionCall));
-        fail->head.head       = expr->head;
-        fail->head.head.kind  = AST_FUNCTION_CALL;
-        fail->head.head.flags = AST_FLAG_COMPILER_GENERATED;
-        fail->expression      = (AstExpr *)make_resolved_identifier_literal(typer, failed, (Ast *)expr);
-        fail->arguments       = da_init(4, sizeof(AstArgument *));
-        fail->type_args       = da_init(1, sizeof(Type *));
-        fail->paren_start_token = call->paren_start_token;
-        AstExpr *args[4] = { message ? message : tree_string(typer, "", (Ast *)expr), tree_string(typer, text, (Ast *)condition), NULL, NULL };
-        int count = 2;
-        if (shown_left && shown_right) {
-            args[2] = shown_left;
-            args[3] = shown_right;
-            count = 4;
-        }
-        for (int i = 0; i < count; i++) {
-            AstArgument *argument = generate_argument_from_expr(typer, args[i]);
-            da_append(&fail->arguments, argument);
-        }
-
-        AstExprStmt *fail_stmt = ast_allocate(parser, sizeof(AstExprStmt));
-        fail_stmt->head.head       = expr->head;
-        fail_stmt->head.head.kind  = AST_EXPR_STMT;
-        fail_stmt->head.head.flags = AST_FLAG_COMPILER_GENERATED;
-        fail_stmt->expr            = (AstExpr *)fail;
-
-        parser->current_scope = lowered;
-        AstBlock *then_block = new_block(parser, BLOCK_IMPERATIVE);
-        parser->current_scope = scope_before;
-        then_block->head.file          = expr->head.file;
-        then_block->head.start         = expr->head.start;
-        then_block->head.end           = expr->head.end;
-        then_block->enclosing_function = scope_before->enclosing_function;
-        da_append(&then_block->statements, fail_stmt);
-
-        AstUnary *not        = ast_allocate(parser, sizeof(AstUnary));
-        not->head.head       = test->head;
-        not->head.head.kind  = AST_UNARY;
-        not->head.head.flags = AST_FLAG_COMPILER_GENERATED;
-        not->operator        = OP_NOT;
-        not->expr            = test;
-
-        AstIf *ast_if      = ast_allocate(parser, sizeof(AstIf));
-        ast_if->head.kind  = AST_IF;
-        ast_if->head.file  = expr->head.file;
-        ast_if->head.start = expr->head.start;
-        ast_if->head.end   = expr->head.end;
-        ast_if->head.flags = AST_FLAG_COMPILER_GENERATED;
-        ast_if->condition  = (AstExpr *)not;
-        ast_if->then_block = then_block;
-        ast_if->else_ifs   = da_init(1, sizeof(AstIf *));
-        da_append(&lowered->statements, ast_if);
-
-        // The condition is checked by the if, which says what is wrong with one that isn't a bool, e.g an error
-        ok = check_statement(typer, (Ast *)ast_if);
-        if (ok && message) {
-            Type *type = message->type;
-            if (type && type->kind != TYPE_STRING) {
-                report_error_ast(parser, LABEL_ERROR, (Ast *)message, "The message of an assert is a string, not a %s", type_to_str(type));
-                ok = false;
-            }
-        }
-    }
-    typer->current_scope = scope_before;
-    return ok ? 1 : 0;
-}
-
 bool check_expr_stmt(Typer *typer, AstExprStmt *expr_stmt) {
-    int assert_call = check_assert_call(typer, expr_stmt);
-    if (assert_call >= 0) return assert_call == 1;
-
     Type *expr_type = check_expression(typer, expr_stmt->expr, NULL);
     if (expr_type == NULL) {
         return false;
@@ -6557,6 +6289,40 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
 }
 
 bool check_if(Typer *typer, AstIf *ast_if) {
+    // A condition that is known while compiling, e.g c.kind == .binary of a Code c: only the branch that runs is checked
+    bool value;
+    while (fold_condition(typer, ast_if->condition, &value)) {
+        if (value) {
+            ast_if->is_known    = true;
+            ast_if->known_block = ast_if->then_block;
+            return check_block(typer, ast_if->then_block);
+        }
+        if (ast_if->else_ifs.count == 0) {
+            ast_if->is_known    = true;
+            ast_if->known_block = ast_if->else_block;
+            return ast_if->else_block ? check_block(typer, ast_if->else_block) : true;
+        }
+        // The first else if is the if
+        AstIf *next = ((AstIf **)ast_if->else_ifs.items)[0];
+        ast_if->condition  = next->condition;
+        ast_if->then_block = next->then_block;
+        memmove(ast_if->else_ifs.items, (AstIf **)ast_if->else_ifs.items + 1, (ast_if->else_ifs.count - 1) * sizeof(AstIf *));
+        ast_if->else_ifs.count -= 1;
+    }
+    // An else if that is known: one that is false is left out, and one that is true is the else
+    for (int i = 0; i < ast_if->else_ifs.count; i++) {
+        AstIf *else_if = ((AstIf **)ast_if->else_ifs.items)[i];
+        if (!fold_condition(typer, else_if->condition, &value)) continue;
+        if (value) {
+            ast_if->else_block     = else_if->then_block;
+            ast_if->else_ifs.count = i;
+            break;
+        }
+        memmove((AstIf **)ast_if->else_ifs.items + i, (AstIf **)ast_if->else_ifs.items + i + 1, (ast_if->else_ifs.count - i - 1) * sizeof(AstIf *));
+        ast_if->else_ifs.count -= 1;
+        i -= 1;
+    }
+
     Type *condition_type = check_expression(typer, ast_if->condition, NULL);
     if (!condition_type) return NULL;
     if (!check_condition_type(typer, ast_if->condition, condition_type)) return false;
@@ -6662,7 +6428,12 @@ bool check_statement(Typer *typer, Ast *stmt) {
     case AST_IMPORT:            return check_import(typer, (AstImport *)(stmt));
     case AST_EXTERN:            return check_extern(typer, (AstExtern *)(stmt));
     case AST_BLOCK:             return check_block(typer, (AstBlock *)(stmt));
-    case AST_DECLARATION:       return check_declaration(typer, (AstDeclaration *)(stmt)) && check_closure_declaration(typer, (AstDeclaration *)(stmt));
+    case AST_DECLARATION: {
+        bool known = false;   // b := c as *ast.BinaryExpr of a Code c
+        if (!check_known_declaration(typer, (AstDeclaration *)stmt, &known)) return false;
+        if (known) return true;
+        return check_declaration(typer, (AstDeclaration *)(stmt)) && check_closure_declaration(typer, (AstDeclaration *)(stmt));
+    }
     case AST_ASSIGNMENT:        return check_assignment(typer, (AstAssignment *)(stmt)) && check_closure_assignment(typer, (AstAssignment *)(stmt));
     case AST_STRUCT:            return check_struct_statement(typer, (AstStruct *)(stmt));
     case AST_ENUM:              return check_enum_defn(typer, (AstEnum *)stmt);
@@ -6894,6 +6665,7 @@ bool always_returns(Ast *stmt) {
     }
     case AST_IF: {
         AstIf *ast_if = (AstIf *)stmt;
+        if (ast_if->is_known) return ast_if->known_block && always_returns((Ast *)ast_if->known_block);
         if (ast_if->else_block == NULL || !always_returns((Ast *)ast_if->then_block) || !always_returns((Ast *)ast_if->else_block)) return false;
         for (int i = 0; i < ast_if->else_ifs.count; i++) {
             if (!always_returns((Ast *)((AstIf **)ast_if->else_ifs.items)[i]->then_block)) return false;
@@ -7385,13 +7157,6 @@ static void warn_unused_locals(Typer *typer, AstFunctionDefn *func, int start) {
 // and it runs with the names of where it was written. See TypeCode and docs/compile_time.md
 //
 
-// The parameter of type Code that the name is, in the copy of a function for a call, or NULL
-static AstIdentifier *code_parameter(Typer *typer, AstExpr *expr) {
-    if (!is_literal_identifier(expr)) return NULL;
-    AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)expr)->as.value.identifier.name);
-    return ident && ident->code ? ident : NULL;
-}
-
 // The text of the code as it is written, e.g "xs.count == 3"
 static char *code_text(AstExpr *code) {
     AstFile *file = code->head.file;
@@ -7444,20 +7209,55 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
         report_error_ast(parser, LABEL_ERROR, (Ast *)call, "A function with Code parameters can't have a variadic parameter yet");
         return NULL;
     }
+    // The arguments in the order of the parameters: by their place, then by name, and the default values of the others
+    AstArgument **ordered = calloc(count > 0 ? count : 1, sizeof(AstArgument *));
     for (int i = 0; i < call->arguments.count; i++) {
         AstArgument *arg = ((AstArgument **)call->arguments.items)[i];
+        int index = i;
         if (arg->ident) {
-            report_error_ast(parser, LABEL_ERROR, (Ast *)arg->ident, "'%s' has Code parameters, which are given by their place for now, not by name", name);
+            index = -1;
+            for (int k = 0; k < count; k++) {
+                if (strcmp(((AstIdentifier **)generic->parameters.items)[k]->name, arg->ident->name) == 0) index = k;
+            }
+            if (index < 0) {
+                report_error_ast(parser, LABEL_ERROR, (Ast *)arg->ident, "'%s' has no parameter named '%s'", name, arg->ident->name);
+                return NULL;
+            }
+        }
+        if (index >= count) {
+            int skip = call->is_method_call ? 1 : 0;
+            report_error_ast(parser, LABEL_ERROR, (Ast *)call, "'%s' takes %d argument%s, and is given %d", name, count - skip, count - skip == 1 ? "" : "s", call->arguments.count - skip);
+            if (generic->identifier) report_error_ast(parser, LABEL_NOTE, (Ast *)generic->identifier, "Here is the definition of '%s'", name);
             return NULL;
         }
-        arg->param_index = i;
+        if (ordered[index]) {
+            report_error_ast(parser, LABEL_ERROR, (Ast *)arg, "'%s' is given twice", ((AstIdentifier **)generic->parameters.items)[index]->name);
+            return NULL;
+        }
+        arg->param_index = index;
+        ordered[index] = arg;
     }
-    if (call->arguments.count != count) {
-        int skip = call->is_method_call ? 1 : 0;
-        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "'%s' takes %d argument%s, and is given %d", name, count - skip, count - skip == 1 ? "" : "s", call->arguments.count - skip);
-        if (generic->identifier) report_error_ast(parser, LABEL_NOTE, (Ast *)generic->identifier, "Here is the definition of '%s'", name);
-        return NULL;
+    for (int k = 0; k < count; k++) {
+        if (ordered[k]) continue;
+        AstIdentifier *param = ((AstIdentifier **)generic->parameters.items)[k];
+        AstExpr *fallback = param->decl && param->decl->values.count > 0 ? ((AstExpr **)param->decl->values.items)[0] : param->value;
+        if (fallback == NULL || (param->type && param->type->kind == TYPE_CODE)) {
+            report_error_ast(parser, LABEL_ERROR, (Ast *)call, "'%s' isn't given '%s'", name, param->name);
+            if (generic->identifier) report_error_ast(parser, LABEL_NOTE, (Ast *)generic->identifier, "Here is the definition of '%s'", name);
+            return NULL;
+        }
+        AstArgument *arg = ast_allocate(parser, sizeof(AstArgument));
+        arg->head.kind   = AST_ARGUMENT;
+        arg->head.file   = call->head.head.file;
+        arg->head.start  = call->head.head.end;
+        arg->head.end    = call->head.head.end;
+        arg->value       = fallback;
+        arg->param_index = k;
+        ordered[k] = arg;
     }
+    call->arguments.count = 0;
+    for (int k = 0; k < count; k++) da_append(&call->arguments, ordered[k]);
+    free(ordered);
 
     // The type arguments: given, e.g f<int>(...), or from the arguments of a Code<T> or a T
     DynamicArray type_args = da_init(generic->type_params.count + 1, sizeof(Type *));
@@ -7472,6 +7272,7 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
         AstIdentifier *param = ((AstIdentifier **)generic->parameters.items)[i];
         AstExpr *value = ((AstArgument **)call->arguments.items)[i]->value;
         Type *wanted = param->type;
+        if (wanted == NULL) continue;   // e.g message := "", of the type of its default value
         bool is_code = wanted->kind == TYPE_CODE;
         if (is_code) wanted = ((TypeCode *)wanted)->of;
 
@@ -7551,7 +7352,7 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
     for (int i = 0; i < count; i++) {
         AstIdentifier *param = ((AstIdentifier **)instance->parameters.items)[i];
         AstExpr *value = ((AstArgument **)call->arguments.items)[i]->value;
-        if (param->type->kind != TYPE_CODE) continue;
+        if (param->type == NULL || param->type->kind != TYPE_CODE) continue;
         param->code       = value;
         param->code_scope = typer->current_scope;
         param->code_file  = typer->current_file;
@@ -7568,6 +7369,8 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
     typer->enclosing_function_stack = da_init(2, sizeof(AstFunctionDefn *));
     Type *ok = check_function_defn(typer, instance);
     typer_restore_state(typer, saved_state);
+    typer->inside_declaration = saved_state.inside_declaration;
+    typer->generic_depth      = saved_state.generic_depth;
     if (!ok) {
         report_error_ast(parser, LABEL_NOTE, (Ast *)call, "... in '%s', put in here", name);
         return NULL;
@@ -7767,34 +7570,284 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
     return node;
 }
 
-// A Code parameter read as a value: the *ast.Code of its code, made where it is read
-static Type *check_code_value(Typer *typer, AstLiteral *literal, AstIdentifier *param) {
-    if (typer->parser->ast_file == NULL) {
-        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)literal, "Compiler Error: std/prelude/ast.sd isn't in the prelude");
+// The tree of a Code is known while compiling: c, its parts e.g b.left, and a local given one e.g b := c as *ast.BinaryExpr.
+// Reading what is known of a part gives a constant e.g b.op is "==" and c.kind is .binary, an if on it is folded (only
+// the branch that runs is checked and compiled), and 'insertcode b.left' puts the part in. See docs/compile_time.md
+
+// The part without a conversion that the compiler put in, which isn't in the code
+static AstExpr *code_unwrap(AstExpr *expr) {
+    while (expr && expr->head.kind == AST_CAST && (expr->head.flags & AST_FLAG_COMPILER_GENERATED)) expr = ((AstCast *)expr)->expr;
+    return expr;
+}
+
+// The ast.AstKind of the node that code_node_of() makes of the part, e.g "binary"
+static const char *code_kind(AstExpr *expr) {
+    expr = code_unwrap(expr);
+    switch (expr->head.kind) {
+    case AST_LITERAL:       return ((AstLiteral *)expr)->kind == LITERAL_IDENTIFIER ? "identifier" : "literal";
+    case AST_UNARY: {
+        AstUnary *unary = (AstUnary *)expr;
+        return unary->operator == OP_NOT || unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS ? "unary" : "expr";
+    }
+    case AST_BINARY:        return tree_operator(((AstBinary *)expr)->operator) ? "binary" : "expr";
+    case AST_MEMBER_ACCESS: return is_literal_identifier(((AstMemberAccess *)expr)->right) ? "binary" : "expr";
+    case AST_ARRAY_ACCESS:  return "binary";
+    case AST_FUNCTION_CALL: return "call";
+    case AST_FUNCTION_DEFN: {
+        AstFunctionDefn *lambda = (AstFunctionDefn *)expr;
+        Ast *only = lambda->is_short_lambda && lambda->body && lambda->body->statements.count == 1 ? ((Ast **)lambda->body->statements.items)[0] : NULL;
+        return only && only->kind == AST_RETURN && ((AstReturn *)only)->values.count == 1 ? "function" : "expr";
+    }
+    default:                return "expr";
+    }
+}
+
+// The first argument of a call that is in the code: a method call that was checked has its receiver as its first argument
+static int code_first_argument(AstFunctionCall *call) {
+    return call->is_method_call && call->expression->head.kind == AST_MEMBER_ACCESS && call->arguments.count > 0 ? 1 : 0;
+}
+
+static bool is_code_node_member(char *name) {
+    return strcmp(name, "left") == 0 || strcmp(name, "right") == 0 || strcmp(name, "operand") == 0 || strcmp(name, "callee") == 0;
+}
+
+// The part that is the member of the part, e.g its left, or NULL
+static AstExpr *code_child(AstExpr *part, char *member) {
+    AstExpr *expr = code_unwrap(part);
+    const char *kind = code_kind(expr);
+    if (strcmp(kind, "binary") == 0) {
+        bool left = strcmp(member, "left") == 0, right = strcmp(member, "right") == 0;
+        if (!left && !right) return NULL;
+        switch (expr->head.kind) {
+        case AST_BINARY:        return left ? ((AstBinary *)expr)->left : ((AstBinary *)expr)->right;
+        case AST_MEMBER_ACCESS: return left ? ((AstMemberAccess *)expr)->left : ((AstMemberAccess *)expr)->right;
+        case AST_ARRAY_ACCESS:  return left ? ((AstArrayAccess *)expr)->left : ((AstArrayAccess *)expr)->index_expr;
+        default:                return NULL;
+        }
+    }
+    if (strcmp(kind, "unary") == 0 && strcmp(member, "operand") == 0) return ((AstUnary *)expr)->expr;
+    if (strcmp(kind, "call") == 0 && strcmp(member, "callee") == 0) return ((AstFunctionCall *)expr)->expression;
+    return NULL;
+}
+
+// The part of a Code that the expression is, when it is known while compiling, and the Code parameter it is of
+static AstExpr *known_code(Typer *typer, AstExpr *expr, AstIdentifier **from) {
+    if (expr == NULL) return NULL;
+    switch (expr->head.kind) {
+    case AST_LITERAL: {
+        if (!is_literal_identifier(expr)) return NULL;
+        AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)expr)->as.value.identifier.name);
+        if (ident && ident->code && ident->type && ident->type->kind == TYPE_CODE) { *from = ident; return ident->code; }
+        if (ident && ident->known_code) { *from = ident->known_from; return ident->known_code; }
         return NULL;
     }
-    // Made where the code was written, as the values of a lambda in it use the names there
+    case AST_CAST: {   // c as *ast.BinaryExpr is a view of the same part
+        AstCast *cast = (AstCast *)expr;
+        if (cast->with_ok || cast->is_type_test || cast->is_error_cast || (expr->head.flags & AST_FLAG_COMPILER_GENERATED)) return NULL;
+        return known_code(typer, cast->expr, from);
+    }
+    case AST_MEMBER_ACCESS: {
+        AstMemberAccess *ma = (AstMemberAccess *)expr;
+        if (!is_literal_identifier(ma->right)) return NULL;
+        AstExpr *parent = known_code(typer, ma->left, from);
+        return parent ? code_child(parent, ((AstLiteral *)ma->right)->as.value.identifier.name) : NULL;
+    }
+    case AST_ARRAY_ACCESS: {   // call.args[1]
+        AstArrayAccess *access = (AstArrayAccess *)expr;
+        AstExpr *index = access->index_expr;
+        if (access->left->head.kind != AST_MEMBER_ACCESS || index->head.kind != AST_LITERAL || ((AstLiteral *)index)->kind != LITERAL_INTEGER) return NULL;
+        AstMemberAccess *ma = (AstMemberAccess *)access->left;
+        if (!is_literal_identifier(ma->right) || strcmp(((AstLiteral *)ma->right)->as.value.identifier.name, "args") != 0) return NULL;
+        AstExpr *parent = known_code(typer, ma->left, from);
+        if (!parent || strcmp(code_kind(parent), "call") != 0) return NULL;
+        AstFunctionCall *call = (AstFunctionCall *)code_unwrap(parent);
+        long long i = ((AstLiteral *)index)->as.value.integer + code_first_argument(call);
+        if (i < code_first_argument(call) || i >= call->arguments.count) return NULL;
+        return ((AstArgument **)call->arguments.items)[i]->value;
+    }
+    default: return NULL;
+    }
+}
+
+// The type that a known part without a type of its own takes where it is, e.g of 3 in xs.count == 3 the int of the other
+// side, as the comparison works it out in that type. Or NULL
+static Type *known_code_context(Typer *typer, AstExpr *expr) {
+    if (expr->head.kind != AST_MEMBER_ACCESS || !is_literal_identifier(((AstMemberAccess *)expr)->right)) return NULL;
+    AstMemberAccess *ma = (AstMemberAccess *)expr;
+    char *member = ((AstLiteral *)ma->right)->as.value.identifier.name;
+    bool left = strcmp(member, "left") == 0;
+    if (!left && strcmp(member, "right") != 0) return NULL;
+    AstIdentifier *from = NULL;
+    AstExpr *parent = known_code(typer, ma->left, &from);
+    if (!parent || code_unwrap(parent)->head.kind != AST_BINARY) return NULL;
+    AstBinary *binary = (AstBinary *)code_unwrap(parent);
+    AstExpr *other = left ? binary->right : binary->left;
+    return other->type && !is_untyped_type(other->type) ? other->type : NULL;
+}
+
+// The string that a member of a known part is, e.g "==" of b.op, or NULL
+static char *known_code_string(Typer *typer, AstExpr *expr) {
+    if (expr->head.kind != AST_MEMBER_ACCESS || !is_literal_identifier(((AstMemberAccess *)expr)->right)) return NULL;
+    AstMemberAccess *ma = (AstMemberAccess *)expr;
+    AstIdentifier *from = NULL;
+    AstExpr *part = known_code(typer, ma->left, &from);
+    if (!part) return NULL;
+    char *member = ((AstLiteral *)ma->right)->as.value.identifier.name;
+    AstExpr *node = code_unwrap(part);
+    const char *kind = code_kind(node);
+    if (strcmp(member, "text") == 0) return code_text(node);
+    if (strcmp(member, "kind") == 0) return (char *)kind;
+    if (strcmp(member, "name") == 0 && strcmp(kind, "identifier") == 0) return ((AstLiteral *)node)->as.value.identifier.name;
+    if (strcmp(member, "op") == 0 && strcmp(kind, "binary") == 0) {
+        if (node->head.kind == AST_MEMBER_ACCESS) return ".";
+        if (node->head.kind == AST_ARRAY_ACCESS)  return "[";
+        return (char *)tree_operator(((AstBinary *)node)->operator);
+    }
+    if (strcmp(member, "op") == 0 && strcmp(kind, "unary") == 0) return ((AstUnary *)node)->operator == OP_NOT ? "!" : "-";
+    return NULL;
+}
+
+// If the condition is known while compiling, and what it is: comparisons of what is known of a Code with literals, e.g
+// c.kind == .binary or b.op == "==", and && || ! of those
+static bool fold_known_condition(Typer *typer, AstExpr *expr, bool *value, bool *uses_code) {
+    switch (expr->head.kind) {
+    case AST_LITERAL:
+        if (((AstLiteral *)expr)->kind != LITERAL_BOOLEAN) return false;
+        *value = ((AstLiteral *)expr)->as.value.boolean;
+        return true;
+    case AST_UNARY:
+        if (((AstUnary *)expr)->operator != OP_NOT || !fold_known_condition(typer, ((AstUnary *)expr)->expr, value, uses_code)) return false;
+        *value = !*value;
+        return true;
+    case AST_BINARY: {
+        AstBinary *binary = (AstBinary *)expr;
+        TokenType op = binary->operator;
+        if (op == TOKEN_LOGICAL_AND || op == TOKEN_LOGICAL_OR) {
+            // The left side is worked out first, and the right one only when it decides
+            bool left;
+            if (!fold_known_condition(typer, binary->left, &left, uses_code)) return false;
+            if (left == (op == TOKEN_LOGICAL_OR)) { *value = left; return true; }
+            return fold_known_condition(typer, binary->right, value, uses_code);
+        }
+        if (op != TOKEN_DOUBLE_EQUAL && op != TOKEN_NOT_EQUAL) return false;
+        AstExpr *known = binary->left, *other = binary->right;
+        char *a = known_code_string(typer, known);
+        if (!a) { known = binary->right; other = binary->left; a = known_code_string(typer, known); }
+        if (!a) return false;
+        bool is_kind = strcmp(((AstLiteral *)((AstMemberAccess *)known)->right)->as.value.identifier.name, "kind") == 0;
+        char *b = NULL;
+        if (is_kind && other->head.kind == AST_ENUM_LITERAL && !((AstEnumLiteral *)other)->explicit_type) b = ((AstEnumLiteral *)other)->identifier->name;
+        if (!is_kind && other->head.kind == AST_LITERAL && ((AstLiteral *)other)->kind == LITERAL_STRING) b = ((AstLiteral *)other)->as.value.string.data;
+        if (!b) return false;
+        *uses_code = true;
+        *value = (strcmp(a, b) == 0) == (op == TOKEN_DOUBLE_EQUAL);
+        return true;
+    }
+    default: return false;
+    }
+}
+
+// If the condition of an if is known while compiling. Only then: e.g if true { ... } is an if like any other
+static bool fold_condition(Typer *typer, AstExpr *condition, bool *value) {
+    if (typer->enclosing_function == NULL) return false;
+    bool uses_code = false;
+    return fold_known_condition(typer, condition, value, &uses_code) && uses_code;
+}
+
+// A type of std/prelude/ast.sd, e.g AstKind
+static Type *ast_type(Typer *typer, char *name, Ast *at) {
+    Type *type_name = type_alloc(&typer->parser->type_table, sizeof(Type));
+    type_name->head      = *at;
+    type_name->head.kind = AST_TYPE;
+    type_name->kind      = TYPE_NAME;
+    type_name->name      = name;
+    AstBlock *scope = typer->current_scope;
+    typer->current_scope = typer->parser->ast_file->scope;
+    Type *type = resolve_type(typer, type_name);
+    typer->current_scope = scope;
+    return type;
+}
+
+// A part of a Code read as a value: the *ast.Code of it (or the type it is viewed as), made where it is read. The node is
+// made where the code was written, as the values of a lambda in it use the names there
+static Type *check_code_part_value(Typer *typer, AstExpr *read, AstExpr *part, AstIdentifier *from, Type *as_type) {
+    if (typer->parser->ast_file == NULL) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)read, "Compiler Error: std/prelude/ast.sd isn't in the prelude");
+        return NULL;
+    }
     AstBlock *scope_before = typer->current_scope;
     AstFile  *file_before  = typer->current_file;
-    if (param->code_scope) typer->current_scope = param->code_scope;
-    if (param->code_file)  typer->current_file  = param->code_file;
     AstFunctionDefn *function_before = typer->enclosing_function;
-    if (param->code_function) typer->enclosing_function = param->code_function;
-    AstExpr *tree = code_node_of(typer, param->code, (Ast *)literal);
+    if (from && from->code_scope)    typer->current_scope      = from->code_scope;
+    if (from && from->code_file)     typer->current_file       = from->code_file;
+    if (from && from->code_function) typer->enclosing_function = from->code_function;
+    AstExpr *tree = code_node_of(typer, part, (Ast *)read);
     Type *type = tree ? check_expression(typer, tree, NULL) : NULL;
     typer->current_scope      = scope_before;
     typer->current_file       = file_before;
     typer->enclosing_function = function_before;
     if (!type) return NULL;
-    literal->head.replacement = tree;
+    if (as_type && !types_are_equal(as_type, type)) {
+        AstCast *cast = ast_allocate(typer->parser, sizeof(AstCast));
+        cast->head.head       = read->head;
+        cast->head.head.kind  = AST_CAST;
+        cast->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        cast->expr            = tree;
+        cast->cast_to         = as_type;
+        cast->is_as_cast      = true;
+        type = check_expression(typer, (AstExpr *)cast, NULL);
+        if (!type) return NULL;
+        tree = (AstExpr *)cast;
+    }
+    read->replacement = tree;
     return type;
 }
 
+// A Code parameter read as a value: the *ast.Code of its code
+static Type *check_code_value(Typer *typer, AstLiteral *literal, AstIdentifier *param) {
+    return check_code_part_value(typer, (AstExpr *)literal, param->code, param, NULL);
+}
+
+// b := c as *ast.BinaryExpr, of a part of a Code that is known: b is known too, and isn't a value of the program until it
+// is read as one
+static bool check_known_declaration(Typer *typer, AstDeclaration *decl, bool *handled) {
+    *handled = false;
+    if (!(decl->flags & DECLARATION_INFER) || decl->idents.count != 1 || decl->values.count != 1 || typer->parser->ast_file == NULL) return true;
+    AstExpr *value = ((AstExpr **)decl->values.items)[0];
+    AstIdentifier *from = NULL;
+    AstExpr *part = known_code(typer, value, &from);
+    if (!part) return true;
+    *handled = true;
+    Type *type = NULL;
+    if (value->head.kind == AST_CAST) {
+        type = resolve_type(typer, ((AstCast *)value)->cast_to);
+        if (!type) return false;
+        if (type->kind != TYPE_POINTER) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)value, "A part of a Code is a pointer to a node of ast, e.g *ast.BinaryExpr, not a %s", type_to_str(type));
+            return false;
+        }
+    } else {
+        Type *code = ast_type(typer, "Code", (Ast *)value);
+        if (!code) return false;
+        type = pointer_to(typer, code);
+    }
+    AstIdentifier *ident = ((AstIdentifier **)decl->idents.items)[0];
+    ident->type       = type;
+    ident->known_code = part;
+    ident->known_from = from;
+    ident->flags     |= IDENTIFIER_IS_CONSTANT;
+    decl->flags      |= DECLARATION_CONSTANT;   // Nothing to lower: a read of it is made where it is read
+    decl->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
+    return true;
+}
+
+// insertcode c of a Code parameter c, or of a known part of one e.g insertcode b.left: its code, which was checked where it
+// was written. Gives NULL when the text isn't one, and sets *handled
 static Type *insert_code_parameter(Typer *typer, AstInsert *insert, bool *handled) {
-    AstIdentifier *param = code_parameter(typer, insert->text);
-    *handled = param != NULL;
-    if (!param) return NULL;
-    AstExpr *expr = param->code;
+    AstIdentifier *from = NULL;
+    AstExpr *expr = known_code(typer, insert->text, &from);
+    *handled = expr != NULL;
+    if (!expr) return NULL;
     insert->statements = da_init(1, sizeof(Ast *));
     insert->inserted   = true;
     insert->generated  = true;
@@ -7806,20 +7859,92 @@ static Type *insert_code_parameter(Typer *typer, AstInsert *insert, bool *handle
         da_append(&insert->statements, stmt);
         return primitive_type(PRIMITIVE_VOID);
     }
+    // A number e.g 3 of xs.count == 3, or an untyped constant, has the type of the other side, as the comparison has
+    AstExpr *number = code_unwrap(expr);
+    bool is_number = number->head.kind == AST_LITERAL && (((AstLiteral *)number)->kind == LITERAL_INTEGER || ((AstLiteral *)number)->kind == LITERAL_FLOAT);
+    Type *context = expr->type && (is_untyped_type(expr->type) || is_number) ? known_code_context(typer, insert->text) : NULL;
+    if (context && is_number && (context->kind == TYPE_INTEGER || context->kind == TYPE_FLOAT)) {
+        AstLiteral *copy = ast_allocate(typer->parser, sizeof(AstLiteral));
+        *copy = *(AstLiteral *)number;
+        copy->head.type = NULL;
+        copy->head.replacement = NULL;
+        copy->head.head.flags &= ~(AST_FLAG_IS_TYPE_CHECKED | AST_FLAG_OPERAND_CHECKED);
+        if (!check_expression(typer, (AstExpr *)copy, context)) return NULL;
+        expr = (AstExpr *)copy;
+    } else if (context && expr->type && is_untyped_type(expr->type)) {
+        AstCast *cast = ast_allocate(typer->parser, sizeof(AstCast));
+        cast->head.head       = expr->head;
+        cast->head.head.kind  = AST_CAST;
+        cast->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        cast->expr            = expr;
+        cast->cast_to         = context;
+        cast->is_as_cast      = true;
+        if (!check_expression(typer, (AstExpr *)cast, NULL)) return NULL;
+        expr = (AstExpr *)cast;
+    }
     insert->head.replacement = expr;
     return expr->type;
 }
 
-// c.text and c.type of a Code parameter c: the text it was written with, and its type, known while compiling. Its other
-// members are those of the *ast.Code that c is as a value
+// A member of a known part of a Code: its text, kind, op, name and type are constants, and its parts e.g b.left are known.
+// Its other members are those of the *ast.Code that it is as a value
 static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled) {
-    AstIdentifier *param = code_parameter(typer, ma->left);
-    char *member = is_literal_identifier(ma->right) ? ((AstLiteral *)ma->right)->as.value.identifier.name : "";
-    *handled = param != NULL && (strcmp(member, "text") == 0 || strcmp(member, "type") == 0);
-    if (!*handled) return NULL;
-    AstExpr *value = strcmp(member, "text") == 0 ? tree_string(typer, code_text(param->code), (Ast *)ma)
-                                                 : make_type_value(typer, param->code->type, (Ast *)ma);
-    Type *type = check_expression(typer, value, NULL);
+    *handled = false;
+    if (!is_literal_identifier(ma->right) || typer->parser->ast_file == NULL) return NULL;
+    char *member = ((AstLiteral *)ma->right)->as.value.identifier.name;
+    AstIdentifier *from = NULL;
+    if (strcmp(member, "count") == 0 && ma->left->head.kind == AST_MEMBER_ACCESS) {   // call.args.count
+        AstMemberAccess *args = (AstMemberAccess *)ma->left;
+        AstExpr *call = is_literal_identifier(args->right) && strcmp(((AstLiteral *)args->right)->as.value.identifier.name, "args") == 0 ? known_code(typer, args->left, &from) : NULL;
+        if (!call || strcmp(code_kind(call), "call") != 0) return NULL;
+        AstFunctionCall *checked = (AstFunctionCall *)code_unwrap(call);
+        AstExpr *count = tree_integer(typer, checked->arguments.count - code_first_argument(checked), (Ast *)ma);
+        *handled = true;
+        Type *type = check_expression(typer, count, NULL);
+        if (!type) return NULL;
+        ma->head.replacement = count;
+        return type;
+    }
+    AstExpr *part = known_code(typer, ma->left, &from);
+    if (!part) return NULL;
+    AstExpr *node = code_unwrap(part);
+    const char *kind = code_kind(node);
+    AstExpr *value = NULL;
+    Type *wanted = NULL;
+    if (strcmp(member, "kind") == 0) {
+        AstEnumLiteral *literal = ast_allocate(typer->parser, sizeof(AstEnumLiteral));
+        literal->head.head       = ma->head.head;
+        literal->head.head.kind  = AST_ENUM_LITERAL;
+        literal->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+        literal->identifier      = ast_allocate(typer->parser, sizeof(AstIdentifier));
+        literal->identifier->name = (char *)kind;
+        value  = (AstExpr *)literal;
+        wanted = ast_type(typer, "AstKind", (Ast *)ma);
+        if (!wanted) return NULL;
+    } else if (strcmp(member, "type") == 0) {
+        value = node->type ? make_type_value(typer, node->type, (Ast *)ma) : tree_null(typer, (Ast *)ma);
+    } else if (strcmp(member, "text") == 0 || strcmp(member, "op") == 0 || strcmp(member, "name") == 0) {
+        char *text = known_code_string(typer, (AstExpr *)ma);
+        if (!text) {
+            *handled = true;
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "This code is %s %s, which has no '%s'", strcmp(kind, "identifier") == 0 || strcmp(kind, "unary") == 0 || strcmp(kind, "expr") == 0 ? "an" : "a", kind, member);
+            return NULL;
+        }
+        value = tree_string(typer, text, (Ast *)ma);
+    } else if (is_code_node_member(member)) {
+        AstExpr *child = code_child(node, member);
+        if (!child) {
+            *handled = true;
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)ma->right, "This code is %s %s, which has no '%s'", strcmp(kind, "identifier") == 0 || strcmp(kind, "unary") == 0 || strcmp(kind, "expr") == 0 ? "an" : "a", kind, member);
+            return NULL;
+        }
+        *handled = true;
+        return check_code_part_value(typer, (AstExpr *)ma, child, from, NULL);
+    } else {
+        return NULL;
+    }
+    *handled = true;
+    Type *type = check_expression(typer, value, wanted);
     if (!type) return NULL;
     ma->head.replacement = value;
     return type;
@@ -12929,6 +13054,9 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
 
     bool checked_both_sides = false;
 
+    // The sides of a comparison don't take the type wanted of it, which is a bool, e.g of ok: bool = p == {1, 2}
+    Type *side_ctx = is_comparison_operator(binary->operator) ? NULL : ctx_type;
+
     // x == default and x != default: the other side gives default its type
     bool left_default  = binary->left->head.kind == AST_DEFAULT_VALUE;
     bool right_default = binary->right->head.kind == AST_DEFAULT_VALUE;
@@ -12944,6 +13072,20 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
         checked_both_sides = true;
     }
 
+    // p == {1, 2}: a struct literal without its type takes the type of the other side
+    bool left_struct  = binary->left->head.kind == AST_STRUCT_LITERAL && ((AstStructLiteral *)binary->left)->explicit_type == NULL;
+    bool right_struct = binary->right->head.kind == AST_STRUCT_LITERAL && ((AstStructLiteral *)binary->right)->explicit_type == NULL;
+    if (!checked_both_sides && left_struct != right_struct && is_comparison_operator(binary->operator)) {
+        AstExpr *other = left_struct ? binary->right : binary->left;
+        Type *other_type = check_expression(typer, other, NULL);
+        if (!other_type) return NULL;
+        Type *literal_type = check_expression(typer, left_struct ? binary->left : binary->right, other_type);
+        if (!literal_type) return NULL;
+        ti_lhs = left_struct ? literal_type : other_type;
+        ti_rhs = left_struct ? other_type : literal_type;
+        checked_both_sides = true;
+    }
+
     bool is_flags_operator = binary->operator == '|' || binary->operator == '&' || binary->operator == '^';
     if (is_comparison_operator(binary->operator) || is_flags_operator) {
         // If one of the two sides contains an enum literal then use the other side to provide a potential enum
@@ -12953,7 +13095,7 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
             AstExpr *enum_side  = enum_lit_is_lhs ? binary->left  : binary->right;
             AstExpr *other_side = enum_lit_is_lhs ? binary->right : binary->left;
 
-            Type *os_type = check_expression(typer, other_side, ctx_type);
+            Type *os_type = check_expression(typer, other_side, side_ctx);
             if (!os_type) return NULL;
 
             if (os_type->kind == TYPE_ENUM) {
@@ -12965,7 +13107,7 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
                 checked_both_sides = true;
             } else {
                 // Check if we can concretize the enum literal with the ctx type
-                Type *es_type = check_expression(typer, enum_side, ctx_type);
+                Type *es_type = check_expression(typer, enum_side, side_ctx);
                 if (!es_type) return NULL;
 
                 ti_lhs = enum_lit_is_lhs ? es_type : os_type;
@@ -12977,8 +13119,8 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
 
 
     if (!checked_both_sides) {
-        ti_lhs = check_expression(typer, binary->left, ctx_type);
-        ti_rhs = check_expression(typer, binary->right, ctx_type);
+        ti_lhs = check_expression(typer, binary->left, side_ctx);
+        ti_rhs = check_expression(typer, binary->right, side_ctx);
     }
 
     if (!ti_lhs || !ti_rhs) return NULL;
@@ -13849,6 +13991,7 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
             }
         }
 
+        if (ident->known_code) return check_code_part_value(typer, (AstExpr *)literal, ident->known_code, ident->known_from, ident->type);
         if (ident->type && ident->type->kind == TYPE_CODE) {   // As a value, the *ast.Code of its code
             if (ident->code) return check_code_value(typer, literal, ident);
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)literal, "'%s' is code, which is only read where the function is called", ident->name);

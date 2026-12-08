@@ -3316,6 +3316,10 @@ static void lower_assignment(Lowerer *L, AstAssignment *assign) {
 }
 
 static void lower_if(Lowerer *L, AstIf *ast_if) {
+    if (ast_if->is_known) {   // Its condition was known while compiling, and only the block that runs was checked
+        if (ast_if->known_block) lower_block(L, ast_if->known_block);
+        return;
+    }
     IrBlock *done    = create_block(L, "if.end");
     IrBlock *then_bb = create_block(L, "if.then");
     IrBlock *next_bb = create_block(L, "if.else");
@@ -3941,12 +3945,7 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     switch (stmt->kind) {
     case AST_DECLARATION:       lower_declaration(L, (AstDeclaration *) stmt); return;
     case AST_ASSIGNMENT:        lower_assignment(L, (AstAssignment *) stmt); return;
-    case AST_EXPR_STMT: {
-        AstExprStmt *expr_stmt = (AstExprStmt *) stmt;
-        if (expr_stmt->lowered) lower_block(L, expr_stmt->lowered);   // assert(...), see check_assert_call()
-        else                    lower_expr(L, expr_stmt->expr);
-        return;
-    }
+    case AST_EXPR_STMT:         lower_expr(L, ((AstExprStmt *) stmt)->expr); return;
     case AST_BLOCK:             lower_block(L, (AstBlock *) stmt); return;
     case AST_IF:                lower_if(L, (AstIf *) stmt); return;
     case AST_SWITCH:            lower_block(L, ((AstSwitch *) stmt)->lowered); return;

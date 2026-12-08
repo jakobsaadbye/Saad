@@ -114,8 +114,8 @@ A lambda given for a `Code<F>` parameter is a closure like any other, which also
 * A part of the lambda that doesn't use its parameters, e.g `minAge` or `time.now().addDays(-7)`, is an `ast.Value`
   with `value: () -> any`, a small closure that computes it, capturing what it uses. It runs only when the library
   calls it, like the lambda would. So nothing is computed when the tree is made.
-* The tree's structure is the same for every call, so it can be a constant while compiling (step 3); only the
-  closures of its values change.
+* The tree's structure is the same for every call, so it is known while compiling (step 3, done for the parts outside
+  a lambda: docs/compile_time.md); only the closures of its values change.
 
 The design had a capture as an `ast.Identifier` with its index, and the values of the captures in `ast.Function`.
 `value()` made that unneeded: a capture on its own, e.g `minAge`, is a part without the parameters too, so a library

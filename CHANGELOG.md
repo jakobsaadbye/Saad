@@ -25,6 +25,17 @@ What changed in each version of Saad: the language, the compiler, the standard l
   whose `value()` computes it when called (with the captures of the lambda), and a struct literal is an
   `ast.StructLiteral`. The lambda is a closure, so `insertcode c` runs it. The lambda's result binds `U`
 
+* The tree of a `Code` is known while compiling: `c.kind`, `b.op`, `text`, `name`, `type` and `call.args.count` of it
+  and of its parts (e.g `b.left`, `call.args[0]`, and a local `b := c as *ast.BinaryExpr`) are constants. An `if` that
+  compares them with literals checks and compiles only the branch that runs, and one that returns leaves out the rest of
+  its block. `insertcode b.left` puts a part in
+* `assert` is library code: a function with a `Code<bool>` parameter in `std/prelude/assert.sd`, and the compiler's
+  special case for it is gone. It can't be a value anymore (`f := assert;`), and a failing comparison of two constants
+  also says their values
+* A function with `Code` parameters takes arguments by name and default values
+* The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
+  without its type on one side takes the type of the other
+
 ## Update v0.27.0 - 8. Dec 2026
 
 * `extend enum E { ... }` gives constants and static functions to every enum, with `E` the enum. `count`, `names` and

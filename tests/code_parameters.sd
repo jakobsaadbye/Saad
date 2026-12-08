@@ -108,6 +108,33 @@ shape :: (c: *ast.Code) -> string {
     return "";
 }
 
+// What is known of a Code while compiling: its kind, op and text are constants, an if on them checks and compiles only the
+// branch that runs, and insertcode puts in a part, e.g the left side of a comparison
+compare :: (c: Code<bool>, label := "cmp") -> string {
+    if c.kind != .binary { return fmt.sprint("%: %", label, insertcode c); }
+    b := c as *ast.BinaryExpr;
+    if b.op == "<" {
+        left := insertcode b.left;
+        right := insertcode b.right;
+        return fmt.sprint("%: % < % is %", label, left, right, left < right);
+    }
+    if b.left.kind == .literal { return fmt.sprint("%: % has no left", label, b.left.left.text); }   // Not checked: false
+    return fmt.sprint("%: % %", label, b.op, insertcode c);
+}
+
+argumentCount :: (c: Code) -> int {
+    if c.kind == .call {
+        call := c as *ast.FunctionCall;
+        return call.args.count;
+    }
+    return -1;
+}
+
+firstArgument :: (c: Code) -> string {
+    call := c as *ast.FunctionCall;
+    return fmt.sprint("% = %", call.args[0].text, insertcode call.args[0]);
+}
+
 // A lambda given as code, like the condition of a query
 Person :: struct { name: string; age: int; }
 Named :: struct { name: string; n: int; }
@@ -180,5 +207,10 @@ main :: () {
     assert(lambdaOf<Person>(p => p.age >= minAge && !p.name.startsWith("A")) == "p => (($p.age >= <18>) && !call($p.name.startsWith, <A>)) : bool");
     assert(lambdaOf<Person>(p => Named{name: p.name, n: minAge * 2}) == "p => { name: $p.name n: <36> } : Named");
     assert(valueThenRun(p => p.age > limit(minAge), Person{name: "x", age: 40}) == "0 36 true" && lookups == 2);
+    assert(compare(xs.count < 5) == "cmp: 3 < 5 is true");
+    assert(compare(n == 3, "eq") == "eq: == true");
+    assert(compare(label: "flag", c: hit) == "flag: true");
+    assert(argumentCount(sumTimes(1, 2)) == 2 && argumentCount(log.add("x")) == 1 && argumentCount(n) == -1);
+    assert(firstArgument(sumTimes(n * 2, 1)) == "n * 2 = 6");
     fmt.print("code parameters: ok");
 }
