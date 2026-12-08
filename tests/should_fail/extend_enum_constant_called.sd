@@ -1,0 +1,6 @@
+// expect-error: count is a constant of every enum, so it isn't called, e.g Color.count
+Color :: enum { red, green }
+
+main :: () {
+    n := Color.count();
+}

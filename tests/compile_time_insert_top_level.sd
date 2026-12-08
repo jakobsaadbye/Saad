@@ -1,0 +1,40 @@
+// insertcode at the top of a file: the declarations of its code are the file's, as if written there, also methods of an
+// extend block and names of a namespace (tests/namespaces/inserted/). In build/generated.sd, each piece is under a banner
+// of its file, by line, and ends with a comment
+use fmt;
+import inserted;
+
+User :: struct {
+    name: string;
+    age:  int;
+}
+
+// An extend block with a method for each member of the struct, made while compiling
+describers :: (t: *TypeStruct) -> string {
+    sb := newStringBuilder();
+    sb.add("extend % {\n", t.name);
+    for m in t.members {
+        sb.add("    describe_% :: () -> string { return \"%\"; }\n", m.name, m.name);
+    }
+    sb.add("}\n");
+    return sb.toString();
+}
+
+insertcode eval describers(User.type);
+insertcode "Answer :: 42; double :: (x: int) -> int { return x * 2; }";
+
+main :: () {
+    u := User{name: "a", age: 3};
+    assert(u.describe_name() == "name" && u.describe_age() == "age");
+    assert(Answer == 42 && double(4) == 8);
+    assert(inserted.square(3) == 9 && inserted.cube(2) == 8);
+
+    // Each piece is in the scope of its insertcode: these are two variables
+    insertcode "sb := 1;";
+    {
+        insertcode "sb := 2;";
+        assert(sb == 2);
+    }
+    assert(sb == 1);
+    print("insertcode at the top of a file: ok\n");
+}

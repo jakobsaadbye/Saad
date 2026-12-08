@@ -1,0 +1,4 @@
+// Another file of the namespace, which uses what shapes.sd inserted
+namespace inserted;
+
+cube :: (x: int) -> int { return square(x) * x; }

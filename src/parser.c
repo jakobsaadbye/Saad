@@ -106,6 +106,7 @@ Parser parser_init(Lexer *lexer) {
     parser.thread_locals = da_init(4, sizeof(AstIdentifier *));
     parser.attributed_functions = da_init(4, sizeof(AstIdentifier *));
     parser.implementing_extends = da_init(2, sizeof(AstExtend *));
+    parser.inserts              = da_init(4, sizeof(AstInsert *));
     parser.operators            = da_init(4, sizeof(AstFunctionDefn *));
     parser.token_index_fields   = da_init(16, sizeof(int *));
 
@@ -115,6 +116,7 @@ Parser parser_init(Lexer *lexer) {
 // An extend block at the top of a file, e.g 'extend raylib.Vector2 { length :: () -> f32 {...} }'. Its methods are added to the
 // statements of the file as methods declared outside of the type, with 'self' of the type
 static AstExtend *parse_extend(Parser *parser, AstFile *file) {
+    if (file->generated_for) file = file->generated_for;   // Of an insertcode at the top of a file: the methods are that file's
     Token extend_token = peek_next_token(parser);
     eat_token(parser);
 
@@ -149,6 +151,17 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
         da_append(&extend->type_params, param);
         extend->is_flags  = true;
         extend->type_name = "enumflags";
+    }
+    else if (first.type == TOKEN_ENUM && peek_token(parser, 1).type == TOKEN_LITERAL_IDENTIFIER) {
+        // @static functions of every enum, e.g extend enum E { @static names :: () -> []string {...} }: E is a type parameter
+        Token param_token = peek_token(parser, 1);
+        eat_token(parser);
+        extend->type_token_index = parser->current_token_index;
+        eat_token(parser);
+        AstIdentifier *param = make_identifier_from_token(parser, param_token, NULL);
+        da_append(&extend->type_params, param);
+        extend->is_enum   = true;
+        extend->type_name = "enum";
     }
     else if (first.type == TOKEN_LITERAL_IDENTIFIER) {
         // A name, maybe dotted and maybe generic, e.g Grid<T: Printable>. The angle brackets name type parameters
@@ -197,6 +210,11 @@ static AstExtend *parse_extend(Parser *parser, AstFile *file) {
                 AstExpr *value = ((AstExpr **)decl->values.items)[0];
                 is_method = value->head.kind == AST_FUNCTION_DEFN && (((AstFunctionDefn *)value)->extend_of == extend || ((AstFunctionDefn *)value)->static_of == extend);
             }
+        }
+        if (is_method && extend->is_enum && ((AstFunctionDefn *)((AstExpr **)((AstDeclaration *)stmt)->values.items)[0])->static_of != extend) {
+            report_error_ast(parser, LABEL_ERROR, stmt, "An extend enum block has constants and @static functions, e.g count :: E.type.values.count; or @static from :: (n: i64) -> ?E { ... }");
+            parser->current_extend = NULL;
+            return NULL;
         }
         if (!is_method) {
             report_error_ast(parser, LABEL_ERROR, stmt, "An extend block has only methods, e.g length :: () -> f64 { ... }");
@@ -2987,7 +3005,7 @@ bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
     return true;
 }
 
-// Makes the type of an enum, with its static members count, names and values
+// Makes the type of an enum. What every enum has, e.g Color.names, is in 'extend enum E' of std/prelude/any.sd
 TypeEnum *make_enum_type(Parser *parser, AstEnum *ast_enum, AstIdentifier *ident) {
     TypeEnum *type_enum        = type_alloc(&parser->type_table, sizeof(TypeEnum));
     type_enum->head.head.kind  = AST_TYPE;
@@ -3000,12 +3018,6 @@ TypeEnum *make_enum_type(Parser *parser, AstEnum *ast_enum, AstIdentifier *ident
     type_enum->identifier      = ast_enum->identifier;
     type_enum->backing_type    = primitive_type(PRIMITIVE_INT); // @Improvement - Support for having a backing integer type
 
-    type_enum->count = generate_identifier(parser, "count", primitive_type(PRIMITIVE_I64), IDENTIFIER_IS_CONSTANT);
-    type_enum->count->decl = (AstDeclaration *) ast_enum;
-    type_enum->names = generate_identifier(parser, "names", (Type *) generate_slice_of(parser, (Type *) type_defn_string), IDENTIFIER_IS_CONSTANT);
-    type_enum->names->decl = (AstDeclaration *) ast_enum;
-    type_enum->values = generate_identifier(parser, "values", (Type *) generate_slice_of(parser, (Type *) type_enum), IDENTIFIER_IS_CONSTANT);
-    type_enum->values->decl = (AstDeclaration *) ast_enum;
     type_enum->qualified_name = ast_enum->is_anonymous ? NULL : qualified_name(parser, ident->name);
     type_enum->local_identity = ast_enum->is_anonymous ? NULL : local_identity_of(parser, ident->name);
 
@@ -4359,6 +4371,8 @@ AstFunctionDefn *reparse_short_lambda(Parser *parser, AstFunctionDefn *lambda, A
     return reparse_function(parser, lambda, scope);
 }
 
+static AstFunctionDefn *parse_enum_constant(Parser *parser);
+
 static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generic, AstBlock *scope) {
     int              saved_token_index        = parser->current_token_index;
     AstBlock        *saved_scope              = parser->current_scope;
@@ -4397,7 +4411,7 @@ static AstFunctionDefn *reparse_function(Parser *parser, AstFunctionDefn *generi
     int skipped = parser->skipped_statements;
     AstFunctionDefn *volatile instance = NULL;
     if (setjmp(on_syntax_error) == 0) {
-        instance = generic->is_short_lambda ? parse_short_lambda(parser) : parse_function_defn(parser);
+        instance = generic->is_enum_constant ? parse_enum_constant(parser) : generic->is_short_lambda ? parse_short_lambda(parser) : parse_function_defn(parser);
     }
     if (parser->skipped_statements != skipped) instance = NULL; // It isn't whole, so it isn't checked
     diagnostics.muted -= 1;
@@ -5248,7 +5262,21 @@ AstDeclaration *parse_declaration(Parser *parser) {
                                    (parser->current_extend && parser->current_scope == parser->current_file->scope)) &&
                                   !parser->inside_extern_block;
         if (parser->implicit_method && !starts_function_defn(parser)) parser->implicit_method = false;   // Not a function, e.g Max :: 10
-        bool ok = parse_expression_list(parser, &decl->values);
+        bool ok;
+        if (parser->current_extend && parser->current_extend->is_enum && parser->current_scope == parser->current_file->scope &&
+            !parser->next_is_static && decl->idents.count == 1 && !starts_function_defn(parser)) {
+            // A constant of every enum, e.g count :: E.type.values.count
+            AstFunctionDefn *constant = parse_enum_constant(parser);
+            ok = constant != NULL;
+            if (ok) {
+                da_append(&decl->values, constant);
+                Token semicolon = peek_next_token(parser);   // Read like a function declaration, which ends without one
+                expect(parser, semicolon, ';');
+                eat_token(parser);
+            }
+        } else {
+            ok = parse_expression_list(parser, &decl->values);
+        }
         parser->implicit_method = false;
         parser->next_is_static  = false;
         if (!ok || !has_values(parser, decl)) return NULL;
@@ -5408,9 +5436,10 @@ static AstInsert *parse_insert(Parser *parser, bool is_statement) {
     AstExpr *text = parse_expression(parser, MIN_PRECEDENCE);
     if (!text) return NULL;
 
-    if (is_statement && parser->enclosing_function == NULL) {
-        report_error_token(parser, LABEL_ERROR, hash, "insertcode of declarations, at the top of a file or in a struct, isn't there yet");
-        report_error_ast(parser, LABEL_HINT, NULL, "Use it in a function, e.g toJson :: () -> string { insertcode eval jsonWriter(User); }");
+    bool in_struct = parser->current_scope && parser->current_scope->belongs_to_struct && parser->current_scope->kind == BLOCK_DECLARATIVE;
+    if (is_statement && parser->enclosing_function == NULL && (in_struct || parser->current_extend)) {
+        report_error_token(parser, LABEL_ERROR, hash, "insertcode of members, in a struct, isn't there yet");
+        report_error_ast(parser, LABEL_HINT, NULL, "Insert the methods at the top of the file in an extend block, e.g insertcode eval jsonMethods(User);");
         return NULL;
     }
 
@@ -5424,15 +5453,34 @@ static AstInsert *parse_insert(Parser *parser, bool is_statement) {
     insert->scope        = parser->current_scope;
     insert->function     = parser->enclosing_function;
     insert->statements   = da_init(4, sizeof(Ast *));
+    insert->is_top_level = is_statement && parser->enclosing_function == NULL;
+    if (parser->current_file != parser->generated_file) {
+        AstInsert *written = insert;
+        da_append(&parser->inserts, written);
+    }
     return insert;
 }
 
 // Adds the header (comments of where it came from) and the code to build/generated.sd, and lexes the code. Gives the
 // index of its first token, or -1. The tokens are placed at their lines in generated.sd
-int add_generated_code(Parser *parser, const char *header, const char *code) {
+static int lex_generated(Parser *parser, char *text, const char *code, int code_start, int code_line);
+
+int add_generated_code(Parser *parser, AstFile *source, const char *source_path, const char *header, const char *code, const char *footer) {
+    // A banner above the first code of each file
+    char banner[1200] = "";
+    if (source != parser->generated_last_source) {
+        snprintf(banner, sizeof(banner), "%s////////////////////////////////////////////////////////////////////////////////\n// %s\n////////////////////////////////////////////////////////////////////////////////\n\n",
+                 parser->generated_last_source ? "\n" : "", source_path);
+        parser->generated_last_source = source;
+    }
+    char *full_header = malloc(strlen(banner) + strlen(header) + 1);
+    strcpy(full_header, banner);
+    strcat(full_header, header);
+    header = full_header;
     int header_length = (int) strlen(header);
     int code_length   = (int) strlen(code);
-    int needed = parser->generated_length + header_length + code_length + 3;
+    int footer_length = (int) strlen(footer);
+    int needed = parser->generated_length + header_length + code_length + footer_length + 4;
     if (needed > parser->generated_capacity) {
         int capacity = parser->generated_capacity ? parser->generated_capacity : 4096;
         while (capacity < needed) capacity *= 2;
@@ -5440,13 +5488,15 @@ int add_generated_code(Parser *parser, const char *header, const char *code) {
         parser->generated_capacity = capacity;
     }
     if (parser->generated_length == 0) {
-        const char *top = "// The code of every insertcode of the last build, with where it came from. See docs/compile_time.md\n\n";
+        const char *top = "// The code of every insertcode of the last build, with where it came from, by file and line. See docs/compile_time.md\n"
+                          "// Each piece is compiled where its insertcode is written, in that scope, not here: two pieces may declare the same\n"
+                          "// names. This file only holds the text, to read and to step through in a debugger. It is written again by each build\n\n";
         int top_length = (int) strlen(top);
         parser->generated_text = realloc(parser->generated_text, parser->generated_capacity + top_length);
         parser->generated_capacity += top_length;
         memcpy(parser->generated_text, top, top_length);
         parser->generated_length = top_length;
-        parser->generated_lines  = 2;
+        parser->generated_lines  = 4;
     }
     char *text = parser->generated_text;
     memcpy(text + parser->generated_length, header, header_length);
@@ -5459,15 +5509,25 @@ int add_generated_code(Parser *parser, const char *header, const char *code) {
     parser->generated_length += code_length;
     for (int i = 0; i < code_length; i++) if (code[i] == '\n') parser->generated_lines++;
     if (code_length == 0 || code[code_length - 1] != '\n') { text[parser->generated_length++] = '\n'; parser->generated_lines++; }
+    memcpy(text + parser->generated_length, footer, footer_length);
+    parser->generated_length += footer_length;
+    for (int i = 0; i < footer_length; i++) if (footer[i] == '\n') parser->generated_lines++;
     text[parser->generated_length++] = '\n';
     parser->generated_lines++;
     text[parser->generated_length] = '\0';
+    free(full_header);
 
     // build/generated.sd, which errors in the code point into
-    make_directory("build");
-    FILE *out = fopen("build/generated.sd", "wb");
-    if (out) { fwrite(text, 1, parser->generated_length, out); fclose(out); }
+    if (parser->last_generated_text == NULL) {   // An editor doesn't write it
+        make_directory("build");
+        FILE *out = fopen("build/generated.sd", "wb");
+        if (out) { fwrite(text, 1, parser->generated_length, out); fclose(out); }
+    }
+    return lex_generated(parser, text, code, code_start, code_line);
+}
 
+// build/generated.sd with the text, and the tokens of the code, which is at code_start in it, at their lines in it
+static int lex_generated(Parser *parser, char *text, const char *code, int code_start, int code_line) {
     if (parser->generated_file == NULL) {
         AstFile *file       = ast_allocate(parser, sizeof(AstFile));
         file->head.kind     = AST_FILE;
@@ -5493,6 +5553,11 @@ int add_generated_code(Parser *parser, const char *header, const char *code) {
     AstFile *file = parser->generated_file;
     file->text = text;
     if (file->line_starts) { free(file->line_starts); file->line_starts = NULL; file->line_count = 0; }
+    for (int i = 0; i < parser->generated_twins.count; i++) {
+        AstFile *twin = ((AstFile **)parser->generated_twins.items)[i];
+        twin->text = text;
+        if (twin->line_starts) { free(twin->line_starts); twin->line_starts = NULL; twin->line_count = 0; }
+    }
 
     // Lex the code alone, and move its tokens to where it is in generated.sd
     char *saved_text = parser->lexer->file_text;
@@ -5512,7 +5577,43 @@ int add_generated_code(Parser *parser, const char *header, const char *code) {
     return first;
 }
 
+// For an editor: the code of an insertcode from the last build's build/generated.sd, from code_start to code_end. It isn't
+// run, and generated.sd isn't written
+int lex_last_generated_code(Parser *parser, int code_start, int code_end) {
+    char *text = parser->last_generated_text;
+    int code_line = 0;
+    for (int i = 0; i < code_start; i++) if (text[i] == '\n') code_line++;
+    char *code = malloc(code_end - code_start + 1);
+    memcpy(code, text + code_start, code_end - code_start);
+    code[code_end - code_start] = '\0';
+    int first = lex_generated(parser, text, code, code_start, code_line);
+    free(code);
+    return first;
+}
+
 // Parses the code of an insertcode from its first token: statements into the block the insertcode is in, or an expression
+// build/generated.sd as the file of the insertcode sees it: its declarations are that file's, see generated_for
+AstFile *generated_twin_of(Parser *parser, AstFile *source) {
+    if (source == NULL || source == parser->generated_file || source->generated_for) return source;
+    for (int i = 0; i < parser->generated_twins.count; i++) {
+        AstFile *twin = ((AstFile **)parser->generated_twins.items)[i];
+        if (twin->generated_for == source) return twin;
+    }
+    AstFile *twin = ast_allocate(parser, sizeof(AstFile));
+    *twin = *source;
+    twin->generated_for = source;
+    twin->absolute_path = parser->generated_file->absolute_path;
+    twin->text          = parser->generated_file->text;
+    twin->line_starts   = NULL;
+    twin->line_count    = 0;
+    twin->blocks        = da_init(4, sizeof(AstBlock *));
+    twin->statements    = da_init(1, sizeof(Ast *));
+    twin->flattened_function_defns = da_init(4, sizeof(AstFunctionDefn *));
+    if (parser->generated_twins.capacity == 0) parser->generated_twins = da_init(4, sizeof(AstFile *));
+    da_append(&parser->generated_twins, twin);
+    return twin;
+}
+
 bool parse_inserted_code(Parser *parser, AstInsert *insert, int first_token, AstExpr **expression) {
     int       saved_token_index = parser->current_token_index;
     AstBlock *saved_scope       = parser->current_scope;
@@ -5524,7 +5625,7 @@ bool parse_inserted_code(Parser *parser, AstInsert *insert, int first_token, Ast
 
     parser->current_token_index     = first_token;
     parser->current_scope           = insert->scope;
-    parser->current_file            = parser->generated_file;
+    parser->current_file            = generated_twin_of(parser, insert->head.head.file);
     parser->enclosing_function      = insert->function;
     parser->inside_statement_header = false;
     parser->inside_argument_list    = false;
@@ -5535,7 +5636,24 @@ bool parse_inserted_code(Parser *parser, AstInsert *insert, int first_token, Ast
     parser->syntax_error = &on_syntax_error;
     volatile bool ok = false;
     if (setjmp(on_syntax_error) == 0) {
-        if (insert->is_statement) {
+        if (insert->is_top_level) {
+            // Declarations, as at the top of the file of the insertcode. The methods of an extend block go to that file
+            ok = true;
+            while (peek_next_token(parser).type != TOKEN_END) {
+                if (peek_next_token(parser).type == TOKEN_EXTEND) {
+                    if (!parse_extend(parser, parser->current_file)) { parser->current_extend = NULL; ok = false; break; }
+                    continue;
+                }
+                Ast *stmt = parse_statement(parser);
+                if (stmt == &parsed_extend_marker) continue;
+                if (stmt && is_statement_of_a_function(stmt)) {
+                    report_error_ast(parser, LABEL_ERROR, stmt, "Only declarations can be inserted at the top of a file, e.g 'f :: () { ... }'. This must be inside a function");
+                    stmt = NULL;
+                }
+                if (!stmt) { ok = false; break; }
+                da_append(&insert->statements, stmt);
+            }
+        } else if (insert->is_statement) {
             ok = true;
             while (peek_next_token(parser).type != TOKEN_END) {
                 Ast *stmt = block_statement(parser, insert->scope);
@@ -5946,6 +6064,81 @@ static AstExpr *parse_run(Parser *parser) {
     run->head.head.end   = end;
     run->thunk           = func_defn;
     return (AstExpr *)run;
+}
+
+// A constant of 'extend enum E { ... }', e.g count :: E.type.values.count; It is a @static function of every enum that gives the
+// expression, like the short lambda () => expr, which runs while compiling, once for each enum: Color.count is its value
+static AstFunctionDefn *parse_enum_constant(Parser *parser) {
+    AstExtend *extend = parser->current_extend;
+    Token start = peek_next_token(parser);
+    AstFunctionDefn *func_defn = new_function_defn(parser);
+    func_defn->is_short_lambda   = true;
+    func_defn->infer_return_type = true;
+    func_defn->is_enum_constant  = true;
+    func_defn->first_token_index = parser->current_token_index;
+    { int *field = &func_defn->first_token_index; da_append(&parser->token_index_fields, field); }
+    func_defn->instances   = da_init(1, sizeof(AstFunctionDefn *));
+    func_defn->paren_start_token = start;
+    func_defn->default_parameter_index = -1;
+    func_defn->static_of     = extend;
+    func_defn->static_target = reparse_extend_type(parser, extend);
+    if (!func_defn->static_target) return NULL;
+    func_defn->type_params = da_init(extend->type_params.count + 1, sizeof(AstIdentifier *));
+    for (int i = 0; i < extend->type_params.count; i++) {
+        AstIdentifier *param = ast_allocate(parser, sizeof(AstIdentifier));
+        memcpy(param, ((AstIdentifier **)extend->type_params.items)[i], sizeof(AstIdentifier));
+        da_append(&func_defn->type_params, param);
+    }
+
+    AstFunctionDefn *saved_function = parser->enclosing_function;
+    bool saved_header   = parser->inside_statement_header;
+    bool saved_argument = parser->inside_argument_list;
+    parser->enclosing_function      = func_defn;
+    parser->inside_statement_header = false;
+    parser->inside_argument_list    = false;
+
+    func_defn->body = new_block(parser, BLOCK_IMPERATIVE);
+    AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
+    if (!expr) return NULL;
+    AstReturn *ast_return = ast_allocate(parser, sizeof(AstReturn));
+    ast_return->head.kind  = AST_RETURN;
+    ast_return->head.file  = parser->current_file;
+    ast_return->head.start = expr->head.start;
+    ast_return->head.end   = expr->head.end;
+    ast_return->values     = da_init(1, sizeof(AstExpr *));
+    da_append(&ast_return->values, expr);
+    ast_return->enclosing_function = func_defn;
+    da_append(&func_defn->body->statements, ast_return);
+    func_defn->body->head.start = expr->head.start;
+    func_defn->body->head.end   = expr->head.end;
+    close_block(parser);
+
+    parser->enclosing_function      = saved_function;
+    parser->inside_statement_header = saved_header;
+    parser->inside_argument_list    = saved_argument;
+
+    Type *void_type = primitive_type(PRIMITIVE_VOID);   // Set by the typer from the expression
+    da_append(&func_defn->return_types, void_type);
+
+    AstIdentifier *ident = make_identifier_from_string(parser, "lambda", NULL);
+    ident->flags |= IDENTIFIER_IS_NAME_OF_FUNCTION;
+    func_defn->head.head.kind  = AST_FUNCTION_DEFN;
+    func_defn->head.head.file  = parser->current_file;
+    func_defn->head.head.start = start.start;
+    func_defn->head.head.end   = expr->head.end;
+    func_defn->identifier      = ident;
+    func_defn->calling_convention = CALLING_CONV_SAAD;
+
+    TypeFunction *func_type    = type_alloc(&parser->type_table, sizeof(TypeFunction));
+    func_type->head.head.kind  = AST_TYPE;
+    func_type->head.head.file  = parser->current_file;
+    func_type->head.head.start = start.start;
+    func_type->head.head.end   = expr->head.end;
+    func_type->head.kind       = TYPE_FUNCTION;
+    func_type->head.size       = 8;
+    func_type->node            = func_defn;
+    ident->type = (Type *)func_type;
+    return func_defn;
 }
 
 // The name of an instance of a generic struct in an expression e.g the List<int> of List<int>.make(16). It is an identifier

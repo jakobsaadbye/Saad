@@ -48,6 +48,7 @@ void index_type_name_use(Ast *site, AstIdentifier *ident);
 void index_name_use(Ast *site, Pos start, Pos end, AstIdentifier *ident);
 void index_enumerator_use(Ast *site, AstEnumerator *etor);
 int  index_identifier(AstIdentifier *ident);
+void index_insert_piece(AstFile *file, Pos keyword, AstFile *generated, int code_start, int code_end);
 void index_namespace_use(Ast *site, Pos start, Pos end, Namespace *ns, const char *spelled);
 
 #endif

@@ -511,17 +511,44 @@ flagNames :: method (type: *TypeEnum, value: i64) -> ([..]string, bool) {
     return names, rest == 0;
 }
 
-// The value of the enum E with the number, or empty when it has none, e.g Color.from(n), which the compiler makes a call of
-// this. For an enum flags, any combination of its flags. A cast, e.g n as Color, throws a Panic instead
-enumFromNumber :: <E>(number: i64) -> ?E {
-    probe: E;
-    boxed: any = probe;
-    info := boxed.type.asEnum();
-    flags: i64 = 0;
-    for v in info.values {
-        if v.value == number { return number as E; }
-        flags = flags | v.value;
+//
+// What every enum has, e.g Color.count, Color.names and Color.from(n). A constant here runs while compiling, once for each
+// enum, so Color.count is a constant, also as the size of an array: [Color.count]int. An enum's own value of the same name
+// comes first. See docs/enums.md
+extend enum E {
+    // The number of values
+    count :: E.type.values.count;
+
+    // The names of the values, in the order they are declared
+    names :: eval enumNames<E>();
+
+    // The values, in the order they are declared
+    values :: eval enumValues<E>();
+
+    // The value with the number, or empty when no value has it, e.g Color.from(n) ?? .red. For an enum flags, any
+    // combination of its flags. A cast, e.g n as Color, throws a Panic instead
+    @static from :: (number: i64) -> ?E {
+        info := E.type;
+        flags: i64 = 0;
+        for v in info.values {
+            if v.value == number { return number as E; }
+            flags = flags | v.value;
+        }
+        if info.isFlags() && (number & ~flags) == 0 { return number as E; }
+        return null;
     }
-    if info.isFlags() && (number & ~flags) == 0 { return number as E; }
-    return null;
+}
+
+// The names of the values of an enum, for Color.names
+enumNames :: <E>() -> []string {
+    names: [..]string;
+    for v in E.type.values { names.add(v.name); }
+    return names;
+}
+
+// The values of an enum, for Color.values
+enumValues :: <E>() -> []E {
+    values: [..]E;
+    for v in E.type.values { values.add(v.value as E); }
+    return values;
 }

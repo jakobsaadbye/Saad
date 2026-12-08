@@ -196,7 +196,8 @@ typedef struct IrInst {
     int64_t  imm2;     // MEMSET byte value
     double   fimm;     // CONST_FLOAT value
     IrCall  *call;     // CALL
-    int      line;     // Source line, 0 if unknown. In the file of the function (IrFunction.source_file)
+    int      line;     // Source line, 0 if unknown. In the file of the function (IrFunction.source_file), or with IR_LINE_GENERATED
+                       // in build/generated.sd (IrModule.generated_source): code that an insertcode put in the function
     int      scope;    // The lexical scope it is in, for the debug information. 0 is the function itself
 } IrInst;
 
@@ -336,7 +337,11 @@ typedef struct RunValue {
     IrArray(RunBlob) blobs;   // blobs.items[0] is the value
 } RunValue;
 
+// A line of build/generated.sd, of code that an insertcode put in a function of another file, see IrInst.line
+#define IR_LINE_GENERATED (1 << 29)
+
 typedef struct IrModule {
+    char                *generated_source;   // The path of build/generated.sd, when an instruction has a line of it
     Arena                arena;
     IrArray(IrGlobal *)  globals;
     IrArray(IrFunction *) functions;
@@ -407,5 +412,12 @@ IrLiveness *ir_function_liveness(IrFunction *func);   // ir_compute_liveness() o
 void  ir_dump_function(IrModule *module, IrFunction *func, StringBuilder *sb);
 void  ir_dump_module(IrModule *module, StringBuilder *sb);
 bool  ir_verify_module(IrModule *module);  // Prints every problem it finds. Returns false on failure
+
+// How long the eval's of a build took (ir_interp.c), for the report of the compiler
+typedef struct EvalTimes {
+    double seconds;   // Of every eval, an eval inside another counted once
+    int    runs;
+} EvalTimes;
+extern EvalTimes eval_times;
 
 #endif

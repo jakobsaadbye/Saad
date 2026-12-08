@@ -61,6 +61,7 @@ extend Grid<T> {                                        // A generic type: its p
 extend Grid<T: Printable> { ... }                       // Only for Grids of a T that is Printable
 extend []T { ... }                                      // Every slice, fixed array and [..]T, with self a []T
 extend enumflags F { ... }                              // Every enum flags, with self an F
+extend enum E { @static ... }                           // @static functions of every enum, e.g Color.names
 ```
 
 * `extend Type { ... }` adds methods to the type, with the syntax of methods inside a struct: implicit `self` and `*`.

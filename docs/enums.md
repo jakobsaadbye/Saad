@@ -9,6 +9,13 @@ if s == .closed { ... }                           // the enum comes from the oth
 print("% of %", s, Status.count);                 // .open of 3. Status.names and Status.values too
 ```
 
+* **What every enum has** is library code, in `extend enum E { ... }` of `std/prelude/any.sd`, with `E` the enum:
+  the constants `count`, `names` and `values`, and the static function `from(n)`. A constant there is made while
+  compiling, once for each enum, so `Status.names` is a constant and `[Status.count]int` is an array. Your own
+  `extend enum E` adds more, e.g `first :: E.type.values[0].name;` gives `Status.first`, and
+  `@static biggest :: () -> i64 { ... }` gives `Status.biggest()`. A value of the enum with the same name, e.g `count`,
+  comes first.
+
 * A value without its enum, e.g `.open`, takes the enum that is wanted where it is written: the other side of `==`,
   the type of a variable or a parameter, a `case`, a `return`.
 * An enum value is cast to a number with `as`, e.g `s as int`. Arithmetic on enums is an error.

@@ -1,0 +1,22 @@
+// Reads of a type's descriptor are constants: they run while compiling, like an eval
+Color :: enum { red, green, blue }
+User :: struct { name: string; age: int; }
+
+N :: Color.type.values.count;
+Second :: Color.type.values[1].name;
+Twice :: User.type.members.count * 2;
+
+extend enum E {
+    // A constant of every enum, made once for each enum
+    first :: E.type.values[0].name;
+}
+
+main :: () {
+    colors: [Color.type.values.count]int;
+    users: [User.type.members.count + 1]int;
+    assert(colors.count == 3 && users.count == 3);
+    assert(N == 3 && Second == "green" && Twice == 4);
+    assert(Color.first == "red" && Color.count == 3 && Color.names[2] == "blue" && Color.values[1] == .green);
+    sized: [Color.count]string;
+    assert(sized.count == 3);
+}

@@ -380,12 +380,13 @@ void dump_tokens(Lexer *lexer, int start_token_idx) {
 void print_compiler_report(CompilerReport cr) {
     double dt_lex      = (cr.lex_time_end - cr.lex_time_start);
     double dt_parse    = (cr.parse_time_end - cr.parse_time_start);
-    double dt_typer    = (cr.typer_time_end - cr.typer_time_start);
+    double dt_eval     = eval_times.seconds;   // The eval's run while typing, shown on their own
+    double dt_typer    = (cr.typer_time_end - cr.typer_time_start) - dt_eval;
     double dt_ir       = (cr.ir_time_end - cr.ir_time_start);
     double dt_codegen  = (cr.codegen_time_end - cr.codegen_time_start);
     double dt_asm_link = (cr.asm_and_link_time_end - cr.asm_and_link_time_start);
 
-    double dt_frontend = dt_lex + dt_parse + dt_typer;
+    double dt_frontend = dt_lex + dt_parse + dt_typer + dt_eval;
     double dt_backend = dt_ir + dt_codegen + dt_asm_link;
     double dt_total = dt_frontend + dt_backend;
 
@@ -393,6 +394,9 @@ void print_compiler_report(CompilerReport cr) {
     printf("   Lexer:\t %.3lf s.\n", dt_lex);
     printf("   Parser:\t %.3lf s.\n", dt_parse);
     printf("   Typing:\t %.3lf s.\n", dt_typer);
+    if (eval_times.runs > 0) {
+        printf("   Eval:\t %.3lf s.\n", dt_eval);
+    }
     printf("   Total:\t %.3lf s.\n", dt_frontend);
 
     printf("Backend-end time:\n");
@@ -586,6 +590,7 @@ static AstFile *take_parsed_file(Parser *main, ParseJob *job) {
     for (int i = 0; i < parsed->attributed_functions.count; i++) _da_append(&main->attributed_functions, &((AstIdentifier **)parsed->attributed_functions.items)[i]);
     for (int i = 0; i < parsed->operators.count; i++)            _da_append(&main->operators, &((AstFunctionDefn **)parsed->operators.items)[i]);
     for (int i = 0; i < parsed->implementing_extends.count; i++) _da_append(&main->implementing_extends, &((AstExtend **)parsed->implementing_extends.items)[i]);
+    for (int i = 0; i < parsed->inserts.count; i++)              _da_append(&main->inserts, &((AstInsert **)parsed->inserts.items)[i]);
     for (int i = 0; i < parsed->poisoned_names.count; i++) {
         if (main->poisoned_names.capacity == 0) main->poisoned_names = da_init(16, sizeof(char *));
         _da_append(&main->poisoned_names, &((char **)parsed->poisoned_names.items)[i]);
@@ -1141,8 +1146,24 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
 
     // ----------- Typecheck -----------
     report.typer_time_start = wall_clock();
-    remove("build/generated.sd");   // The insertcode's of this build write it again
+    if (program_index.enabled || program_completion.enabled) {
+        // An editor doesn't run the insertcode's, which would be slow: their code is that of the last build
+        FILE *last = fopen("build/generated.sd", "rb");
+        parser.last_generated_text = "";
+        if (last) {
+            fseek(last, 0, SEEK_END);
+            long length = ftell(last);
+            fseek(last, 0, SEEK_SET);
+            char *text = malloc(length + 1);
+            text[fread(text, 1, length, last)] = '\0';
+            fclose(last);
+            parser.last_generated_text = text;
+        }
+    } else {
+        remove("build/generated.sd");   // The insertcode's of this build write it again
+    }
     bool prepared = prepare_program(&typer, parsed_files);
+    if (!run_inserts_early(&typer)) prepared = false;   // Before the rest, so their code is in generated.sd by file and line
     bool typed = check_file(&typer, main_file) && prepared;
     if (program_index.all_std) {
         for (int i = 0; i < parser.namespaces.count; i++) {

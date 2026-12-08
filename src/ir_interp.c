@@ -450,7 +450,7 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
         for (int n = 0; n < block->insts.count; n++) {
             IrInst *inst = &block->insts.items[n];
             if (++I->steps > INTERP_MAX_STEPS) interp_fail(I, "eval ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS);
-            if (inst->line) I->line = inst->line;
+            if (inst->line) I->line = inst->line & ~IR_LINE_GENERATED;
             IrType  type = inst->type;
             int64_t a = inst->a >= 0 ? regs[inst->a] : 0;
             int64_t b = inst->b >= 0 ? regs[inst->b] : 0;
@@ -924,7 +924,36 @@ static RunValue *run_bake(Interp *I, Parser *parser, Type *type, uint8_t *bytes,
 static Type *run_last_type_value;
 Type *run_type_value(void) { return run_last_type_value; }
 
+// How long the eval's took, for the report of the compiler (saad build --report). An eval inside another counts once, in
+// the outer one
+EvalTimes eval_times;
+
+static double eval_clock(void) {
+#ifdef _WIN32
+    return (double) clock() / CLOCKS_PER_SEC;   // The time on the wall on Windows
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec * 1e-9;
+#endif
+}
+
+static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value_out);
+
 bool run_thunk_at_compile_time(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value_out) {
+    static int depth = 0;
+    double start = eval_clock();
+    depth++;
+    bool ok = run_thunk(parser, thunk, ensure_checked, context, type, out, value_out);
+    depth--;
+    if (depth > 0) return ok;
+    double seconds = eval_clock() - start;
+    eval_times.seconds += seconds;
+    eval_times.runs    += 1;
+    return ok;
+}
+
+static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Type *type, uint8_t *out, void **value_out) {
     run_last_type_value = NULL;
     RunValue **value = (RunValue **) value_out;
     int thunk_global = -1, thrown_offset = -1, run_data_global = -1;

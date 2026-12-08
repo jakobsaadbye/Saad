@@ -348,6 +348,35 @@ static void add_reference(AstFile *file, Pos start, Pos end, int symbol, const c
     }
 }
 
+static Pos pos_at(const char *text, int offset) {
+    Pos pos = { offset, 1, 1 };
+    for (int i = 0; i < offset; i++) {
+        if (text[i] == '\n') { pos.line++; pos.col = 1; }
+        else pos.col++;
+    }
+    return pos;
+}
+
+// The code of an insertcode, in build/generated.sd of the last build, from code_start to code_end: hover on the insertcode
+// keyword shows it, and go to definition goes to it
+void index_insert_piece(AstFile *file, Pos keyword, AstFile *generated, int code_start, int code_end) {
+    if (!program_index.enabled || file == NULL || generated == NULL || generated->text == NULL) return;
+    int length = code_end - code_start;
+    char *code = malloc(length + 1);
+    memcpy(code, generated->text + code_start, length);
+    code[length] = '\0';
+    Pos start = pos_at(generated->text, code_start);
+    Pos end   = pos_at(generated->text, code_end);
+    Pos name_end = start;
+    while (name_end.input_idx < code_end && generated->text[name_end.input_idx] != '\n') { name_end.input_idx++; name_end.col++; }
+    IndexSymbol symbol = { generated, start, name_end, start, end, "insertcode", "insertcode", code, -1 };
+    int id = add_symbol(symbol);
+    Pos keyword_end = keyword;
+    keyword_end.input_idx += 10;   // insertcode
+    keyword_end.col       += 10;
+    add_reference(file, keyword, keyword_end, id, "insertcode");
+}
+
 void index_name_use(Ast *site, Pos start, Pos end, AstIdentifier *ident) {
     if (!program_index.enabled || !has_position(site) || ident == NULL) return;
     add_reference(site->file, start, end, index_identifier(ident), ident->name);

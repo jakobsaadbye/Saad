@@ -762,7 +762,9 @@ hover :: (m: rpc.Message) {
     if sym.kind == "method" && owner != null && owner.kind == "interface" && signature.indexOf("self: *Self") >= 0 {
         text = fmt.sprint("%\n\n%, of %: the types that implement % have it", text, sym.name, owner.name, owner.name);
     }
-    if sym.doc != "" {
+    if sym.kind == "insertcode" {
+        text = fmt.sprint("%\n\nThe code of this insertcode (from the last build), in build/generated.sd", text);
+    } else if sym.doc != "" {
         text = fmt.sprint("%\n\n%", text, sym.doc);
     }
     rpc.respond(m.id, fmt.sprint("{\"contents\":{\"kind\":\"markdown\",\"value\":%}}", json.encode(text)));
@@ -788,6 +790,7 @@ signatureOf :: (p: *project.Project, sym: *project.Symbol) -> string {
         case "enumMember"    => fmt.sprint("% = %", name, sym.detail);
         case "constant"      => fmt.sprint("% : % : (constant)", name, sym.detail);
         case "typeParameter" => fmt.sprint("% (a type parameter)", name);
+        case "insertcode"    => sym.detail;
         else                 => fmt.sprint("%: %", name, sym.detail);
     };
 }

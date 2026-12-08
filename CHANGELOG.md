@@ -2,13 +2,27 @@
 
 What changed in each version of Saad: the language, the compiler, the standard library and the tools. The newest is first.
 
-## Unreleased
+## Update v0.27.0 - 8. Dec 2026
 
+* `extend enum E { ... }` gives constants and static functions to every enum, with `E` the enum. `count`, `names` and
+  `values` are constants there now (e.g `count :: E.type.values.count;`), made while compiling once for each enum, so
+  `[Color.count]int` still works; `from(n)` is a static function, called as `Color.from(n)`. All of it is in
+  `std/prelude/any.sd`, not the compiler. An enum may have values named `count` or `names` now: its own value comes first.
+  A `@static` function without parameters is called with `()`, and calling a constant is an error
+* A read of a type's descriptor is a constant where one is wanted, e.g `N :: Color.type.values.count;` or
+  `[User.type.members.count]int`. It runs while compiling, like an `eval`
+* The compiler's timing report has an `Eval` line: the time spent in `eval`, which the Typing line no longer counts
 * `insertcode text` puts code where it is written, from a string known while compiling, e.g
   `describe :: () -> string { insertcode eval describer(Player.type); }` or `x := insertcode "a + b";`. It is checked like
   code written there. Every piece is written to `build/generated.sd` under a comment with the file, line and function
   of its `insertcode` and the `eval` that made it, and an error in it points there, with a note at the `insertcode`.
-  Statements in a function and expressions for now. Lesson 32 shows it
+  Statements in a function, expressions, and declarations at the top of a file (functions, constants, structs and
+  `extend` blocks, which belong to that file and its namespace). Lesson 32 shows it
+* `build/generated.sd` is grouped by file, with a banner above each file's pieces, sorted by line, and each piece ends
+  with `// End of insertcode at file:line`. Each piece is compiled where its `insertcode` is, in that scope, so two
+  pieces may declare the same local names. The debug information has its lines, so a debugger steps through it
+* In an editor, the language server doesn't run `insertcode`: it reads the pieces of the last build from
+  `build/generated.sd`. Their names are known, hover on `insertcode` shows its code, and go to definition jumps to it
 * If-then expressions: `if c then a else b` is an if that gives a value, e.g `biggest := if small > large then small else large;`.
   It always has an `else`, only the value it picks runs, and `else if ... then` goes on. `then` is a keyword now
 * `typeof(x)` is the type of `x`, not its name: as a type (`copy: typeof(x) = x;`, `Copy :: typeof(x);`) and as a value,
@@ -38,22 +52,22 @@ What changed in each version of Saad: the language, the compiler, the standard l
 * The methods on slices are written in `Iterable` and `Sequence` (`collections/interfaces.sd`), no longer in the
   compiler's list: slices get them with `@implements(Sequence<T>) extend []T` in `std/prelude/slices.sd`. `extend []T
   { ... }` adds methods to slices in any library. `toSet`, `toMap` and `groupBy` are methods of `Iterable` now
-- The methods of slices are methods of one method holder, like those of `string` and `any`: `xs.sort()` is found by
+* The methods of slices are methods of one method holder, like those of `string` and `any`: `xs.sort()` is found by
   ordinary method lookup. The compiler's own registry of slice methods and its call rewriting are gone
-- The methods of enum flags (`has`, `hasAny`, `with`, `without`, `isEmpty`) are declared in user space with
+* The methods of enum flags (`has`, `hasAny`, `with`, `without`, `isEmpty`) are declared in user space with
   `extend enumflags F { ... }` in `std/prelude/runtime.sd`. The compiler's rewrite to `flagsHas(...)` is gone
-- Fixed: building the compiler with MinGW failed on `strndup`
-- Operators can be generic, e.g `operator + :: <T>(a: Vec<T>, b: Vec<T>) -> Vec<T>`. An operator of the exact types wins.
+* Fixed: building the compiler with MinGW failed on `strndup`
+* Operators can be generic, e.g `operator + :: <T>(a: Vec<T>, b: Vec<T>) -> Vec<T>`. An operator of the exact types wins.
   `null` can be written as a parameter type
-- `==` and `!=` of optionals are generic operators of `collections/optional.sd`; the compiler's comparison of optionals is
+* `==` and `!=` of optionals are generic operators of `collections/optional.sd`; the compiler's comparison of optionals is
   gone. `x == y` of two `?T` now uses the `==` of `T`, e.g an `operator ==` of the program
-- An `extend` block can have `@static` functions, e.g `extend Point { @static origin :: () -> Point { ... } }`
-- `@static` functions in an `extend` block of a generic type, e.g `extend List<T> { @static repeated :: ... }`, called as
+* An `extend` block can have `@static` functions, e.g `extend Point { @static origin :: () -> Point { ... } }`
+* `@static` functions in an `extend` block of a generic type, e.g `extend List<T> { @static repeated :: ... }`, called as
   `List.repeated<int>(3, 7)`, `List.repeated(3, 7)` or `List<int>.repeated(3, 7)`. They are seen where the library is imported, like
   extend methods
-- `for x in c`, passing `c` as a `[]T` and printing it through `elements()` need `@implements(Iterable<T>)` now, not just
+* `for x in c`, passing `c` as a `[]T` and printing it through `elements()` need `@implements(Iterable<T>)` now, not just
   a method named `elements`. The call stays static: it is the type's own `elements()`
-- A library method with the name of a prelude method on the same type, e.g `has` in `extend enumflags F`, is reported
+* A library method with the name of a prelude method on the same type, e.g `has` in `extend enumflags F`, is reported
   once at the library's method, not at the prelude
 
 * `method` inside a type is an error now, with a hint: inside a type a function is a method

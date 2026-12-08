@@ -44,7 +44,7 @@ typedef struct Parser {
     char *collections_path;      // Absolute path of std/prelude/collections: the namespace collections, holding List, Map and
                                  // Optional. Every file above it has 'use collections;' without writing it
     Namespace *collections_ns;   // Found after the files are parsed
-    char *any_file_path;       // std/prelude/any.sd, the methods of any, and enumFromNumber
+    char *any_file_path;       // std/prelude/any.sd, the methods of any, and what every enum has
     AstFile *any_file;
     char *slices_file_path;    // std/prelude/slices.sd, the methods on slices. Every file but itself imports it
     char *expression_trees_file_path; // std/prelude/expression_trees.sd, Expr<F> and the functions that build one
@@ -69,12 +69,20 @@ typedef struct Parser {
     jmp_buf *syntax_error; // Where parse_file() continues after a syntax error, see stop_parsing()
     int          skipped_statements; // How many statements with syntax errors were skipped
     DynamicArray type_statics;   // of AstFunctionDefn *. The @static functions of extend blocks of types that aren't structs, e.g 'extend int { @static zero :: ... }'
+    DynamicArray enum_statics;   // The @static functions of 'extend enum E { ... }', of every enum, e.g names of Color.names
+
     // build/generated.sd: the code of every insertcode, with where it came from. Its text grows with each insertcode, and is
     // written out each time, so an error in the code can point into it
     AstFile *generated_file;
     char    *generated_text;
     int      generated_length;
     int      generated_capacity;
+    DynamicArray generated_twins;  // Of AstFile *: build/generated.sd as seen by each file with an insertcode, see generated_for
+    DynamicArray inserts;          // Of AstInsert *: those written in the program, which run_inserts_early() runs in file and line order
+    bool     inserts_early_done;   // run_inserts_early() ran: an insertcode of a file parsed later runs when its scope is prepared
+    AstFile *generated_last_source;  // The file of the last code in generated.sd, which has a banner above its first
+    char    *last_generated_text;  // For an editor ('saad index', 'saad complete'): build/generated.sd of the last build. The code of
+                                   // an insertcode is taken from it, not run, and the file isn't written. "" when there is none
     int      generated_lines;    // Lines in generated_text: the next code starts on line generated_lines + 1
     DynamicArray poisoned_names; // of char *. Names declared by statements with syntax errors. See is_poisoned_name()
 

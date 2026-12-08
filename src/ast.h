@@ -161,6 +161,8 @@ typedef struct AstFile {
     Ast          head;
     char        *text;
     char        *absolute_path;
+    struct AstFile *generated_for; // Of build/generated.sd: the file whose insertcode's code this holds. It has the scope and namespace
+                                   // of that file, so the code's declarations are that file's, and the path and text of generated.sd
     DynamicArray statements; // of Ast*
     DynamicArray imports;    // of AstImport*
     AstBlock    *scope;      // All exported declarations in this file e.g function definitions, struct definitions etc is contained here
@@ -438,6 +440,7 @@ typedef enum CallingConv {
 typedef struct AstFunctionDefn {
     AstExpr         head;
     AstIdentifier  *identifier;
+    struct AstRun  *enum_static_value; // An instance of a @static function of every enum read like a constant, e.g Color.names: its value
     Token           method_token;  // set if its a method
     Token           paren_start_token;
     AstIdentifier  *receiver;   // set if its a method and is just a short-hand for the 0'th parameter
@@ -452,6 +455,8 @@ typedef struct AstFunctionDefn {
     bool            is_lambda;
     bool            is_short_lambda;     // x => expr. The types of its parameters come from where it is used
     bool            infer_return_type;   // The return type is the type of the expression of a short lambda
+    bool            is_enum_constant;    // A constant of extend enum E, e.g count :: E.type.values.count: a function of E that runs
+                                         // while compiling, once for each enum, and E.count is its value
     bool            is_expression_tree;  // A short lambda given for an Expr<F>. It is only checked, and can use the variables around it.
                                          // head.replacement is the expression that makes the Expr<F>, which the backend lowers instead
     bool            is_extern;
@@ -514,6 +519,7 @@ typedef struct AstExtend {
     Token        extend_token;
     bool         is_slice;           // extend []T { ... }: methods of slices, with self a []T by value
     bool         is_flags;           // extend enumflags F { ... }: methods of all enum flags, with self an F by value
+    bool         is_enum;            // extend enum E { ... }: @static functions of every enum, e.g Color.names, see enum_statics of Parser
     int          implements_token_index; // The first type of @implements(...) before it, or 0
     Token        implements_at;
     AstFile     *file;
@@ -578,6 +584,11 @@ typedef struct AstInsert {
     AstFunctionDefn *function;     // The function it is in
     DynamicArray     statements;   // of Ast *. Of a statement, once it is checked
     bool             inserted;
+    bool             generated;    // Its code is in build/generated.sd, from first_token on
+    int              first_token;
+    int              names_before; // The names of its scope before its code, which are poisoned after an error
+    bool             running;      // Its text is being made, e.g by an eval that checks the file it is in
+    bool             is_top_level; // At the top of a file: its declarations are the file's, see run_inserts_early()
 } AstInsert;
 
 typedef struct AstRun {
@@ -963,9 +974,6 @@ typedef struct TypeEnum {
     TypeStruct    *method_holder; // Holds the methods declared on the enum. See method_holder_of() in typer.c
 
     // Static enum definition members
-    AstIdentifier *count;
-    AstIdentifier *names;
-    AstIdentifier *values;
     char          *qualified_name; // The name with the namespace e.g "raylib.KeyboardKey"
     char          *local_identity; // Declared in a function: what tells it apart from other types with its name, see local_identity_of()
 } TypeEnum;

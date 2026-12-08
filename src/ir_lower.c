@@ -96,6 +96,7 @@ typedef struct Lowerer {
     IrArray(TryTarget) tries;         // The try blocks that are being lowered, innermost last
     IrArray(UnwindBlock) unwinds;     // The blocks that run the defers of a throw, made so far in the function
     int              line;
+    int              generated_line; // The line in build/generated.sd of the code an insertcode put here, or 0. The debugger steps through it
 
     // Module state
     PtrMap           const_globals;   // AstIdentifier* -> global index of an aggregate constant
@@ -302,7 +303,7 @@ static IrInst make_inst(Lowerer *L, IrOp op, IrType type) {
     inst.dst  = IR_NO_VREG;
     inst.a    = IR_NO_VREG;
     inst.b    = IR_NO_VREG;
-    inst.line = L->line;
+    inst.line = L->generated_line > 0 ? (L->generated_line | IR_LINE_GENERATED) : L->line;
     inst.scope = L->scope;
     return inst;
 }
@@ -788,7 +789,7 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
     }
     case AST_MEMBER_ACCESS: {
         AstMemberAccess *ma = (AstMemberAccess *) expr;
-        if (ma->access_kind == MEMBER_ACCESS_ENUM_MEMBER && ma->enum_member->head.kind != AST_IDENTIFIER) {
+        if (ma->access_kind == MEMBER_ACCESS_ENUM_MEMBER) {
             write_int_bytes(&global->data[offset], ma->enum_member->value, storage->size);
             return;
         }
@@ -1399,38 +1400,6 @@ static Value function_address(Lowerer *L, AstFunctionDefn *func_defn, Type *type
     return value_scalar(emit_global_addr(L, function_global(L, func_defn)), type);
 }
 
-// The global holding a slice of the names or values of an enum (e.g `Fruit.names`)
-static int enum_static_slice_global(Lowerer *L, AstIdentifier *member, AstEnum *ast_enum, bool names) {
-    int cached = ptr_map_get(&L->const_globals, member);
-    if (cached >= 0) return cached;
-
-    int count = ast_enum->enumerators.count;
-    TypeEnum *enum_type = (TypeEnum *) ast_enum->identifier->type;
-    int elem_size = names ? 16 : enum_type->backing_type->size;
-
-    IrGlobal *data = ir_global_data(L->module, names ? "enum_names" : "enum_values", NULL, count * elem_size, 8, true);
-    for (int i = 0; i < count; i++) {
-        AstEnumerator *etor = da_get_deref(ast_enum->enumerators, i);
-        if (names) {
-            int len = 0;
-            int str = string_data_global(L, etor->name, (int) strlen(etor->name), &len);
-            IrReloc reloc = { i * 16, str, 0 };
-            ir_array_push(data->relocs, reloc);
-            write_int_bytes(&data->data[i * 16 + 8], len, 8);
-        } else {
-            write_int_bytes(&data->data[i * elem_size], etor->value, elem_size);
-        }
-    }
-
-    int64_t header[2] = { 0, count };
-    IrGlobal *slice = ir_global_data(L->module, names ? "enum_names_slice" : "enum_values_slice", header, 16, 8, true);
-    IrReloc reloc = { 0, data->index, 0 };
-    ir_array_push(slice->relocs, reloc);
-
-    ptr_map_put(&L->const_globals, member, slice->index);
-    return slice->index;
-}
-
 static Value lower_constant(Lowerer *L, AstIdentifier *ident, Ast *site) {
     AstExpr *value = ident->value;
     Type    *type  = ident->type;
@@ -1681,21 +1650,8 @@ static Value lower_member_access(Lowerer *L, AstMemberAccess *ma) {
     }
     case MEMBER_ACCESS_STATIC_STRUCT_MEMBER:
         return lower_constant(L, ma->struct_member, (Ast *) ma);
-    case MEMBER_ACCESS_ENUM_MEMBER: {
-        if (ma->enum_member->head.kind == AST_IDENTIFIER) {
-            // count, names or values
-            AstIdentifier *member = (AstIdentifier *) ma->enum_member;
-            AstEnum *ast_enum = (AstEnum *) member->decl;
-            if (strcmp(member->name, "count") == 0) {
-                return value_scalar(emit_const(L, ir_type_of(type), ast_enum->enumerators.count), type);
-            }
-            bool names = strcmp(member->name, "names") == 0;
-            if (!names && strcmp(member->name, "values") != 0) LOWER_NOT_IMPLEMENTED(L, ma, "this static enum member");
-            int global = enum_static_slice_global(L, member, ast_enum, names);
-            return value_place(addr_global(global, 0), type);
-        }
+    case MEMBER_ACCESS_ENUM_MEMBER:
         return value_scalar(emit_const(L, ir_type_of(type), ma->enum_member->value), type);
-    }
     }
     assert(false);
     return value_none();
@@ -3844,8 +3800,15 @@ static void lower_return(Lowerer *L, AstReturn *ret) {
 }
 
 static void lower_statement(Lowerer *L, Ast *stmt) {
-    // The lines are of the file of the function. A statement from another file keeps the line of where it is used
-    if (!L->ast_func || stmt->file == L->ast_func->head.head.file) L->line = stmt->start.line;
+    // The lines are of the file of the function. A statement from another file keeps the line of where it is used, but
+    // one of an insertcode is at its line in build/generated.sd for the debugger (stack traces show the insertcode)
+    if (!L->ast_func || stmt->file == L->ast_func->head.head.file) {
+        L->line = stmt->start.line;
+        L->generated_line = 0;
+    } else if (stmt->file && stmt->file->generated_for && !L->ast_func->head.head.file->generated_for) {
+        L->generated_line = stmt->start.line;
+        L->module->generated_source = stmt->file->absolute_path;
+    }
 
     switch (stmt->kind) {
     case AST_DECLARATION:       lower_declaration(L, (AstDeclaration *) stmt); return;
@@ -3879,6 +3842,7 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     case AST_INSERT: {          // insertcode ...: its statements, which are in build/generated.sd
         AstInsert *insert = (AstInsert *)stmt;
         for (int i = 0; i < insert->statements.count; i++) lower_statement(L, ((Ast **)insert->statements.items)[i]);
+        L->generated_line = 0;
         return;
     }
     case AST_DEFER:             ir_array_push(L->defers, ((AstDefer *) stmt)->statement); return; // Runs when the block is left
@@ -3937,6 +3901,7 @@ static void lower_block(Lowerer *L, AstBlock *block) {
     }
     // What comes after the statements, e.g the deferred ones or the step of a loop, is at the line of the '}'
     if ((!L->ast_func || block->head.file == L->ast_func->head.head.file) && block->head.end.line > 0) L->line = block->head.end.line;
+    else if (L->generated_line > 0 && block->head.file && block->head.file->generated_for && block->head.end.line > 0) L->generated_line = block->head.end.line;
     emit_defers(L, defers); // At the end of the block. A return, break or continue in it ran them already
     L->defers.count = defers;
     L->scope = outer;
@@ -4126,6 +4091,7 @@ static void lower_function(Lowerer *L, AstFunctionDefn *func_defn) {
     L->func     = func;
     L->ast_func = func_defn;
     L->line     = func_defn->head.head.start.line;
+    L->generated_line = 0;
     L->scope    = 0;
     IrScope function_scope = { 0, L->line };
     ir_array_push(func->scopes, function_scope);

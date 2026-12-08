@@ -1,0 +1,6 @@
+// expect-error: from is a static function, so it is called, e.g Color.from(...)
+Color :: enum { red, green }
+
+main :: () {
+    f := Color.from;
+}

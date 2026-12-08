@@ -1,0 +1,7 @@
+// expect-error: insertcode of members, in a struct, isn't there yet
+User :: struct {
+    insertcode "age: int;";
+}
+
+main :: () {
+}
