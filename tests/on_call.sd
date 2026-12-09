@@ -6,7 +6,7 @@ LINE :: "% and %";
 
 // The names of the arguments, the variadic parameter, the constant a format names and a spread
 expectLog :: (call: *ast.FunctionCall) {
-    if call.variadic != "args" { compiler.error(null, "the variadic parameter is %", call.variadic); }
+    if call.variadic != "args" { compiler.error(call, "the variadic parameter is %", call.variadic); }
     for arg, i in call.args {
         name := call.names[i];
         if i == 0 && name != "level" { compiler.error(arg, "the first argument is %", name); }
@@ -32,7 +32,7 @@ expectNumber :: (call: *ast.FunctionCall) {
     calls += 1;
     if call.args[0].text != fmt.sprint("%", calls) { compiler.error(call.args[0], "call % is given %", calls, call.args[0].text); }
     call.args.add(null);   // The lists of the tree can grow, and it is made again for the next call
-    if call.args.count != 2 { compiler.error(null, "the call has % arguments", call.args.count); }
+    if call.args.count != 2 { compiler.error(call, "the call has % arguments", call.args.count); }
 }
 
 @compiler.OnCall(expectNumber)

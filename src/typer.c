@@ -8357,6 +8357,22 @@ static AstIdentifier *tree_member(TypeStruct *type, const char *name) {
     return NULL;
 }
 
+// The offset of the member in a node of the type, also of one of its embedded struct, e.g kind of the head of each node
+// (@embed head: Code). -1 when it has none
+static int tree_member_offset(TypeStruct *type, const char *name, AstIdentifier **found) {
+    AstIdentifier *member = tree_member(type, name);
+    if (member) { *found = member; return member->member_offset; }
+    DynamicArray members = type->node->members->identifiers;
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *embedded = ((AstIdentifier **)members.items)[i];
+        if (!(embedded->flags & IDENTIFIER_IS_EMBEDDED) || !embedded->type || embedded->type->kind != TYPE_STRUCT) continue;
+        int inner = tree_member_offset((TypeStruct *)embedded->type, name, found);
+        if (inner >= 0) return embedded->member_offset + inner;
+    }
+    *found = NULL;
+    return -1;
+}
+
 // A string at the offset, of the text and its length. The text isn't copied: it is the compiler's own, e.g of the file or
 // a name, which stays as long as the compiler runs
 static void baker_string(TreeBaker *B, int offset, const char *text, int64_t length) {
@@ -8543,9 +8559,9 @@ static bool find_tree_layout(Typer *typer, Ast *at) {
         if (!type || type->kind != TYPE_STRUCT) return false;
         layout.types[i] = (TypeStruct *)type;
         for (int m = 0; m < TM_COUNT; m++) {
-            AstIdentifier *member = tree_member(layout.types[i], tree_member_names[m]);
+            AstIdentifier *member;
+            layout.offsets[i][m] = tree_member_offset(layout.types[i], tree_member_names[m], &member);
             int size = member && member->type ? member->type->size : 8;
-            layout.offsets[i][m] = member ? member->member_offset : -1;
             layout.sizes[i][m]   = size > 8 ? 8 : size;
         }
     }
