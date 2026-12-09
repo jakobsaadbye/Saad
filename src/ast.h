@@ -547,6 +547,7 @@ typedef struct AstArgument {
     int            param_index; // set to the parameter index that the positional argument is initializing
     int            vararg_index;
     bool           is_vararg;
+    bool           is_default;  // Not written: the default value of its parameter, which the typer added
 } AstArgument;
 
 typedef struct AstFunctionCall {

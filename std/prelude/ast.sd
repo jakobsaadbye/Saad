@@ -30,13 +30,15 @@ Expr :: struct {
     text: string;
 }
 
-// A name, e.g xs, or the b of a.b. In a lambda, parameter is the index of the lambda's parameter that it is, else -1
+// A name, e.g xs, or the b of a.b. In a lambda, parameter is the index of the lambda's parameter that it is, else -1.
+// The name of a constant has its value in constant, e.g the "% of %" of LINE :: "% of %", while compiling
 Identifier :: struct {
     kind:      AstKind;
     type:      *Type;
     text:      string;
     name:      string;
     parameter: int;
+    constant:  *Code;
 }
 
 // A literal, e.g 1, "hi", true or null
@@ -57,7 +59,7 @@ BinaryExpr :: struct {
     right: *Code;
 }
 
-// op operand, e.g !done or -x
+// op operand, e.g !done or -x. A spread argument, e.g ...values of print(format, ...values), has the op "..."
 UnaryExpr :: struct {
     kind:    AstKind;
     type:    *Type;
@@ -66,13 +68,17 @@ UnaryExpr :: struct {
     operand: *Code;
 }
 
-// callee(args...), e.g f(1) or xs.add(2), whose callee is the member xs.add
+// callee(args...), e.g f(1) or xs.add(2), whose callee is the member xs.add. The args are the arguments as they are
+// written, in the order of the parameters, without the default values. names has the parameter of each, e.g "format",
+// and variadic is the variadic parameter of the function, e.g "args" of print(format: string, args: ...any), or empty
 FunctionCall :: struct {
-    kind:   AstKind;
-    type:   *Type;
-    text:   string;
-    callee: *Code;
-    args:   [..]*Code;
+    kind:     AstKind;
+    type:     *Type;
+    text:     string;
+    callee:   *Code;
+    args:     [..]*Code;
+    names:    [..]string;
+    variadic: string;
 }
 
 // In a lambda, a part that doesn't use the lambda's parameters, e.g minAge, or time.now().addDays(-7), of
@@ -139,14 +145,16 @@ astUnary :: (text: string, op: string, operand: *Code) -> *Code {
     return node as *Code;
 }
 
-astCall :: (text: string, callee: *Code) -> *Code {
+astCall :: (text: string, callee: *Code, variadic: string) -> *Code {
     node := astNode<FunctionCall>(.call, text);
-    node.callee = callee;
+    node.callee   = callee;
+    node.variadic = variadic;
     return node as *Code;
 }
 
-astArgument :: (call: *Code, arg: *Code) -> *Code {
+astArgument :: (call: *Code, arg: *Code, name: string) -> *Code {
     (call as *FunctionCall).args.add(arg);
+    (call as *FunctionCall).names.add(name);
     return call;
 }
 
@@ -217,7 +225,7 @@ astTreeBinary :: (op: string, left: *Code, right: *Code) -> *Code {
 astTreeCall :: (left: *Code, name: string) -> *Code {
     callee := astIdentifier(name, name);
     if left != null { callee = astBinary("", ".", left, callee); }
-    return astCall("", callee);
+    return astCall("", callee, "");
 }
 
 // Adds an argument to a call, or a member to a struct literal
@@ -228,7 +236,7 @@ astTreeArgument :: (node: *Code, name: string, value: *Code) -> *Code {
         literal.values.add(value);
         return node;
     }
-    return astArgument(node, value);
+    return astArgument(node, value, name);
 }
 
 astTreeObject :: () -> *Code {

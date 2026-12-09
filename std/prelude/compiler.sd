@@ -11,24 +11,99 @@ namespace compiler;
 // In a function with Code parameters, a report that is reached while compiling is reported then, at the part of the code
 // it is given (null: the call of the function), e.g in an if of what is known of a Code, or not in an if at all. Its
 // format and values must be known then: literals, and what is known of the Code, e.g b.text. Each % is the place of the
-// next value. In eval, it is reported at the eval, with the values worked out by it. A program has no compiler to report
-// to: a report that runs in it panics
+// next value. In the check of an OnCall, it is reported at the part of the call it is given (null: the call), and in
+// eval at the eval, with the values worked out by them. A program has no compiler to report to: a report that runs in it
+// panics
 
 ReportKind :: enum { error, warning, info, hint }
 
-error   :: (at: *ast.Code, format: string, args: ...any) { report(.error, format, ...args); }
-warning :: (at: *ast.Code, format: string, args: ...any) { report(.warning, format, ...args); }
-info    :: (at: *ast.Code, format: string, args: ...any) { report(.info, format, ...args); }
-hint    :: (at: *ast.Code, format: string, args: ...any) { report(.hint, format, ...args); }
+@OnCall(checkFormat)
+error   :: (at: *ast.Code, format: string, args: ...any) { report(.error, at, format, ...args); }
+@OnCall(checkFormat)
+warning :: (at: *ast.Code, format: string, args: ...any) { report(.warning, at, format, ...args); }
+@OnCall(checkFormat)
+info    :: (at: *ast.Code, format: string, args: ...any) { report(.info, at, format, ...args); }
+@OnCall(checkFormat)
+hint    :: (at: *ast.Code, format: string, args: ...any) { report(.hint, at, format, ...args); }
 
 @private
-report :: (kind: ReportKind, format: string, args: ...any) {
+report :: (kind: ReportKind, at: *ast.Code, format: string, args: ...any) {
     text := formatValues(format, ...args);
-    reportInEval(kind as int, text.data, text.len);
+    reportInEval(kind as int, at, text.data, text.len);
 }
 
-// The compiler takes the report when eval runs it
+// The compiler takes the report when it runs it, in eval or in the check of an OnCall
 @private
-reportInEval :: (kind: int, data: *u8, count: i64) {
+reportInEval :: (kind: int, at: *ast.Code, data: *u8, count: i64) {
     panic("compiler.error, warning, info and hint run while compiling, not in a program");
+}
+
+// An attribute of a function whose check runs while compiling, at each call of it once the call is checked, e.g
+//
+//     @compiler.OnCall(compiler.checkFormat)
+//     print :: (format: string, args: ...any, newline := true) { ... }
+//
+// The check is given the tree of the call, and reports with compiler.error, warning, info and hint, at a part of it or at
+// the call with null. It runs in the interpreter of eval, so it can do what an eval can, and it keeps its globals from
+// one call to the next. It doesn't change the call: the function is one function, compiled once
+@attribute
+OnCall :: struct {
+    check: (call: *ast.FunctionCall);
+}
+
+// The compiler runs the check of an OnCall with it
+@private
+runOnCall :: (check: (call: *ast.FunctionCall), call: *ast.FunctionCall) {
+    check(call);
+}
+
+// The check of a function with a format and values, e.g print, sprint and errors.make: when the format is written in the
+// program, or is a constant of one, e.g LINE :: "% of %", its number of places (each %) must be the number of values. A
+// value without a place isn't written, and a place without a value is written as a %. A format that is only known when
+// the program runs isn't checked, and neither are spread values, e.g print(format, ...values), or a format without
+// values, e.g print("100%")
+checkFormat :: (call: *ast.FunctionCall) {
+    format: *ast.Code = null;
+    values := 0;
+    for arg, i in call.args {
+        name := call.names[i];
+        if name == "format" {
+            format = arg;
+        } else if call.variadic.len > 0 && name == call.variadic {
+            if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "..." { return; }
+            values += 1;
+        }
+    }
+    if format == null || values == 0 { return; }
+
+    written := format;
+    if written.kind == .identifier && (written as *ast.Identifier).constant != null {
+        written = (written as *ast.Identifier).constant;
+    }
+    if written.kind != .literal || written.type == null || written.type.kind != .string { return; }
+
+    places := formatPlaces(written.text);
+    if places == values { return; }
+    placesWord := "places";
+    if places == 1 { placesWord = "place"; }
+    valuesWord := "values are";
+    if values == 1 { valuesWord = "value is"; }
+    error(format, "The format has % % for values, but % % given", places, placesWord, values, valuesWord);
+    if places < values { hint(null, "Each \\% is the place of the next value. A value without a place isn't written"); }
+    else               { hint(null, "Each \\% is the place of the next value. Write \\\\% for a \\% of the text"); }
+}
+
+// The number of places of values in a format, each %, e.g 2 of "% has % moons". \% is a % of the text, not a place
+formatPlaces :: (format: string) -> int {
+    places := 0;
+    i := 0;
+    while i < format.len {
+        if format.data[i] == '\\' && i + 1 < format.len && format.data[i + 1] == '%' {
+            i += 2;
+            continue;
+        }
+        if format.data[i] == '%' { places += 1; }
+        i += 1;
+    }
+    return places;
 }

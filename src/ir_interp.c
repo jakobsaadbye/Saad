@@ -37,6 +37,7 @@ IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_
 typedef struct Interp {
     IrModule  *module;
     uint8_t  **addresses;    // The address of each global
+    int        addresses_capacity;
     int64_t    steps;
     int        depth;
     char       error[512];
@@ -52,10 +53,16 @@ typedef struct Interp {
     int        *block_index;
     int         block_capacity;
 
-    // compiler.error, warning, info and hint of the eval are reported at it
+    // compiler.error, warning, info and hint of the eval are reported at it, or at the node of a tree they are given
     Parser     *parser;
     Ast        *at;
     bool        reported_error;
+    uint8_t    *stack;           // The frames of the calls, see interp_frame_allocate
+    int64_t     stack_top;
+    int64_t     stack_capacity;
+    uint8_t   **node_addresses;  // The nodes of the tree of a call that the check of an OnCall is given, and what they are of
+    Ast       **node_asts;
+    int         node_count;
 } Interp;
 
 typedef struct InterpBlock {
@@ -428,11 +435,15 @@ static int64_t interp_call_instruction(Interp *I, IrFunction *func, int64_t *reg
         global = interp_function_at(I, (uint8_t *) regs[call->callee]);
         if (global == NULL) interp_fail(I, "eval called a pointer that isn't a function");
     }
-    if (global->kind == IR_GLOBAL_FUNCTION && interp_is_compiler_report(I, global->function) && call->arg_count == 3) {
-        // compiler.reportInEval(kind, data, count)
+    if (global->kind == IR_GLOBAL_FUNCTION && interp_is_compiler_report(I, global->function) && call->arg_count == 4) {
+        // compiler.reportInEval(kind, at, data, count): at a node of the tree of the call, or at the eval or the call
         const char *labels[] = { LABEL_ERROR, LABEL_WARNING, LABEL_NOTE, LABEL_HINT };
         int64_t kind = args[0] >= 0 && args[0] < 4 ? args[0] : 0;
-        report_error_ast(I->parser, labels[kind], I->at, "%.*s", (int) args[2], (const char *) args[1]);
+        Ast *at = I->at;
+        for (int i = 0; args[1] && i < I->node_count; i++) {
+            if (I->node_addresses[i] == (uint8_t *) args[1]) at = I->node_asts[i];
+        }
+        report_error_ast(I->parser, labels[kind], at, "%.*s", (int) args[3], (const char *) args[2]);
         if (kind == 0) I->reported_error = true;
         return 0;
     }
@@ -440,25 +451,46 @@ static int64_t interp_call_instruction(Interp *I, IrFunction *func, int64_t *reg
     return interp_call_c_function(I, global, call, args, types);
 }
 
+// Zeroed memory for the frame of a call, on the stack of the interpreter, which is given back when the call returns. On
+// the heap when the stack is full
+static void *interp_frame_allocate(Interp *I, int64_t size, bool *heap) {
+    size = (size + 15) & ~(int64_t) 15;
+    if (I->stack == NULL) {
+        I->stack_capacity = 8 << 20;
+        I->stack = malloc(I->stack_capacity);
+    }
+    if (I->stack && I->stack_top + size <= I->stack_capacity) {
+        void *memory = I->stack + I->stack_top;
+        I->stack_top += size;
+        memset(memory, 0, size);
+        *heap = false;
+        return memory;
+    }
+    *heap = true;
+    return calloc(1, size);
+}
+
 static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_count) {
     if (++I->depth > INTERP_MAX_DEPTH) interp_fail(I, "eval called more than %d functions in each other, e.g a recursion that doesn't end", INTERP_MAX_DEPTH);
     IrFunction *saved_current = I->current;
     I->current = func;
 
-    int64_t *regs = calloc(func->vreg_types.count > 0 ? func->vreg_types.count : 1, sizeof(int64_t));
+    int64_t stack_top = I->stack_top;
+    bool regs_heap, offsets_heap, frame_heap, slots_heap;
+    int64_t *regs = interp_frame_allocate(I, (func->vreg_types.count > 0 ? func->vreg_types.count : 1) * sizeof(int64_t), &regs_heap);
 
     // The frame: the slots, each at its alignment
     int frame_size = 0;
-    int *offsets = malloc((func->slots.count + 1) * sizeof(int));
+    int *offsets = interp_frame_allocate(I, (func->slots.count + 1) * sizeof(int), &offsets_heap);
     for (int i = 0; i < func->slots.count; i++) {
         int align = func->slots.items[i].align > 0 ? func->slots.items[i].align : 1;
         frame_size = (frame_size + align - 1) / align * align;
         offsets[i] = frame_size;
         frame_size += func->slots.items[i].size;
     }
-    uint8_t *frame = calloc(1, frame_size + 16);
+    uint8_t *frame = interp_frame_allocate(I, frame_size + 16, &frame_heap);
     uint8_t *aligned = (uint8_t *)(((uintptr_t) frame + 15) & ~(uintptr_t) 15);
-    uint8_t **slots = malloc((func->slots.count + 1) * sizeof(uint8_t *));
+    uint8_t **slots = interp_frame_allocate(I, (func->slots.count + 1) * sizeof(uint8_t *), &slots_heap);
     for (int i = 0; i < func->slots.count; i++) slots[i] = aligned + offsets[i];
 
     if (arg_count != func->params.count) interp_fail(I, "Compiler Error: %s got %d arguments in eval, and takes %d", func->name, arg_count, func->params.count);
@@ -611,10 +643,11 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
         interp_fail(I, "Compiler Error: a block without an end in eval");
     }
 
-    free(regs);
-    free(frame);
-    free(slots);
-    free(offsets);
+    if (regs_heap)    free(regs);
+    if (frame_heap)   free(frame);
+    if (slots_heap)   free(slots);
+    if (offsets_heap) free(offsets);
+    I->stack_top = stack_top;
     I->depth -= 1;
     I->current = saved_current;
     return result;
@@ -622,10 +655,22 @@ static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_c
 
 // The memory of the globals: a copy of the data of each, with its pointers to the others, a byte for each function as
 // its address, and the C functions and data of this process that an eval may use
+static void interp_place_globals_from(Interp *I, int from);
+
 static void interp_place_globals(Interp *I) {
+    interp_place_globals_from(I, 0);
+}
+
+// Places the globals of the module from the index on, which were lowered after the others (a session of the interpreter)
+static void interp_place_globals_from(Interp *I, int from) {
     IrModule *module = I->module;
-    I->addresses = calloc(module->globals.count + 1, sizeof(uint8_t *));
-    for (int i = 0; i < module->globals.count; i++) {
+    if (from == 0 || module->globals.count + 1 > I->addresses_capacity) {
+        int capacity = from == 0 ? module->globals.count + 1 : (module->globals.count + 1) * 2;
+        I->addresses = realloc(from == 0 ? NULL : I->addresses, capacity * sizeof(uint8_t *));
+        I->addresses_capacity = capacity;
+    }
+    for (int i = from; i <= module->globals.count; i++) I->addresses[i] = NULL;
+    for (int i = from; i < module->globals.count; i++) {
         IrGlobal *global = module->globals.items[i];
         if (global->kind == IR_GLOBAL_DATA) {
             int align = global->align > 0 ? global->align : 1;
@@ -639,7 +684,7 @@ static void interp_place_globals(Interp *I) {
             I->addresses[i] = interp_find_c_function(global->name, global->library);   // NULL if not found: an error when it is called
         }
     }
-    for (int i = 0; i < module->globals.count; i++) {
+    for (int i = from; i < module->globals.count; i++) {
         IrGlobal *global = module->globals.items[i];
         if (global->kind != IR_GLOBAL_DATA) continue;
         for (int r = 0; r < global->relocs.count; r++) {
@@ -1052,5 +1097,127 @@ static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_chec
         if (I->blocks.items[i].from_malloc && I->blocks.items[i].start != I->thread_block) free(I->blocks.items[i].start);
     }
     free(I->thread_block);
+    free(I->stack);
     return true;
+}
+
+
+//
+// The checks of OnCall attributes (std/prelude/compiler.sd) run in a session of the interpreter that lasts as long as the
+// compiler: a check is lowered once, with what it uses, and each tree it is given is a value lowered into the same
+// module. Its globals stay from one call to the next
+//
+
+void     *lower_session_new(Parser *parser, AstFunctionDefn *runner, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *runner_global, int *thrown_offset, int *run_data_allocator_global);
+IrModule *lower_session_module(void *session);
+int       lower_session_function(void *session, AstFunctionDefn *func);
+int       lower_session_value(void *session, RunValue *value);
+
+typedef struct InterpSession {
+    Parser  *parser;
+    void    *lowering;
+    Interp  *I;
+    int      placed;         // The globals of the module that are placed
+    int      runner_global;
+    int      thrown_offset;
+    uint8_t  run_data_allocator[16];
+    bool     has_run_data_allocator;
+} InterpSession;
+
+static InterpSession *interp_session = NULL;
+
+static void interp_session_place(InterpSession *S) {
+    IrModule *module = S->I->module;
+    if (S->placed == module->globals.count) return;
+    interp_place_globals_from(S->I, S->placed);
+    S->placed = module->globals.count;
+}
+
+static InterpSession *interp_session_get(Parser *parser, AstFunctionDefn *runner, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Ast *at) {
+    if (interp_session && interp_session->parser == parser) return interp_session;
+    InterpSession *volatile S = calloc(1, sizeof(InterpSession));
+    S->parser = parser;
+    int run_data_global = -1;
+    S->lowering = lower_session_new(parser, runner, ensure_checked, context, &S->runner_global, &S->thrown_offset, &run_data_global);
+    if (S->lowering == NULL) return NULL;
+    S->I = calloc(1, sizeof(Interp));
+    S->I->module = lower_session_module(S->lowering);
+    S->I->parser = parser;
+    interp_session_place(S);
+
+    // The Allocator of the lists of the trees: RunData of allocator.sd, which copies them to the heap when they grow
+    IrFunction *run_data = run_data_global >= 0 ? S->I->module->globals.items[run_data_global]->function : NULL;
+    if (run_data) {
+        if (setjmp(S->I->on_error)) {
+            report_error_ast(parser, LABEL_ERROR, at, "Compiler Error: runDataAllocator failed in the interpreter: %s", S->I->error);
+            return NULL;
+        }
+        int64_t args[1] = { (int64_t) S->run_data_allocator };
+        if (interp_call(S->I, run_data, args, 1) == 0) S->has_run_data_allocator = true;
+    }
+    interp_session = S;
+    return S;
+}
+
+// Runs the check of the OnCall attribute of a function for a call: runner(check, tree), with the tree baked into the
+// session as one blob. allocators are the offsets of the Allocators of the lists of the tree, and node_offsets those of its
+// nodes, which reports point at (node_asts). False when the check reports an error or fails, which is reported
+bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context,
+                 RunValue *tree, int *allocators, int allocator_count, int *node_offsets, Ast **node_asts, int node_count, Ast *at, const char *function_name) {
+    InterpSession *S = interp_session_get(parser, runner, ensure_checked, context, at);
+    if (S == NULL) return false;
+    Interp *I = S->I;
+
+    int check_global = lower_session_function(S->lowering, check);
+    if (check_global < 0) { interp_session = NULL; return false; }   // Reported. The module may be half lowered, so a new session is made
+    int global = lower_session_value(S->lowering, tree);
+    if (global < 0) { interp_session = NULL; return false; }
+    interp_session_place(S);
+
+    uint8_t *base = I->addresses[global] + tree->blobs.items[0].prefix;
+    for (int i = 0; i < allocator_count; i++) {
+        if (S->has_run_data_allocator) memcpy(base + allocators[i], S->run_data_allocator, 16);
+    }
+    uint8_t **node_addresses = malloc((node_count + 1) * sizeof(uint8_t *));
+    for (int i = 0; i < node_count; i++) node_addresses[i] = base + node_offsets[i];
+
+    I->steps          = 0;
+    I->depth          = 0;
+    I->stack_top      = 0;
+    I->current        = NULL;
+    I->at             = at;
+    I->reported_error = false;
+    I->node_addresses = node_addresses;
+    I->node_asts      = node_asts;
+    I->node_count     = node_count;
+
+    IrFunction *func = I->module->globals.items[S->runner_global]->function;
+    volatile bool ok = true;
+    if (setjmp(I->on_error)) {
+        report_error_ast(parser, LABEL_ERROR, at, "The check of '%s' failed: %s", function_name, I->error);
+        if (I->current && I->current->source_file) {
+            report_error_ast(parser, LABEL_NOTE, NULL, "It was running %s, at %s:%d", I->current->source_name ? I->current->source_name : I->current->name, I->current->source_file, I->line);
+        }
+        ok = false;
+    } else {
+        int64_t args[2] = { (int64_t) I->addresses[check_global], (int64_t) node_addresses[0] };
+        int64_t thrown = interp_call(I, func, args, 2);
+        if (thrown != 0) {
+            const char *text = NULL;
+            int64_t     count = 0;
+            if (I->thread_block && S->thrown_offset >= 0) {
+                uint8_t *err = *(uint8_t **)((uint8_t *) I->thread_block + S->thrown_offset);
+                if (err) { text = *(const char **) err; count = *(int64_t *)(err + 8); }
+            }
+            if (text && count > 0) report_error_ast(parser, LABEL_ERROR, at, "The check of '%s' threw an error: %.*s", function_name, (int) count, text);
+            else                   report_error_ast(parser, LABEL_ERROR, at, "The check of '%s' threw an error", function_name);
+            ok = false;
+        }
+        if (I->reported_error) ok = false;
+    }
+    I->node_addresses = NULL;
+    I->node_asts      = NULL;
+    I->node_count     = 0;
+    free(node_addresses);
+    return ok;
 }
