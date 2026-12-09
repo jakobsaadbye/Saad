@@ -344,7 +344,7 @@ closestCliOption :: (options: *[..]OptionInfo, name: string) -> string {
 }
 
 @private
-@compiler.OnCall(compiler.checkFormat)
+@fmt.FormatLike
 cliError :: (format: string, args: ...any) -> error {
     message := fmt.sprint(format, ...args);
     return errors.make("%. --help lists the options", message, kind: UsageError);

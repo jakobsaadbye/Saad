@@ -97,7 +97,7 @@ addRepeated :: method (sb: *StringBuilder, c: u8, count: int) {
 
 // Adds the format with each % replaced by the next argument, written like fmt.print writes it. \% adds a %, e.g
 // sprint("% is 100\% done", name). A % after the last argument stays a %, e.g print("100%")
-@compiler.OnCall(compiler.checkFormat)
+@FormatLike
 add :: method (sb: *StringBuilder, format: string, args: ...any) {
     next := 0;   // The next argument
     start := 0;  // The text since the last %
@@ -127,7 +127,7 @@ add :: method (sb: *StringBuilder, format: string, args: ...any) {
 }
 
 // Like add, with a newline after it
-@compiler.OnCall(compiler.checkFormat)
+@FormatLike
 addLine :: method (sb: *StringBuilder, format: string, args: ...any) {
     sb.add(format, ...args);
     sb.addChar('\n');

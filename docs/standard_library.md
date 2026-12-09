@@ -12,9 +12,8 @@ std/
     slices.sd       Slices are Sequences, so they have sort, reverse, indexOf, contains, ... (collections/interfaces.sd)
     ast.sd          The namespace ast: the nodes of the tree of a Code, e.g of a lambda given for a Code<F> (see docs/compile_time.md)
     compiler.sd     The namespace compiler: compiler.error, warning, info and hint, which report while compiling, in a
-                    function with Code parameters, in eval or in the check of an OnCall, the attribute OnCall,
-                    functionChecked, which the compiler gives each checked function, and checkFormat, the check of
-                    print and the others (see docs/compile_time.md)
+                    function with Code parameters, in eval or in the check of a CheckCalls, the attribute CheckCalls,
+                    and functionChecked, which the compiler gives each checked function (see docs/compile_time.md)
     string.sd       The methods of string (slice, split, indexOf, free, ...) and of char (isDigit, isLetter, isSpace,
                     toUpper, toLower, digitValue, ...)
     errors.sd       error, err.is, newError and panic, and the functions the compiler calls to throw, e.g for a
@@ -31,7 +30,7 @@ std/
     postgres/       namespace dbms.postgres: the Postgres driver, through libpq.dll, and EntityGenerator, which writes the
                     tables of a schema as Saad files
     sqlite/         namespace dbms.sqlite: the SQLite driver, with prepared statements kept per connection
-  fmt/          namespace fmt: print, sprint and StringBuilder
+  fmt/          namespace fmt: print, sprint, StringBuilder, and FormatLike, the format check of print (check.sd)
   io/           namespace io: bytes on stdin, stdout and stderr
   json/         namespace json: encode, decode, parse and json.Value
   net/          namespace net: TCP connections and listeners, and TLS with OpenSSL (tls.sd)
@@ -88,6 +87,15 @@ text := fmt.sprint("Score: %", score);              // like print, but returns t
 text.free();
 joined := fmt.join(["a", "b", "c"], ", ");          // "a, b, c"
 fmt.print("% s", fmt.fixed(12.345, 1));            // 12.3 s: a float with 1 decimal, rounded
+```
+
+A function of your own with a format and values gets the same check as `print` while compiling:
+
+```odin
+@fmt.FormatLike
+log :: (format: string, args: ...any) { ... }
+
+log("% of %", done);   // error: The format has 2 places for values, but 1 value is given
 ```
 
 ### StringBuilder

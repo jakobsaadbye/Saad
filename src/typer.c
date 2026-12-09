@@ -653,12 +653,46 @@ bool is_declared_by(AstIdentifier *ident, AstFile *file) {
 }
 
 // A public declaration of a namespace (or a private one, for code in the same namespace), or NULL
+static uint64_t namespace_name_hash(char *name) {
+    uint64_t hash = 1469598103934665603ull;
+    for (char *c = name; *c; c++) hash = (hash ^ (uint8_t)*c) * 1099511628211ull;
+    return hash;
+}
+
+static void namespace_remember(Namespace *ns, AstIdentifier *ident) {
+    if (ns->found_count * 2 >= ns->found_size) {
+        int old_size = ns->found_size;
+        AstIdentifier **old = ns->found;
+        ns->found_size  = old_size ? old_size * 2 : 64;
+        ns->found       = calloc(ns->found_size, sizeof(AstIdentifier *));
+        ns->found_count = 0;
+        for (int i = 0; i < old_size; i++) if (old[i]) namespace_remember(ns, old[i]);
+        free(old);
+    }
+    uint64_t i = namespace_name_hash(ident->name) & (ns->found_size - 1);
+    while (ns->found[i]) i = (i + 1) & (ns->found_size - 1);
+    ns->found[i] = ident;
+    ns->found_count++;
+}
+
+// The declaration of the name in the namespace. A declaration that is found is remembered: files and declarations are
+// only added after the others, so it stays the first one with the name
 AstIdentifier *find_namespace_declaration(Namespace *ns, char *name) {
+    if (ns->found_size) {
+        uint64_t i = namespace_name_hash(name) & (ns->found_size - 1);
+        while (ns->found[i]) {
+            if (strcmp(ns->found[i]->name, name) == 0) return ns->found[i];
+            i = (i + 1) & (ns->found_size - 1);
+        }
+    }
     for (int i = 0; i < ns->files.count; i++) {
         AstFile *file = ((AstFile **)ns->files.items)[i];
         for (int j = 0; j < file->scope->identifiers.count; j++) {
             AstIdentifier *ident = ((AstIdentifier **)file->scope->identifiers.items)[j];
-            if (is_declared_by(ident, file) && strcmp(ident->name, name) == 0) return ident;
+            if (is_declared_by(ident, file) && strcmp(ident->name, name) == 0) {
+                namespace_remember(ns, ident);
+                return ident;
+            }
         }
     }
     return NULL;
@@ -4081,7 +4115,7 @@ bool check_declaration(Typer *typer, AstDeclaration *decl) {
             for (int j = 0; j < ident->attributes.count; j++) {
                 AstStructLiteral *attribute = ((AstStructLiteral **)ident->attributes.items)[j];
                 if (!attribute->head.type && !check_attribute_value(typer, attribute)) return false;
-                // An attribute of the compiler, e.g compiler.OnCall, is used while compiling, so a generic function can have it
+                // An attribute of the compiler, e.g compiler.CheckCalls, is used while compiling, so a generic function can have it
                 if (value->head.kind == AST_FUNCTION_DEFN && is_generic_function((AstFunctionDefn *)value) && !is_compile_time_attribute(typer, attribute->head.type)) {
                     report_error_ast(typer->parser, LABEL_ERROR, (Ast *)attribute, "A generic function can't have attribute values, as it is a function for each set of types");
                     return false;
@@ -5039,7 +5073,7 @@ bool check_attribute_value(Typer *typer, AstStructLiteral *value) {
 
     for (int i = 0; i < value->initializers.count; i++) {
         AstStructInitializer *init = ((AstStructInitializer **)value->initializers.items)[i];
-        // A function in an attribute of the compiler, e.g the check of compiler.OnCall, which runs while compiling
+        // A function in an attribute of the compiler, e.g the check of compiler.CheckCalls, which runs while compiling
         if (is_compile_time_attribute(typer, type) && init->value->type && init->value->type->kind == TYPE_FUNCTION) {
             AstFunctionDefn *function = ((TypeFunction *)init->value->type)->node;
             if (function && !function->is_lambda && !is_generic_function(function)) continue;
@@ -8246,7 +8280,7 @@ static Type *check_compiler_report(Typer *typer, AstFunctionCall *call, AstFunct
 }
 
 //
-// Checks of calls in the library, e.g @compiler.OnCall: once a function is checked, its typed tree is exported into a
+// Checks of calls in the library, e.g @compiler.CheckCalls: once a function is checked, its typed tree is exported into a
 // session of the interpreter, and compiler.functionChecked of std/prelude/compiler.sd is given it, when the function calls
 // functions with attributes (function.calls, each with the attribute values of the function it calls). The tree is
 // baked here into memory of the interpreter, like the value of an eval the other way (run_function_checked in
@@ -8259,12 +8293,43 @@ bool run_function_checked(Parser *parser, AstFunctionDefn *runner, bool (*ensure
                           uint8_t *tree, int64_t tree_size, RunReloc *relocs, int reloc_count, int *allocators, int allocator_count,
                           int *node_offsets, Ast **node_asts, int node_count, Ast *at);
 
-// If the attribute is one of std/prelude/compiler.sd, e.g compiler.OnCall: it is for the compiler, while compiling, and
+// If the attribute is one of std/prelude/compiler.sd, e.g compiler.CheckCalls: it is for the compiler, while compiling, and
 // isn't one of the attributes of the program
+// An attribute struct with an attribute of the compiler on it, e.g fmt.FormatLike with @compiler.CheckCalls(checkFormat),
+// is one too. Its attribute values must be checked
+bool attribute_is_for_compiler(Parser *parser, Type *type) {
+    if (!type || type->kind != TYPE_STRUCT || parser->compiler_file == NULL) return false;
+    AstStruct *node = ((TypeStruct *)type)->node;
+    if (!node) return false;
+    if (node->head.file == parser->compiler_file) return true;
+    if (!node->identifier) return false;
+    for (int i = 0; i < node->identifier->attributes.count; i++) {
+        AstStructLiteral *meta = ((AstStructLiteral **)node->identifier->attributes.items)[i];
+        Type *meta_type = meta->head.type;
+        if (meta_type && meta_type->kind == TYPE_STRUCT && ((TypeStruct *)meta_type)->node && ((TypeStruct *)meta_type)->node->head.file == parser->compiler_file) return true;
+    }
+    return false;
+}
+
 static bool is_compile_time_attribute(Typer *typer, Type *type) {
     if (!type || type->kind != TYPE_STRUCT || typer->parser->compiler_file == NULL) return false;
     AstStruct *node = ((TypeStruct *)type)->node;
-    return node && node->head.file == typer->parser->compiler_file;
+    if (!node) return false;
+    // The attributes of the struct may not be checked yet, e.g of fmt.FormatLike when print is called before it is checked
+    if (node->identifier && node->head.file != typer->parser->compiler_file) {
+        for (int i = 0; i < node->identifier->attributes.count; i++) {
+            AstStructLiteral *meta = ((AstStructLiteral **)node->identifier->attributes.items)[i];
+            if (meta->head.type) continue;
+            AstBlock *scope = typer->current_scope;
+            AstFile  *file  = typer->current_file;
+            typer->current_scope = node->head.file && node->head.file->scope ? node->head.file->scope : scope;
+            typer->current_file  = node->head.file ? node->head.file : file;
+            check_attribute_value(typer, meta);
+            typer->current_scope = scope;
+            typer->current_file  = file;
+        }
+    }
+    return attribute_is_for_compiler(typer->parser, type);
 }
 
 // The identifier of the function, with its attribute values checked, or NULL when it has none

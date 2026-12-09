@@ -196,6 +196,9 @@ typedef struct Namespace {
     DynamicArray files;       // of *AstFile. The parsed files of the namespace
     bool         is_standard; // Declared by the standard library. Other files cannot join it
     bool         queued;      // Its files are queued to be parsed already (parse_all_files)
+    struct AstIdentifier **found; // A hash table of the declarations found by name already (find_namespace_declaration)
+    int          found_size;
+    int          found_count;
 } Namespace;
 
 typedef enum ImportKind {

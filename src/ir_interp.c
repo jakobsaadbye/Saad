@@ -2262,7 +2262,7 @@ static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_chec
 
 
 //
-// compiler.functionChecked (std/prelude/compiler.sd), e.g with the checks of OnCall attributes, runs in a session of the
+// compiler.functionChecked (std/prelude/compiler.sd), e.g with the checks of CheckCalls attributes, runs in a session of the
 // interpreter that lasts as long as the compiler: what it uses is lowered once, and its globals stay from one function
 // to the next. The tree of each function is copied into memory of the session, with its pointers set
 //
