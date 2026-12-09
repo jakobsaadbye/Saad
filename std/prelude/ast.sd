@@ -10,12 +10,13 @@ namespace ast;
 //         }
 //     }
 //
-// Every node starts with kind, type and text, so a *Code is cast to the struct of its kind. The nodes are a simplified
+// Every node embeds a Code, its head of kind, type and text, so a node is a *Code where one is wanted, and a *Code is
+// cast to the struct of its kind. The nodes are a simplified
 // version of the language, not the compiler's own. A member a.b and an index a[i] are binary, with the op "." and "[".
 // An expression that has no node of its own yet is an Expr with its text, e.g a struct literal.
 // Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument
 
-AstKind :: enum { identifier, literal, binary, unary, call, expr, value, function, struct_literal }
+AstKind :: enum { identifier, literal, binary, unary, call, expr, value, function, struct_literal, block, statement }
 
 Code :: struct {
     kind: AstKind;
@@ -25,82 +26,88 @@ Code :: struct {
 
 // An expression that has no node of its own yet, e.g a struct literal
 Expr :: struct {
-    kind: AstKind;
-    type: *Type;
-    text: string;
+    @embed head: Code;
 }
 
-// A name, e.g xs, or the b of a.b. In a lambda, parameter is the index of the lambda's parameter that it is, else -1
+// A name, e.g xs, or the b of a.b. In a lambda, parameter is the index of the lambda's parameter that it is, else -1.
+// The name of a constant has its value in constant, e.g the "% of %" of LINE :: "% of %", while compiling
 Identifier :: struct {
-    kind:      AstKind;
-    type:      *Type;
-    text:      string;
+    @embed head: Code;
     name:      string;
     parameter: int;
+    constant:  *Code;
 }
 
 // A literal, e.g 1, "hi", true or null
 Literal :: struct {
-    kind: AstKind;
-    type: *Type;
-    text: string;
+    @embed head: Code;
 }
 
 // left op right, e.g a + 1, a == b or a && b. Also a member a.b, with the op "." and the Identifier b on the right, and
 // an index a[i], with the op "["
 BinaryExpr :: struct {
-    kind:  AstKind;
-    type:  *Type;
-    text:  string;
+    @embed head: Code;
     op:    string;
     left:  *Code;
     right: *Code;
 }
 
-// op operand, e.g !done or -x
+// op operand, e.g !done or -x. A spread argument, e.g ...values of print(format, ...values), has the op "..."
 UnaryExpr :: struct {
-    kind:    AstKind;
-    type:    *Type;
-    text:    string;
+    @embed head: Code;
     op:      string;
     operand: *Code;
 }
 
-// callee(args...), e.g f(1) or xs.add(2), whose callee is the member xs.add
+// callee(args...), e.g f(1) or xs.add(2), whose callee is the member xs.add. The args are the arguments as they are
+// written, in the order of the parameters, without the default values. names has the parameter of each, e.g "format",
+// and variadic is the variadic parameter of the function, e.g "args" of print(format: string, args: ...any), or empty.
+// attributes are the values of the attributes of the function that is called, e.g its compiler.OnCall, while compiling
 FunctionCall :: struct {
-    kind:   AstKind;
-    type:   *Type;
-    text:   string;
-    callee: *Code;
-    args:   [..]*Code;
+    @embed head: Code;
+    callee:     *Code;
+    args:       [..]*Code;
+    names:      [..]string;
+    variadic:   string;
+    attributes: []any;
 }
 
 // In a lambda, a part that doesn't use the lambda's parameters, e.g minAge, or time.now().addDays(-7), of
 // p => p.createdAt > time.now().addDays(-7). value() computes it, with the captures of the lambda, when it is called,
 // like the lambda would. It runs only when a library calls it, e.g dbms when it runs the query. null gives an empty any
 Value :: struct {
-    kind:  AstKind;
-    type:  *Type;
-    text:  string;
+    @embed head: Code;
     value: () -> any;
 }
 
-// A function: a lambda, e.g u => u.age >= minAge, with isLambda, or else a function defined with ::, by its name
+// A function: a lambda, e.g u => u.age >= minAge, with isLambda, or else a function defined with ::, by its name. A
+// function that compiler.functionChecked is given has its body as a Block, and calls has the calls in it of functions
+// with attributes, which are nodes of its body
 Function :: struct {
-    kind:     AstKind;
-    type:     *Type;
-    text:     string;
+    @embed head: Code;
     name:     string;   // Empty for a lambda
     isLambda: bool;
     params:   [..]string;
-    body:     *Code;    // The expression of a short lambda, e.g u.age >= minAge
+    body:     *Code;    // The expression of a short lambda, e.g u.age >= minAge, or the Block of a function
+    calls:    [..]*FunctionCall;
+}
+
+// { statements }, e.g the body of a function
+Block :: struct {
+    @embed head: Code;
+    statements: [..]*Code;
+}
+
+// A statement that isn't an expression, e.g x := f(1), if, while, for or return, by its text. parts are its expressions
+// and blocks, in the order they are written, e.g the condition and the blocks of an if
+Statement :: struct {
+    @embed head: Code;
+    parts: [..]*Code;
 }
 
 // {names[0]: values[0], ...}, e.g {name: u.name}, in a lambda
 StructLiteral :: struct {
-    kind:   AstKind;
-    type:   *Type;
-    text:   string;
+    @embed head: Code;
     names:  [..]string;
     values: [..]*Code;
 }
@@ -117,11 +124,11 @@ astIdentifier :: (text: string, name: string) -> *Code {
     node := astNode<Identifier>(.identifier, text);
     node.name      = name;
     node.parameter = -1;
-    return node as *Code;
+    return node;
 }
 
 astLiteral :: (text: string) -> *Code {
-    return astNode<Literal>(.literal, text) as *Code;
+    return astNode<Literal>(.literal, text);
 }
 
 astBinary :: (text: string, op: string, left: *Code, right: *Code) -> *Code {
@@ -129,29 +136,31 @@ astBinary :: (text: string, op: string, left: *Code, right: *Code) -> *Code {
     node.op    = op;
     node.left  = left;
     node.right = right;
-    return node as *Code;
+    return node;
 }
 
 astUnary :: (text: string, op: string, operand: *Code) -> *Code {
     node := astNode<UnaryExpr>(.unary, text);
     node.op      = op;
     node.operand = operand;
-    return node as *Code;
+    return node;
 }
 
-astCall :: (text: string, callee: *Code) -> *Code {
+astCall :: (text: string, callee: *Code, variadic: string) -> *Code {
     node := astNode<FunctionCall>(.call, text);
-    node.callee = callee;
-    return node as *Code;
+    node.callee   = callee;
+    node.variadic = variadic;
+    return node;
 }
 
-astArgument :: (call: *Code, arg: *Code) -> *Code {
+astArgument :: (call: *Code, arg: *Code, name: string) -> *Code {
     (call as *FunctionCall).args.add(arg);
+    (call as *FunctionCall).names.add(name);
     return call;
 }
 
 astExpr :: (text: string) -> *Code {
-    return astNode<Expr>(.expr, text) as *Code;
+    return astNode<Expr>(.expr, text);
 }
 
 // Gives a node its type T
@@ -169,7 +178,7 @@ astText :: (node: *Code, text: string) -> *Code {
 astTreeParameter :: (index: int, name: string) -> *Code {
     node := astIdentifier(name, name) as *Identifier;
     node.parameter = index;
-    return node as *Code;
+    return node;
 }
 
 astTreeMember :: (left: *Code, name: string) -> *Code {
@@ -188,7 +197,7 @@ astTreeLazy :: <T>(f: () -> T) -> *Code {
         result.data = copy;
         return result;
     });
-    return node as *Code;
+    return node;
 }
 
 astTreeTyped :: <T>(node: *Code) -> *Code {
@@ -202,7 +211,7 @@ astTreeNull :: () -> *Code {
         empty: any;
         return empty;
     };
-    return node as *Code;
+    return node;
 }
 
 astTreeUnary :: (op: string, operand: *Code) -> *Code {
@@ -217,7 +226,7 @@ astTreeBinary :: (op: string, left: *Code, right: *Code) -> *Code {
 astTreeCall :: (left: *Code, name: string) -> *Code {
     callee := astIdentifier(name, name);
     if left != null { callee = astBinary("", ".", left, callee); }
-    return astCall("", callee);
+    return astCall("", callee, "");
 }
 
 // Adds an argument to a call, or a member to a struct literal
@@ -228,11 +237,11 @@ astTreeArgument :: (node: *Code, name: string, value: *Code) -> *Code {
         literal.values.add(value);
         return node;
     }
-    return astArgument(node, value);
+    return astArgument(node, value, name);
 }
 
 astTreeObject :: () -> *Code {
-    return astNode<StructLiteral>(.struct_literal, "") as *Code;
+    return astNode<StructLiteral>(.struct_literal, "");
 }
 
 astTreeLambda :: (param: string, body: *Code) -> *Code {
@@ -240,7 +249,7 @@ astTreeLambda :: (param: string, body: *Code) -> *Code {
     node.isLambda = true;
     node.params.add(param);
     node.body = body;
-    return node as *Code;
+    return node;
 }
 
 // Adds a parameter to a lambda

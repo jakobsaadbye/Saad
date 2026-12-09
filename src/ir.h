@@ -291,6 +291,7 @@ typedef enum IrGlobalSource {
     IR_SOURCE_FUNCTION,
     IR_SOURCE_TYPE_INFO,
     IR_SOURCE_INTERFACE_TABLE,
+    IR_SOURCE_ATTRIBUTES,       // The attribute values of a function (an array of any), source is its AstIdentifier
 } IrGlobalSource;
 
 typedef struct IrGlobal {

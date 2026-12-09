@@ -1,0 +1,15 @@
+// The check of an OnCall reports an error at an argument of the call
+// expect-error: -4 isn't positive
+
+positive :: (call: *ast.FunctionCall) {
+    for arg in call.args {
+        if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "-" { compiler.error(arg, "% isn't positive", arg.text); }
+    }
+}
+
+@compiler.OnCall(positive)
+root :: (x: int) -> int { return x; }
+
+main :: () {
+    y := root(-4);
+}

@@ -1,0 +1,10 @@
+// expect-error: The values of compiler.warning are known while compiling
+check :: (c: Code<int>) -> int {
+    limit := 3;
+    compiler.warning(c, "over %", limit);
+    return insertcode c;
+}
+
+main :: () {
+    x := check(2);
+}

@@ -1,0 +1,57 @@
+// @compiler.OnCall: a check that runs while compiling, at each call of the function, with the tree of the call. The checks
+// here report an error when the tree isn't what they expect, so the test doesn't compile then
+import fmt;
+
+LINE :: "% and %";
+
+// The names of the arguments, the variadic parameter, the constant a format names and a spread
+expectLog :: (call: *ast.FunctionCall) {
+    if call.variadic != "args" { compiler.error(call, "the variadic parameter is %", call.variadic); }
+    for arg, i in call.args {
+        name := call.names[i];
+        if i == 0 && name != "level" { compiler.error(arg, "the first argument is %", name); }
+        if name == "format" && arg.kind == .identifier {
+            constant := (arg as *ast.Identifier).constant;
+            if constant == null || constant.text != "\"% and %\"" { compiler.error(arg, "% isn't known", arg.text); }
+        }
+        if name == "args" && arg.kind == .unary {
+            spread := arg as *ast.UnaryExpr;
+            if spread.op != "..." || spread.operand.text != "values" { compiler.error(arg, "the spread is %", arg.text); }
+        }
+        if name == "newline" && (arg.kind != .literal || arg.type.kind != .bool) { compiler.error(arg, "newline is %", arg.text); }
+    }
+}
+
+@compiler.OnCall(expectLog)
+log :: (level: int, format: string, args: ...any, newline := true) {}
+
+// The globals of a check are kept from one call to the next: each call of counted is given its number
+calls := 0;
+
+expectNumber :: (call: *ast.FunctionCall) {
+    calls += 1;
+    if call.args[0].text != fmt.sprint("%", calls) { compiler.error(call.args[0], "call % is given %", calls, call.args[0].text); }
+    call.args.add(null);   // The lists of the tree can grow, and it is made again for the next call
+    if call.args.count != 2 { compiler.error(call, "the call has % arguments", call.args.count); }
+}
+
+@compiler.OnCall(expectNumber)
+counted :: (n: int) -> int { return n; }
+
+main :: () {
+    x := 3;
+    values: []any;
+    log(1, "% and %", x, "a");
+    log(2, LINE, ...values);
+    log(3, "done", newline: false);
+    counted(1);
+    counted(2);
+    if x > 2 {
+        counted(3);   // In a block, a loop and an argument too: checked in the order they are written
+    }
+    for i in 0..1 { counted(4); }
+    pair := Pair{counted(5), 0};   // In a struct literal, which has no node of its own yet
+    assert(pair.a == 5);
+}
+
+Pair :: struct { a: int; b: int; }

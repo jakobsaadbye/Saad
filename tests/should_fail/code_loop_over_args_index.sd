@@ -1,0 +1,15 @@
+// expect-error: A loop over the arguments of a known call names each argument
+count :: (c: Code) -> int {
+    n := 0;
+    if c.kind == .call {
+        call := c as *ast.FunctionCall;
+        for arg, i in call.args { n += 1; }
+    }
+    return n;
+}
+
+f :: (a: int) -> int { return a; }
+
+main :: () {
+    x := count(f(1));
+}

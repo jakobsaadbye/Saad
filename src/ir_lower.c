@@ -894,6 +894,17 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
         break;
     }
 
+    // A function by its name, e.g the check of compiler.OnCall(compiler.checkFormat)
+    if (expr->type && expr->type->kind == TYPE_FUNCTION && ((TypeFunction *) expr->type)->node &&
+        (is_literal_identifier(expr) || expr->head.kind == AST_MEMBER_ACCESS)) {
+        AstFunctionDefn *func_defn = ((TypeFunction *) expr->type)->node;
+        if (!func_defn->is_lambda) {
+            IrReloc reloc = { offset, function_global(L, func_defn), 0 }; // Also queues the function for lowering
+            ir_array_push(global->relocs, reloc);
+            return;
+        }
+    }
+
     lower_fail(L, (Ast *) expr, "Not implemented in the IR backend yet: constant expression of this kind (%s) as type %s", ast_to_str((Ast *) expr), type_to_str(type));
 }
 
@@ -2586,13 +2597,45 @@ static void write_function_values(Lowerer *L, IrGlobal *array, int at, AstFuncti
 
 // The slice of attributedFunctionList: an AttributedFunction for each function with attribute values. The functions are
 // compiled, as the program calls them through the list
+// An attribute of std/prelude/compiler.sd, e.g compiler.OnCall, is used while compiling, so it isn't one of the
+// attributes of the program
+static bool is_compile_time_attribute_value(Lowerer *L, AstStructLiteral *value) {
+    Type *type = value->head.type;
+    if (!type || type->kind != TYPE_STRUCT || !L->parser->compiler_file) return false;
+    AstStruct *node = ((TypeStruct *)type)->node;
+    return node && node->head.file == L->parser->compiler_file;
+}
+
+// Every attribute value of the function, an array of any { data, type }, while compiling (in a session)
+static int attributes_global(Lowerer *L, AstIdentifier *ident) {
+    int count = ident->attributes.count;
+    IrGlobal *attributes = ir_global_data(L->module, "attributes", NULL, count > 0 ? count * 16 : 16, 8, true);
+    int index = attributes->index;
+    for (int j = 0; j < count; j++) {
+        AstStructLiteral *value = da_get_deref(ident->attributes, j);
+        int data = attribute_value_global(L, value);
+        int type = type_info_global(L, value->head.type);
+        write_pointer_field(L->module->globals.items[index], j * 16, data);
+        write_pointer_field(L->module->globals.items[index], j * 16 + 8, type);
+    }
+    return index;
+}
+
+static int program_attribute_count(Lowerer *L, AstIdentifier *ident) {
+    int count = 0;
+    for (int j = 0; j < ident->attributes.count; j++) {
+        if (!is_compile_time_attribute_value(L, da_get_deref(ident->attributes, j))) count++;
+    }
+    return count;
+}
+
 static void write_attributed_functions(Lowerer *L, IrGlobal *list) {
     DynamicArray functions = L->parser->attributed_functions;
     int entry_size = runtime_size(L, "AttributedFunction");
     int count = 0;
     for (int i = 0; i < functions.count; i++) {
         AstIdentifier *ident = da_get_deref(functions, i);
-        if (ident->type && ident->type->kind == TYPE_FUNCTION && !(ident->flags & IDENTIFIER_IS_POISONED)) count++;
+        if (ident->type && ident->type->kind == TYPE_FUNCTION && !(ident->flags & IDENTIFIER_IS_POISONED) && program_attribute_count(L, ident) > 0) count++;
     }
     if (count == 0) return;
 
@@ -2600,7 +2643,7 @@ static void write_attributed_functions(Lowerer *L, IrGlobal *list) {
     int entry = 0;
     for (int i = 0; i < functions.count; i++) {
         AstIdentifier *ident = da_get_deref(functions, i);
-        if (!ident->type || ident->type->kind != TYPE_FUNCTION || (ident->flags & IDENTIFIER_IS_POISONED)) continue;
+        if (!ident->type || ident->type->kind != TYPE_FUNCTION || (ident->flags & IDENTIFIER_IS_POISONED) || program_attribute_count(L, ident) == 0) continue;
         AstFunctionDefn *func = ((TypeFunction *)ident->type)->node;
 
         int at = entry * entry_size;
@@ -2611,12 +2654,14 @@ static void write_attributed_functions(Lowerer *L, IrGlobal *list) {
 
         write_function_values(L, array, at, func);
 
-        int attribute_count = ident->attributes.count;
+        int attribute_count = program_attribute_count(L, ident);
         IrGlobal *attributes = ir_global_data(L->module, "attributes", NULL, attribute_count * 16, 8, true);
-        for (int j = 0; j < attribute_count; j++) {
+        for (int j = 0, k = 0; j < ident->attributes.count; j++) {
             AstStructLiteral *value = da_get_deref(ident->attributes, j);
-            write_pointer_field(attributes, j * 16,     attribute_value_global(L, value));
-            write_pointer_field(attributes, j * 16 + 8, type_info_global(L, value->head.type));
+            if (is_compile_time_attribute_value(L, value)) continue;
+            write_pointer_field(attributes, k * 16,     attribute_value_global(L, value));
+            write_pointer_field(attributes, k * 16 + 8, type_info_global(L, value->head.type));
+            k++;
         }
         write_slice_field(array, at + runtime_offset(L, "AttributedFunction", "attributes"), attributes->index, attribute_count);
         entry++;
@@ -2896,6 +2941,7 @@ static Value lower_inline_call(Lowerer *L, AstFunctionCall *call);
 static Value lower_call(Lowerer *L, AstFunctionCall *call, int *ret_slots, int max_ret_slots) {
     AstFunctionDefn *func_defn = call->func_defn;
     if (func_defn == NULL) lower_fail(L, (Ast *) call, "Compiler Error: Call without a resolved function");
+    if (call->is_compile_time_only) return value_none();   // compiler.warning, reported while compiling
     if (call->is_inline) {
         Value v = lower_inline_call(L, call);
         if (ret_slots && max_ret_slots > 0 && v.kind == VALUE_PLACE) ret_slots[0] = v.addr.base;
@@ -3957,6 +4003,7 @@ static void lower_statement(Lowerer *L, Ast *stmt) {
     }
     case AST_WHILE:             lower_while(L, (AstWhile *) stmt); return;
     case AST_FOR: {
+        if (((AstFor *) stmt)->unrolled) { lower_block(L, ((AstFor *) stmt)->unrolled); return; }   // for arg in call.args
         // The loop variables are in a scope of the for, so two loops can have an 'i' each
         int outer = enter_scope(L, stmt);
         lower_for(L, (AstFor *) stmt);
@@ -4422,3 +4469,108 @@ IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_
     return result;
 }
 
+
+//
+// A session of the interpreter that lasts as long as the compiler: functions and values are lowered into one module, one
+// after the other, and what was lowered stays. The checks of OnCall attributes run in it (ir_interp.c), with the trees of
+// the calls they are given as values
+//
+
+typedef struct LowerSession {
+    Lowerer         *L;
+    PendingFunctions functions;    // What pending_functions is while the session lowers
+    typeof(pending_thunks) thunks;
+    AstFunctionDefn *runner;       // Gets the prologue of an eval: it starts the @threadLocal blocks
+    bool           (*ensure_checked)(void *, AstFunctionDefn *);
+    void            *context;
+} LowerSession;
+
+// Lowers the function (or the value) into the module of the session, and what it uses: its global, or -1 when it can't be
+// lowered, which is reported
+static int attributes_global(Lowerer *L, AstIdentifier *ident);
+
+static int session_lower(LowerSession *S, AstFunctionDefn *func, RunValue *value, Type *type_info, AstIdentifier *attributes_of) {
+    PendingFunctions saved_functions = pending_functions;
+    typeof(pending_thunks) saved_thunks = pending_thunks;
+    pending_functions  = S->functions;
+    pending_thunks     = S->thunks;
+    run_ensure_checked = S->ensure_checked;
+    run_ensure_context = S->context;
+    run_thunk_defn     = S->runner;
+
+    Lowerer *L = S->L;
+    int result = -1;
+    if (setjmp(L->on_error) == 0) {
+        int global = func ? function_global(L, func) : value ? lower_run_value(L, value, NULL) : type_info ? type_info_global(L, type_info) : attributes_global(L, attributes_of);
+        int next_function = 0, next_thunk = 0;
+        while (next_function < pending_functions.list.count || next_thunk < pending_thunks.count) {
+            if (next_function < pending_functions.list.count) {
+                lower_function(L, pending_functions.list.items[next_function++]);
+            } else {
+                lower_thunk(L, &pending_thunks.items[next_thunk++]);
+            }
+        }
+        pending_functions.list.count = 0;   // Lowered: 'queued' keeps them, so they aren't lowered again
+        pending_thunks.count = 0;
+        result = global;
+    }
+
+    S->functions       = pending_functions;
+    S->thunks          = pending_thunks;
+    run_ensure_checked = NULL;
+    run_ensure_context = NULL;
+    run_thunk_defn     = NULL;
+    pending_functions  = saved_functions;
+    pending_thunks     = saved_thunks;
+    return result;
+}
+
+// A new session, with the runner lowered. NULL when it can't be lowered, which is reported
+void *lower_session_new(Parser *parser, AstFunctionDefn *runner, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *runner_global, int *thrown_offset, int *run_data_allocator_global) {
+    LowerSession *volatile S = calloc(1, sizeof(LowerSession));
+    S->L = calloc(1, sizeof(Lowerer));
+    S->L->parser = parser;
+    S->L->module = ir_module_new();
+    S->runner         = runner;
+    S->ensure_checked = ensure_checked;
+    S->context        = context;
+
+    Lowerer *L = S->L;
+    if (setjmp(L->on_error) != 0) return NULL;
+    AstFile *file = runner->head.head.file;
+    for (int i = 0; file && i < file->imports.count; i++) {
+        AstImport *import = da_get_deref(file->imports, i);
+        if (import->imported_file && strcmp(import->string, "runtime") == 0) L->runtime_scope = import->imported_file->scope;
+    }
+    layout_thread_locals(L);
+    *thrown_offset = ptr_map_get(&L->thread_offsets, errors_declaration(L, "thrownError"));
+
+    *runner_global = session_lower(S, runner, NULL, NULL, NULL);
+    if (*runner_global < 0) return NULL;
+    *run_data_allocator_global = -1;
+    AstIdentifier *run_data = parser->allocator_file ? find_identifier_in_scope(parser->allocator_file->scope, "runDataAllocator") : NULL;
+    if (run_data && run_data->type && run_data->type->kind == TYPE_FUNCTION && ((TypeFunction *) run_data->type)->node) {
+        *run_data_allocator_global = session_lower(S, ((TypeFunction *) run_data->type)->node, NULL, NULL, NULL);
+    }
+    return S;
+}
+
+IrModule *lower_session_module(void *session) {
+    return ((LowerSession *) session)->L->module;
+}
+
+// The global of the function in the session, lowered the first time. -1 when it can't be lowered, which is reported
+int lower_session_function(void *session, AstFunctionDefn *func) {
+    return session_lower(session, func, NULL, NULL, NULL);
+}
+
+// The global of the attribute values of the function in the session, an array of any, e.g the compiler.OnCall of print
+// for the tree of a call of it. -1 when it can't be lowered, which is reported
+int lower_session_attributes(void *session, AstIdentifier *ident) {
+    return session_lower(session, NULL, NULL, NULL, ident);
+}
+
+// The global of the descriptor of the type in the session, e.g of the type of a node of a tree. -1 when it can't be lowered
+int lower_session_type_info(void *session, Type *type) {
+    return session_lower(session, NULL, NULL, type, NULL);
+}

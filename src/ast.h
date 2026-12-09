@@ -276,6 +276,8 @@ typedef struct AstIdentifier {
     struct AstFunctionDefn *code_function;
     AstExpr       *known_code;   // A local given a part of a Code that is known while compiling, e.g b := c as *ast.BinaryExpr: the part
     AstIdentifier *known_from;   // ... and the Code parameter it is a part of
+    char          *known_string; // A local given what is known of a Code, e.g op := b.op: the string, e.g "=="
+    signed char    known_bool;   // A local given a condition that is known, e.g isEqual := b.op == "==": 1 + its value, or 0
     AstIdentifier *ident_override; // Set on certain identifiers to tell codegen to use a lowered identifier representation instead. E.g variadic parameters are overriden
     int member_index;   // Used to know the insertion order of a struct member
     int member_offset;  // Relative positive offset of the member within the struct
@@ -545,6 +547,7 @@ typedef struct AstArgument {
     int            param_index; // set to the parameter index that the positional argument is initializing
     int            vararg_index;
     bool           is_vararg;
+    bool           is_default;  // Not written: the default value of its parameter, which the typer added
 } AstArgument;
 
 typedef struct AstFunctionCall {
@@ -564,6 +567,7 @@ typedef struct AstFunctionCall {
     DynamicArray     lowered_arguments;      // of *AstExpr. A lowered representation of the argument list including hidden return arguments
     Type            *results;                // With AST_FLAG_THROWS_ON_ERROR: all the results, with the error last
     bool             is_inline;              // A call of a function with Code parameters: func_defn is its copy for this call, which is put in here
+    bool             is_compile_time_only;   // compiler.warning, info or hint that was reported while compiling: nothing to lower
 } AstFunctionCall;
 
 typedef struct AstExprStmt {
@@ -698,6 +702,8 @@ typedef struct AstFor {
     AstBlock      *body;
     Token          asterix;
     bool           is_by_pointer;
+    int            body_token_index;  // The '{' of the body, which a loop over the arguments of a known call parses again for each
+    struct AstBlock *unrolled;        // for arg in call.args of a known call: a copy of the body for each argument, in place of the loop
 
     int post_expression_label; // Set in CodeGenerator so break and continue know where to branch to
     int done_label;

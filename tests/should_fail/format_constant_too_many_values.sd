@@ -1,0 +1,9 @@
+// expect-error: The format has 1 place for values, but 2 values are given
+
+use fmt;
+
+LINE :: "% moons\n";
+
+main :: () {
+    print(LINE, 2, "Mars");
+}

@@ -4,5 +4,5 @@
 import errors;
 
 main :: () {
-    err := errors.make("can't open %", "a.txt", 3);   // Any function with 'format: string, args: ...any'
+    err := errors.make("can't open %", "a.txt", 3);   // errors.make has @compiler.OnCall(compiler.checkFormat), like fmt.print
 }

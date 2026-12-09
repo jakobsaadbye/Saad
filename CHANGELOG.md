@@ -18,7 +18,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
   expression, e.g `measure("load", loadAssets())` or `orElse(age, defaultAge())`. See docs/compile_time.md
 * A `Code` parameter read as a value is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
   (`std/prelude/ast.sd`): a struct for each kind of node (`Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
-  `FunctionCall`, and `Expr` for the rest), each with `kind`, `type` and `text`. A member `a.b` and an index `a[i]` are
+  `FunctionCall`, and `Expr` for the rest), each embedding a `Code` of `kind`, `type` and `text`, so a node is a
+  `*ast.Code` where one is wanted. A member `a.b` and an index `a[i]` are
   a `BinaryExpr` with the op `.` and `[`, e.g `if c.kind == .binary { b := c as *ast.BinaryExpr; ... }`
 * A lambda given for a `Code<(T) -> U>`, e.g `where(u => u.age >= minAge)`, is an `ast.Function` with `isLambda`, like an expression tree:
   its parameters are `Identifier`s with their index in `parameter`, a part that doesn't use them is an `ast.Value`
@@ -40,6 +41,28 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `Code` can't be the type of a variable or returned
 * A method of a generic struct with a `Code` parameter, e.g `where :: (c: Code<(T) -> bool>)` of `Query<T>`, takes `T`
   from its receiver
+* `compiler.error`, `compiler.warning`, `compiler.info` and `compiler.hint` (`std/prelude/compiler.sd`) report like the
+  compiler: at a known part of a `Code`, e.g `compiler.error(b, "% is divided by zero", a.text)`, while compiling a
+  function with `Code` parameters, or at the `eval` that runs them. An error fails the build
+* A local given what is known of a `Code` is known too, e.g `op := b.op;` and `isComparison := op == "==" || ...;`,
+  and an `if` of it is folded. `for arg in call.args { ... }` of a known call puts its body in for each argument
+* The format of `print` and the others is checked against the number of values also when it is a constant, e.g
+  `LINE :: "% of %";`
+* `@compiler.OnCall(check)`: an attribute of a function whose check runs while compiling, at each call of it, with the
+  tree of the call (`*ast.FunctionCall`: its arguments, the parameter of each, the variadic parameter, and the value of
+  a constant argument). The check reports with `compiler.error` and the others, at an argument or at the call. It runs
+  in the interpreter of `eval` and keeps its globals from one call to the next. The format check of `print`, `sprint`,
+  `StringBuilder.add`, `errors.make` and `cliError` is such a check, `compiler.checkFormat` in
+  `std/prelude/compiler.sd`, and the compiler's own is gone
+* `OnCall` is library code too: once a function is checked, the compiler exports its typed tree into the memory of the
+  interpreter and gives it to `compiler.functionChecked`, when it calls functions with attributes. The tree has the
+  body (`ast.Block` and `ast.Statement`, with `ast.AstKind` values `block` and `statement`), and `function.calls`, the
+  calls of functions with attributes, each with the attribute values of the function it calls (`call.attributes`).
+  `functionChecked` runs the checks of `OnCall`. The attributes of `compiler.sd` are for compiling: a generic function
+  can have them, and they aren't in `attributedFunctions()`
+* The interpreter of `eval` translates each function once into operations of its own: typed, with their registers and
+  constants worked out, locals in registers, and a jump of their own to the next operation. A check of a call of
+  `print` takes about 15,000 instructions, of which 10,000 are the interpreter (it took 76,000 before)
 * The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
   without its type on one side takes the type of the other
 

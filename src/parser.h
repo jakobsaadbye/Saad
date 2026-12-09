@@ -52,6 +52,8 @@ typedef struct Parser {
     AstFile *ast_file;           // Every file that imports the collections imports it, but itself
     char *assert_file_path;  // std/prelude/assert.sd, assert and assertFailed. Imported like errors.sd
     AstFile *assert_file;
+    char *compiler_file_path;  // std/prelude/compiler.sd, compiler.error, warning, info and hint
+    AstFile *compiler_file;
     char *errors_file_path;  // std/prelude/errors.sd, error and the functions that throw. Imported like ast.sd
     AstFile *errors_file;
     char *c_bindings_path;     // Absolute path of std/c. The prelude is built on these files, so they don't import it
@@ -118,6 +120,7 @@ TypeStruct     *generate_struct_for_slice(Parser *parser, Type *type_data);
 AstFunctionDefn *reparse_generic_function(Parser *parser, AstFunctionDefn *generic, AstBlock *scope);
 AstFunctionDefn *reparse_short_lambda(Parser *parser, AstFunctionDefn *lambda, AstBlock *scope);
 bool            is_collections_file(Parser *parser, const char *file_path);
+AstBlock       *reparse_loop_body(Parser *parser, AstFor *loop, AstBlock *scope, AstFunctionDefn *enclosing, AstIdentifier *iterator);
 bool            reparse_type_list(Parser *parser, int token_index, AstBlock *scope, AstFile *file, DynamicArray *types);
 Type           *reparse_extend_target(Parser *parser, AstExtend *extend, AstBlock *scope);
 bool            reparse_default_values(Parser *parser, AstDeclaration *generic_decl, AstBlock *scope, DynamicArray *values);

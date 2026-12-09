@@ -11,6 +11,10 @@ std/
                     the hashes of keys (hash.sd) and the collection interfaces (Iterable<T>, ..., interfaces.sd)
     slices.sd       Slices are Sequences, so they have sort, reverse, indexOf, contains, ... (collections/interfaces.sd)
     ast.sd          The namespace ast: the nodes of the tree of a Code, e.g of a lambda given for a Code<F> (see docs/compile_time.md)
+    compiler.sd     The namespace compiler: compiler.error, warning, info and hint, which report while compiling, in a
+                    function with Code parameters, in eval or in the check of an OnCall, the attribute OnCall,
+                    functionChecked, which the compiler gives each checked function, and checkFormat, the check of
+                    print and the others (see docs/compile_time.md)
     string.sd       The methods of string (slice, split, indexOf, free, ...) and of char (isDigit, isLetter, isSpace,
                     toUpper, toLower, digitValue, ...)
     errors.sd       error, err.is, newError and panic, and the functions the compiler calls to throw, e.g for a
@@ -65,7 +69,7 @@ imports, and what a file may use follows from its layer:
 | 0 | `runtime.sd`, `allocator.sd`, `thread_blocks.sd`, `std/c` | only `std/c` and `runtime.sd` | C, and itself. No `List`, no `panic`, no `assert` |
 | 1 | `slices.sd`, `collections/` | layer 0 | allocators, and `assert` and the panics of `errors.sd` by name (`check_literal()`), but no strings |
 | 2 | `string.sd`, `ast.sd`, `errors.sd`, `any.sd` | layers 0 and 1 | lists, maps and each other |
-| 3 | `assert.sd` | layers 0 to 2 | everything of the prelude, e.g `panic` and the methods of `any` |
+| 3 | `assert.sd`, `compiler.sd` | layers 0 to 2, and each other | everything of the prelude, e.g `panic` and the methods of `any` |
 | | every other file, e.g `std/allocators`, `std/mem.sd`, a program | all of the prelude | everything |
 
 * Something that `List`, `Map` or `new` need goes in a low layer, e.g the `Allocator` interface in `allocator.sd`.
