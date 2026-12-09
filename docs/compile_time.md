@@ -432,6 +432,29 @@ y := root(-4);   // error: -4 isn't positive, at the -4
   `compiler.sd`. Those attributes are for compiling: they aren't in `attributedFunctions()` of the program, and a
   generic function can have them.
 
+#### An attribute that names the check: `@fmt.FormatLike`
+
+`@compiler.CheckCalls` can be given to an attribute struct, so a library names what its check is about and the
+functions take that name. `fmt` does this for its format check:
+
+```
+// std/fmt/check.sd
+@compiler.CheckCalls(checkFormat)
+@attribute
+FormatLike :: struct {}
+
+// std/fmt/print.sd
+@FormatLike
+print :: (format: string, args: ...any, newline := true) { ... }
+
+// a program
+@fmt.FormatLike
+log :: (format: string, args: ...any) { ... }
+```
+
+An attribute struct with an attribute of the compiler on it is for compiling too, so `FormatLike` isn't in
+`attributedFunctions()`.
+
 ### The tree of a checked function: `compiler.functionChecked`
 
 `CheckCalls` is library code. What the compiler does is general: when a function is checked and it calls functions that
@@ -443,6 +466,10 @@ functionChecked :: (function: *ast.Function) {
     for call in function.calls {
         for attribute in call.attributes {
             if attribute.type == typeInfo<CheckCalls>() { reportAt(call); (attribute.data as *CheckCalls).check(call); }
+            else if attribute.type.kind == .struct {
+                // e.g fmt.FormatLike: the CheckCalls of the attribute struct
+                for meta in (attribute.type as *TypeStruct).attributes { ... the same for meta ... }
+            }
         }
     }
 }
@@ -460,9 +487,10 @@ functionChecked :: (function: *ast.Function) {
   another one run, e.g a function a check calls, is given to it after them.
 * `compiler.reportAt(call)` is where a report with `null` is, and an error of a check that fails.
 
-`compiler.checkFormat` is the check of `print`, `sprint`, `StringBuilder.add`, `errors.make` and `cliError`: when the
-format is a literal or a constant of one, its number of places (each `%`) must be the number of values. It was a
-special case of the compiler; now it is about 40 lines of `std/prelude/compiler.sd`.
+`fmt.checkFormat` is the check of `@fmt.FormatLike` functions, e.g `print`, `sprint`, `StringBuilder.add`, `errors.make`
+and `cliError`: when the format is a literal or a constant of one, its number of places (each `%`) must be the number of
+values. It was a special case of the compiler; now it is about 40 lines of `std/fmt/check.sd`. `compiler.error` and the
+other reports aren't checked by it, as the prelude doesn't import `fmt`.
 
 What a check costs: exporting a function is about 4,000 instructions for each call of `print` in it (with the rest of
 its body), and running `checkFormat` on a call about 10,000. 3000 calls of `print` take about 5 ms more to check than
@@ -618,7 +646,7 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
 | ~~`E.count`, `E.names`, `E.values`, `E.from(n)` of an enum~~ | ~~`src/typer.c` and `src/ir_lower.c`~~ | Done: `extend enum E` in `std/prelude/any.sd` |
 | The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, read as an `*ast.Code` |
-| ~~Checking `print("% %", a)` against its arguments~~ | ~~`src/typer.c` (a parameter named `format`)~~ | Done: `@compiler.CheckCalls(compiler.checkFormat)` |
+| ~~Checking `print("% %", a)` against its arguments~~ | ~~`src/typer.c` (a parameter named `format`)~~ | Done: `@fmt.FormatLike` |
 | `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `Code` parameter |
 | The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |
 | Expression trees of short lambdas | **Done:** `Expr<F>` is gone; dbms reads the tree of a `Code<F>` | `Code` values |

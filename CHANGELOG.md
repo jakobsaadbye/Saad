@@ -52,8 +52,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
   tree of the call (`*ast.FunctionCall`: its arguments, the parameter of each, the variadic parameter, and the value of
   a constant argument). The check reports with `compiler.error` and the others, at an argument or at the call. It runs
   in the interpreter of `eval` and keeps its globals from one call to the next. The format check of `print`, `sprint`,
-  `StringBuilder.add`, `errors.make` and `cliError` is such a check, `compiler.checkFormat` in
-  `std/prelude/compiler.sd`, and the compiler's own is gone
+  `StringBuilder.add`, `errors.make` and `cliError` is such a check, `fmt.checkFormat` in `std/fmt/check.sd`, and the
+  compiler's own is gone
+* `@fmt.FormatLike`: a function of the program with a format and values, like `print`, has its format checked too.
+  `@compiler.CheckCalls` can be given to an attribute struct, e.g `FormatLike`, and its check runs for the functions
+  that have that attribute
 * `CheckCalls` is library code too: once a function is checked, the compiler exports its typed tree into the memory of the
   interpreter and gives it to `compiler.functionChecked`, when it calls functions with attributes. The tree has the
   body (`ast.Block` and `ast.Statement`, with `ast.AstKind` values `block` and `statement`), and `function.calls`, the

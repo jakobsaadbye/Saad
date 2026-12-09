@@ -3,7 +3,7 @@ namespace fmt;
 use c; // printf
 
 // Prints the format with every % replaced by the next argument, e.g print("% is % years old", name, age)
-@compiler.CheckCalls(compiler.checkFormat)
+@FormatLike
 print :: (format: string, args: ...any, newline := true) {
     sb := newStringBuilder(256);
     sb.add(format, ...args);
@@ -15,7 +15,7 @@ print :: (format: string, args: ...any, newline := true) {
 }
 
 // Like print, but returns the text instead of printing it. Free it with text.free()
-@compiler.CheckCalls(compiler.checkFormat)
+@FormatLike
 sprint :: (format: string, args: ...any) -> string {
     sb := newStringBuilder(64);
     sb.add(format, ...args);

@@ -2600,10 +2600,7 @@ static void write_function_values(Lowerer *L, IrGlobal *array, int at, AstFuncti
 // An attribute of std/prelude/compiler.sd, e.g compiler.CheckCalls, is used while compiling, so it isn't one of the
 // attributes of the program
 static bool is_compile_time_attribute_value(Lowerer *L, AstStructLiteral *value) {
-    Type *type = value->head.type;
-    if (!type || type->kind != TYPE_STRUCT || !L->parser->compiler_file) return false;
-    AstStruct *node = ((TypeStruct *)type)->node;
-    return node && node->head.file == L->parser->compiler_file;
+    return attribute_is_for_compiler(L->parser, value->head.type);
 }
 
 // Every attribute value of the function, an array of any { data, type }, while compiling (in a session)
