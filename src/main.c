@@ -263,8 +263,8 @@ int main(int argc, char const *argv[]) {
         case COMMAND_BUILD: config.run_program = false; break;
         case COMMAND_RUN:   config.run_program = true;  break;
         case COMMAND_CHECK: config.run_program = false; config.check_only = true; break;
-        case COMMAND_INDEX: config.run_program = false; config.check_only = true; config.json = true; break;
-        case COMMAND_COMPLETE: config.run_program = false; config.check_only = true; config.json = true; break;
+        case COMMAND_INDEX: config.run_program = false; config.check_only = true; config.json = true; eval_step_limit = INTERP_EDITOR_STEPS; break;
+        case COMMAND_COMPLETE: config.run_program = false; config.check_only = true; config.json = true; eval_step_limit = INTERP_EDITOR_STEPS; break;
         case COMMAND_FORMAT: break;
     }
 
