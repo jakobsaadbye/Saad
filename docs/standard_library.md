@@ -12,7 +12,7 @@ std/
     slices.sd       Slices are Sequences, so they have sort, reverse, indexOf, contains, ... (collections/interfaces.sd)
     ast.sd          The namespace ast: the nodes of the tree of a Code, e.g of a lambda given for a Code<F> (see docs/compile_time.md)
     compiler.sd     The namespace compiler: compiler.error, warning, info and hint, which report while compiling, in a
-                    function with Code parameters, in eval or in the check of an OnCall, the attribute OnCall,
+                    function with Code parameters, in eval or in the check of a CheckCalls, the attribute CheckCalls,
                     functionChecked, which the compiler gives each checked function, and checkFormat, the check of
                     print and the others (see docs/compile_time.md)
     string.sd       The methods of string (slice, split, indexOf, free, ...) and of char (isDigit, isLetter, isSpace,

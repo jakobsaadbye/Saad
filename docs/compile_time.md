@@ -402,9 +402,9 @@ x := divide(n, 0);   // error: n is divided by zero, at the 0
   The interpreter takes `compiler.reportInEval` in place of the program (`src/ir_interp.c`).
 * A program has no compiler to report to: a report that runs in it panics.
 
-### Checks of calls: `@compiler.OnCall`
+### Checks of calls: `@compiler.CheckCalls`
 
-A function with the attribute `@compiler.OnCall(check)` has its check run while compiling, at each call of it, once
+A function with the attribute `@compiler.CheckCalls(check)` has its check run while compiling, at each call of it, once
 the function with the call is checked. The check gets the tree of the call and reports like above, e.g
 
 ```
@@ -414,7 +414,7 @@ positive :: (call: *ast.FunctionCall) {
     }
 }
 
-@compiler.OnCall(positive)
+@compiler.CheckCalls(positive)
 root :: (x: int) -> int { ... }
 
 y := root(-4);   // error: -4 isn't positive, at the -4
@@ -434,15 +434,15 @@ y := root(-4);   // error: -4 isn't positive, at the -4
 
 ### The tree of a checked function: `compiler.functionChecked`
 
-`OnCall` is library code. What the compiler does is general: when a function is checked and it calls functions that
+`CheckCalls` is library code. What the compiler does is general: when a function is checked and it calls functions that
 have attributes, the compiler exports the typed tree of the function once, into the memory of the interpreter, and
-gives it to `compiler.functionChecked` (`std/prelude/compiler.sd`). That function runs the check of each `OnCall`:
+gives it to `compiler.functionChecked` (`std/prelude/compiler.sd`). That function runs the check of each `CheckCalls`:
 
 ```
 functionChecked :: (function: *ast.Function) {
     for call in function.calls {
         for attribute in call.attributes {
-            if attribute.type == typeInfo<OnCall>() { reportAt(call); (attribute.data as *OnCall).check(call); }
+            if attribute.type == typeInfo<CheckCalls>() { reportAt(call); (attribute.data as *CheckCalls).check(call); }
         }
     }
 }
@@ -618,7 +618,7 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
 | ~~`E.count`, `E.names`, `E.values`, `E.from(n)` of an enum~~ | ~~`src/typer.c` and `src/ir_lower.c`~~ | Done: `extend enum E` in `std/prelude/any.sd` |
 | The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, read as an `*ast.Code` |
-| ~~Checking `print("% %", a)` against its arguments~~ | ~~`src/typer.c` (a parameter named `format`)~~ | Done: `@compiler.OnCall(compiler.checkFormat)` |
+| ~~Checking `print("% %", a)` against its arguments~~ | ~~`src/typer.c` (a parameter named `format`)~~ | Done: `@compiler.CheckCalls(compiler.checkFormat)` |
 | `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `Code` parameter |
 | The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |
 | Expression trees of short lambdas | **Done:** `Expr<F>` is gone; dbms reads the tree of a `Code<F>` | `Code` values |
@@ -660,7 +660,7 @@ Some special cases are better done without compile-time code, as interfaces of t
    `extend enum E`, and with it `count`/`names`/`values`/`from` of enums are library code.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
 6. **Partly done: `Code` values.** `assert` is library code (`std/prelude/assert.sd`), and dbms reads the trees of
-   `Code<F>` lambdas instead of expression trees, which are gone. `@compiler.OnCall` runs a check at each call of a
+   `Code<F>` lambdas instead of expression trees, which are gone. `@compiler.CheckCalls` runs a check at each call of a
    function, and the format check of `print` is one. Still to do: `??`.
 
 Each step is a pull request with its tests, and each step that moves something out deletes the compiler's code for it.

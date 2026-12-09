@@ -1,4 +1,4 @@
-// The check of an OnCall reports an error at an argument of the call
+// The check of a CheckCalls reports an error at an argument of the call
 // expect-error: -4 isn't positive
 
 positive :: (call: *ast.FunctionCall) {
@@ -7,7 +7,7 @@ positive :: (call: *ast.FunctionCall) {
     }
 }
 
-@compiler.OnCall(positive)
+@compiler.CheckCalls(positive)
 root :: (x: int) -> int { return x; }
 
 main :: () {

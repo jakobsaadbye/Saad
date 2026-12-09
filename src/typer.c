@@ -4081,7 +4081,7 @@ bool check_declaration(Typer *typer, AstDeclaration *decl) {
             for (int j = 0; j < ident->attributes.count; j++) {
                 AstStructLiteral *attribute = ((AstStructLiteral **)ident->attributes.items)[j];
                 if (!attribute->head.type && !check_attribute_value(typer, attribute)) return false;
-                // An attribute of the compiler, e.g compiler.OnCall, is used while compiling, so a generic function can have it
+                // An attribute of the compiler, e.g compiler.CheckCalls, is used while compiling, so a generic function can have it
                 if (value->head.kind == AST_FUNCTION_DEFN && is_generic_function((AstFunctionDefn *)value) && !is_compile_time_attribute(typer, attribute->head.type)) {
                     report_error_ast(typer->parser, LABEL_ERROR, (Ast *)attribute, "A generic function can't have attribute values, as it is a function for each set of types");
                     return false;
@@ -5039,7 +5039,7 @@ bool check_attribute_value(Typer *typer, AstStructLiteral *value) {
 
     for (int i = 0; i < value->initializers.count; i++) {
         AstStructInitializer *init = ((AstStructInitializer **)value->initializers.items)[i];
-        // A function in an attribute of the compiler, e.g the check of compiler.OnCall, which runs while compiling
+        // A function in an attribute of the compiler, e.g the check of compiler.CheckCalls, which runs while compiling
         if (is_compile_time_attribute(typer, type) && init->value->type && init->value->type->kind == TYPE_FUNCTION) {
             AstFunctionDefn *function = ((TypeFunction *)init->value->type)->node;
             if (function && !function->is_lambda && !is_generic_function(function)) continue;
@@ -8246,7 +8246,7 @@ static Type *check_compiler_report(Typer *typer, AstFunctionCall *call, AstFunct
 }
 
 //
-// Checks of calls in the library, e.g @compiler.OnCall: once a function is checked, its typed tree is exported into a
+// Checks of calls in the library, e.g @compiler.CheckCalls: once a function is checked, its typed tree is exported into a
 // session of the interpreter, and compiler.functionChecked of std/prelude/compiler.sd is given it, when the function calls
 // functions with attributes (function.calls, each with the attribute values of the function it calls). The tree is
 // baked here into memory of the interpreter, like the value of an eval the other way (run_function_checked in
@@ -8259,7 +8259,7 @@ bool run_function_checked(Parser *parser, AstFunctionDefn *runner, bool (*ensure
                           uint8_t *tree, int64_t tree_size, RunReloc *relocs, int reloc_count, int *allocators, int allocator_count,
                           int *node_offsets, Ast **node_asts, int node_count, Ast *at);
 
-// If the attribute is one of std/prelude/compiler.sd, e.g compiler.OnCall: it is for the compiler, while compiling, and
+// If the attribute is one of std/prelude/compiler.sd, e.g compiler.CheckCalls: it is for the compiler, while compiling, and
 // isn't one of the attributes of the program
 static bool is_compile_time_attribute(Typer *typer, Type *type) {
     if (!type || type->kind != TYPE_STRUCT || typer->parser->compiler_file == NULL) return false;

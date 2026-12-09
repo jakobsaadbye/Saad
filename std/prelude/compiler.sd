@@ -11,19 +11,19 @@ namespace compiler;
 // In a function with Code parameters, a report that is reached while compiling is reported then, at the part of the code
 // it is given (null: the call of the function), e.g in an if of what is known of a Code, or not in an if at all. Its
 // format and values must be known then: literals, and what is known of the Code, e.g b.text. Each % is the place of the
-// next value. In the check of an OnCall, it is reported at the part of the call it is given (null: the call), and in
+// next value. In the check of a CheckCalls, it is reported at the part of the call it is given (null: the call), and in
 // eval at the eval, with the values worked out by them. A program has no compiler to report to: a report that runs in it
 // panics
 
 ReportKind :: enum { error, warning, info, hint }
 
-@OnCall(checkFormat)
+@CheckCalls(checkFormat)
 error   :: (at: *ast.Code, format: string, args: ...any) { report(.error, at, format, ...args); }
-@OnCall(checkFormat)
+@CheckCalls(checkFormat)
 warning :: (at: *ast.Code, format: string, args: ...any) { report(.warning, at, format, ...args); }
-@OnCall(checkFormat)
+@CheckCalls(checkFormat)
 info    :: (at: *ast.Code, format: string, args: ...any) { report(.info, at, format, ...args); }
-@OnCall(checkFormat)
+@CheckCalls(checkFormat)
 hint    :: (at: *ast.Code, format: string, args: ...any) { report(.hint, at, format, ...args); }
 
 @private
@@ -32,7 +32,7 @@ report :: (kind: ReportKind, at: *ast.Code, format: string, args: ...any) {
     reportInEval(kind as int, at, text.data, text.len);
 }
 
-// The compiler takes the report when it runs it, in eval or in the check of an OnCall
+// The compiler takes the report when it runs it, in eval or in the check of a CheckCalls
 @private
 reportInEval :: (kind: int, at: *ast.Code, data: *u8, count: i64) {
     panic("compiler.error, warning, info and hint run while compiling, not in a program");
@@ -40,7 +40,7 @@ reportInEval :: (kind: int, at: *ast.Code, data: *u8, count: i64) {
 
 // An attribute of a function whose check runs while compiling, at each call of it, e.g
 //
-//     @compiler.OnCall(compiler.checkFormat)
+//     @compiler.CheckCalls(compiler.checkFormat)
 //     print :: (format: string, args: ...any, newline := true) { ... }
 //
 // The check is given the tree of the call, and reports with compiler.error, warning, info and hint, at a part of it or at
@@ -48,7 +48,7 @@ reportInEval :: (kind: int, at: *ast.Code, data: *u8, count: i64) {
 // one call to the next. It doesn't change the call: the function is one function, compiled once. It is library code:
 // functionChecked runs it, for each call in a function once the function is checked
 @attribute
-OnCall :: struct {
+CheckCalls :: struct {
     check: (call: *ast.FunctionCall);
 }
 
@@ -59,9 +59,9 @@ OnCall :: struct {
 functionChecked :: (function: *ast.Function) {
     for call in function.calls {
         for attribute in call.attributes {
-            if attribute.type == typeInfo<OnCall>() {
+            if attribute.type == typeInfo<CheckCalls>() {
                 reportAt(call);
-                (attribute.data as *OnCall).check(call);
+                (attribute.data as *CheckCalls).check(call);
             }
         }
     }
