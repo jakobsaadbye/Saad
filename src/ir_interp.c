@@ -32,7 +32,12 @@ __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *n
 IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *thunk_global_index, int *thrown_offset, int *run_data_allocator_global);
 
 #define INTERP_MAX_DEPTH 2000
-#define INTERP_MAX_STEPS 4000000000LL   // About 10 seconds
+#define INTERP_EDITOR_STEPS 4000000000LL   // About 10 seconds
+
+// The steps an eval may take before it fails, or 0 for no limit. The language server (saad index and complete) sets it,
+// as an eval that doesn't end would hang the editor. A build runs its evals as long as they take, like a program, and
+// is stopped like one
+int64_t eval_step_limit = 0;
 
 typedef struct Interp {
     IrModule  *module;
@@ -918,6 +923,7 @@ static int64_t interp_run(Interp *I, InterpCode *code, int64_t *args, int arg_co
     const InterpOp *ops = code->ops, *pc = ops;
     int64_t result = 0;
     int64_t steps  = I->steps;   // Kept here, and in I while it calls
+    int64_t limit  = eval_step_limit > 0 ? eval_step_limit : INT64_MAX;
 
     // Each operation goes right to the next one's code: a jump of its own, which the processor predicts better than the
     // one of a switch. Without labels as values (MSVC), the switch
@@ -1076,7 +1082,7 @@ static int64_t interp_run(Interp *I, InterpCode *code, int64_t *args, int arg_co
         CASE(OP_BRANGE) BRANCH(A >= pc->imm && A <= pc->imm2);
         CASE(OP_RET)    result = pc->a >= 0 ? A : 0; goto done;
         CASE(OP_LOOP) {
-            if ((steps += pc->steps) > INTERP_MAX_STEPS) { I->steps = steps; FAIL("eval ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS); }
+            if ((steps += pc->steps) > limit) { I->steps = steps; FAIL("eval ran too long for the editor (more than %lld instructions); a build runs it as long as it takes", (long long) limit); }
             pc = ops + pc->target;
             DISPATCH();
         }

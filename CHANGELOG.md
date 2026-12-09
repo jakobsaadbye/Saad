@@ -71,6 +71,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
   11,800 instructions now
 * `eval` calls C functions that take or return structs by value, e.g `DrawTexture(texture, x, y, tint)` of raylib,
   and with more arguments than registers, on Linux and macOS. `extern "raylib.dll"` loads `libraylib.so` there
+* An `eval` runs as long as it takes, e.g a whole game with raylib in `main :: () { eval { ... } }`. Only the language
+  server (`saad index` and `saad complete`) stops one after about 4 billion steps, so the editor doesn't hang
 * The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
   without its type on one side takes the type of the other
 

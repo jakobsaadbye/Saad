@@ -114,7 +114,10 @@ The IR (`src/ir.h`) was made for this: it is the input of every backend, "later 
 * Before that, small functions (up to 48 instructions) are put in where they are called, and a local that is written
   once is forwarded to its loads, so `call.names[i]` is a few operations and not a call. A 16 byte local, e.g a string,
   that is only used by its halves becomes two registers. An add with the check of overflow is one operation, a compare
-  of two strings is one, and only a jump back (a loop) counts the steps against the limit.
+  of two strings is one, and only a jump back (a loop) counts the steps.
+* An `eval` runs as long as it takes, like a program: a build of a game that runs in an `eval` runs the game, and Ctrl+C
+  stops it. Only the language server (`saad index` and `saad complete`) stops an `eval` after about 4 billion steps
+  (some seconds), with an error, so an `eval` that doesn't end doesn't hang the editor.
 * Fast enough for tables, code generation and the checks of calls; a JIT through the x64 backend is a later option, not
   a requirement.
 * A call of a C function is made by the compiler itself (no libffi), as System V does on Linux and macOS: the integers
@@ -433,7 +436,8 @@ y := root(-4);   // error: -4 isn't positive, at the -4
 * The function doesn't change: it is one function, compiled once. The check only reports.
 * The check runs in the interpreter of `eval`, so it can do what an `eval` can, and it keeps its globals from one call
   to the next. The tree is new at each call, in the memory of the interpreter, so it can be changed, e.g
-  `call.args.add(...)`. An error in the check, a panic or a check that runs too long fails the call, with the message.
+  `call.args.add(...)`. An error in the check or a panic fails the call, with the message, and so does a check that runs too long in the
+  editor.
 * The check is a function declared with `::`, not a lambda, and not generic, like each function in an attribute of
   `compiler.sd`. Those attributes are for compiling: they aren't in `attributedFunctions()` of the program, and a
   generic function can have them.
