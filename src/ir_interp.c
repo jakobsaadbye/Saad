@@ -150,11 +150,17 @@ static void *interp_find_c_function(const char *name, const char *library) {
 #else
     void *address = dlsym(RTLD_DEFAULT, name);
     if (address || !library) return address;
-    char names[3][300];
+    // The name of a library of Windows, e.g "raylib.dll", is libraylib.so here
+    char base[256];
+    snprintf(base, sizeof(base), "%s", library);
+    size_t length = strlen(base);
+    if (length > 4 && strcmp(base + length - 4, ".dll") == 0) base[length - 4] = 0;
+    char names[4][300];
     snprintf(names[0], sizeof(names[0]), "%s", library);
-    snprintf(names[1], sizeof(names[1]), "lib%s.so", library);
-    snprintf(names[2], sizeof(names[2]), "%s.so", library);
-    for (int i = 0; i < 3; i++) {
+    snprintf(names[1], sizeof(names[1]), "lib%s.so", base);
+    snprintf(names[2], sizeof(names[2]), "%s.so", base);
+    snprintf(names[3], sizeof(names[3]), "lib%s.dylib", base);
+    for (int i = 0; i < 4; i++) {
         void *handle = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);
         if (handle && (address = dlsym(handle, name))) return address;
     }
@@ -296,21 +302,177 @@ static int64_t interp_compare_strings(const uint8_t *a, const uint8_t *b) {
     return count_a < count_b ? -1 : count_a > count_b ? 1 : 0;
 }
 
+#ifdef _WIN32
 typedef int64_t (*InterpIntFunction)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double);
-typedef double  (*InterpDoubleFunction)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double);
-typedef float   (*InterpFloatFunction)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double);
-// The same with the doubles as '...': the caller then says in al how many vector registers it uses, which a C function
-// with '...' (printf) needs to find them
-typedef int64_t (*InterpVariadicFunction)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
-static InterpIntFunction    as_function_int(void *p)    { InterpIntFunction f;    memcpy(&f, &p, sizeof(f)); return f; }
-#ifndef _WIN32   // Floats aren't passed to C functions on Windows yet
-static InterpDoubleFunction as_function_double(void *p) { InterpDoubleFunction f; memcpy(&f, &p, sizeof(f)); return f; }
-static InterpFloatFunction  as_function_float(void *p)  { InterpFloatFunction f;  memcpy(&f, &p, sizeof(f)); return f; }
-static InterpVariadicFunction as_function_variadic(void *p) { InterpVariadicFunction f; memcpy(&f, &p, sizeof(f)); return f; }
+static InterpIntFunction as_function_int(void *p) { InterpIntFunction f; memcpy(&f, &p, sizeof(f)); return f; }
 #endif
 
-// Calls a C function with the arguments of their IR types. On System V, the integers go in their registers and the floats
-// in theirs, each in order, so one signature of 6 integers and 8 doubles fits every function of up to that many
+#ifndef _WIN32
+// System V: an argument or result struct of up to 16 bytes goes in registers, each eightbyte in an integer register when
+// it has an integer in it, else in a float register, and a bigger one on the stack. The IR passes it as Win64 does (an
+// integer of 1, 2, 4 or 8 bytes, else a pointer to a copy), so the types of the C function say where it goes
+#define INTERP_STACK_WORDS 32
+typedef struct InterpStack { int64_t w[INTERP_STACK_WORDS]; } InterpStack;   // Bigger than 16 bytes, so on the stack, in order
+typedef struct InterpII { int64_t a; int64_t b; } InterpII;
+typedef struct InterpFF { double a; double b; } InterpFF;
+typedef struct InterpIF { int64_t a; double b; } InterpIF;
+typedef struct InterpFI { double a; int64_t b; } InterpFI;
+#define INTERP_C_PARAMS int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double, InterpStack
+typedef int64_t  (*InterpCInt)(INTERP_C_PARAMS);
+typedef double   (*InterpCFloat)(INTERP_C_PARAMS);
+typedef InterpII (*InterpCII)(INTERP_C_PARAMS);
+typedef InterpFF (*InterpCFF)(INTERP_C_PARAMS);
+typedef InterpIF (*InterpCIF)(INTERP_C_PARAMS);
+typedef InterpFI (*InterpCFI)(INTERP_C_PARAMS);
+typedef int64_t  (*InterpCVariadic)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
+#define INTERP_C_AS(T) static T as_##T(void *p) { T f; memcpy(&f, &p, sizeof(f)); return f; }
+INTERP_C_AS(InterpCInt) INTERP_C_AS(InterpCFloat) INTERP_C_AS(InterpCII) INTERP_C_AS(InterpCFF) INTERP_C_AS(InterpCIF) INTERP_C_AS(InterpCFI) INTERP_C_AS(InterpCVariadic)
+#define INTERP_C_CALL(T, address, A) as_##T(address)((A).ints[0], (A).ints[1], (A).ints[2], (A).ints[3], (A).ints[4], (A).ints[5], \
+    (A).floats[0], (A).floats[1], (A).floats[2], (A).floats[3], (A).floats[4], (A).floats[5], (A).floats[6], (A).floats[7], (A).stack)
+
+enum { INTERP_EIGHTBYTE_INT = 1, INTERP_EIGHTBYTE_FLOAT = 2 };
+
+// What is in each of the first two eightbytes of a value at offset
+static void interp_classify(Type *type, int offset, uint8_t eightbytes[2]) {
+    if (offset >= 16) return;
+    switch (type->kind) {
+    case TYPE_FLOAT: eightbytes[offset / 8] |= INTERP_EIGHTBYTE_FLOAT; return;
+    case TYPE_STRUCT: {
+        TypeStruct *s = (TypeStruct *) type;
+        if (s->node->is_union) break;
+        DynamicArray members = s->node->members->identifiers;
+        for (int m = 0; m < members.count; m++) {
+            AstIdentifier *member = da_get_deref(members, m);
+            if (member->flags & IDENTIFIER_IS_CONSTANT) continue;
+            interp_classify(member->type, offset + member->member_offset, eightbytes);
+        }
+        return;
+    }
+    case TYPE_ARRAY: {
+        TypeArray *array = (TypeArray *) type;
+        if (array->array_kind != ARRAY_FIXED) break;
+        for (long long i = 0; i < array->capacity && offset + i * array->elem_type->size < 16; i++) {
+            interp_classify(array->elem_type, offset + (int)(i * array->elem_type->size), eightbytes);
+        }
+        return;
+    }
+    default: break;
+    }
+    for (int at = offset; at < offset + type->size && at < 16; at = (at / 8 + 1) * 8) eightbytes[at / 8] |= INTERP_EIGHTBYTE_INT;
+}
+
+static bool interp_eightbyte_is_int(uint8_t eightbyte) { return (eightbyte & INTERP_EIGHTBYTE_INT) != 0; }
+
+typedef struct InterpCArgs {
+    int64_t     ints[6];
+    double      floats[8];
+    InterpStack stack;
+    int         int_count, float_count, stack_count;
+} InterpCArgs;
+
+static void interp_c_stack(Interp *I, const char *name, InterpCArgs *A, int64_t word) {
+    if (A->stack_count == INTERP_STACK_WORDS) interp_fail(I, "eval can't call '%s': its arguments take more than %d words of the stack", name, INTERP_STACK_WORDS);
+    A->stack.w[A->stack_count++] = word;
+}
+static void interp_c_int(Interp *I, const char *name, InterpCArgs *A, int64_t value) {
+    if (A->int_count < 6) A->ints[A->int_count++] = value;
+    else interp_c_stack(I, name, A, value);
+}
+static void interp_c_float(Interp *I, const char *name, InterpCArgs *A, int64_t bits) {
+    if (A->float_count < 8) memcpy(&A->floats[A->float_count++], &bits, 8);
+    else interp_c_stack(I, name, A, bits);
+}
+
+// A struct argument of the C type type, whose bytes are at bytes
+static void interp_c_struct(Interp *I, const char *name, InterpCArgs *A, Type *type, const uint8_t *bytes) {
+    int words = (int)((type->size + 7) / 8);
+    uint8_t eightbytes[2] = {0};
+    int ints = 0, floats = 0;
+    if (type->size <= 16) {
+        interp_classify(type, 0, eightbytes);
+        for (int w = 0; w < words; w++) { if (interp_eightbyte_is_int(eightbytes[w])) ints++; else floats++; }
+    }
+    bool in_registers = type->size <= 16 && A->int_count + ints <= 6 && A->float_count + floats <= 8;
+    for (int w = 0; w < words; w++) {
+        int64_t word = 0;
+        int count = type->size - w * 8 < 8 ? (int)(type->size - w * 8) : 8;
+        memcpy(&word, bytes + w * 8, count);
+        if (!in_registers)                         interp_c_stack(I, name, A, word);
+        else if (interp_eightbyte_is_int(eightbytes[w])) interp_c_int(I, name, A, word);
+        else                                       interp_c_float(I, name, A, word);
+    }
+}
+
+static int64_t interp_call_c_system_v(Interp *I, IrGlobal *global, IrCall *call, int64_t *args, IrType *arg_types, void *address) {
+    const char *name = global->name;
+    AstFunctionDefn *defn = global->source_kind == IR_SOURCE_FUNCTION ? (AstFunctionDefn *) global->source : NULL;
+    Type *return_type = defn && defn->return_types.count > 0 ? da_get_deref(defn->return_types, 0) : NULL;
+    bool hidden_return = defn && defn->lowered_return_params.count == 1;
+    uint8_t *return_into = NULL;   // A struct of up to 16 bytes that comes back in registers, not through the pointer
+
+    InterpCArgs A = {0};
+    bool variadic = false;
+    for (int i = 0; i < call->arg_count; i++) {
+        bool through_dots = call->arg_is_vararg && call->arg_is_vararg[i];
+        if (through_dots) variadic = true;
+        if (i == 0 && hidden_return && return_type->size <= 16) { return_into = (uint8_t *)(intptr_t) args[0]; continue; }
+        Type *type = NULL;
+        if (defn && !through_dots && i < defn->lowered_params.count) type = ((AstIdentifier *) da_get_deref(defn->lowered_params, i))->type;
+        if (type && type_is_aggregate(type) && !(i == 0 && hidden_return)) {
+            int size = (int) type->size;
+            bool as_integer = size == 1 || size == 2 || size == 4 || size == 8;
+            interp_c_struct(I, name, &A, type, as_integer ? (const uint8_t *) &args[i] : (const uint8_t *)(intptr_t) args[i]);
+            continue;
+        }
+        if (ir_type_is_float(arg_types[i])) {
+            double d = 0;
+            if (arg_types[i] == IR_F32 && through_dots) { float f; uint32_t bits = (uint32_t) args[i]; memcpy(&f, &bits, 4); d = f; } // Made a double, like C does
+            else if (arg_types[i] == IR_F32) { uint64_t bits = (uint32_t) args[i]; memcpy(&d, &bits, 8); }   // The float in the low bits
+            else memcpy(&d, &args[i], 8);
+            int64_t bits; memcpy(&bits, &d, 8);
+            interp_c_float(I, name, &A, bits);
+        } else {
+            interp_c_int(I, name, &A, args[i]);
+        }
+    }
+
+    // A struct result
+    if (return_type && type_is_aggregate(return_type) && return_type->size <= 16) {
+        uint8_t eightbytes[2] = {0};
+        interp_classify(return_type, 0, eightbytes);
+        bool first_int = interp_eightbyte_is_int(eightbytes[0]), second_int = interp_eightbyte_is_int(eightbytes[1]);
+        int64_t words[2];
+        if (return_type->size <= 8) {
+            if (first_int) words[0] = INTERP_C_CALL(InterpCInt, address, A);
+            else { double d = INTERP_C_CALL(InterpCFloat, address, A); memcpy(&words[0], &d, 8); }
+        } else if (first_int && second_int)  { InterpII r = INTERP_C_CALL(InterpCII, address, A); words[0] = r.a; words[1] = r.b; }
+        else if (!first_int && !second_int)  { InterpFF r = INTERP_C_CALL(InterpCFF, address, A); memcpy(&words[0], &r.a, 8); memcpy(&words[1], &r.b, 8); }
+        else if (first_int)                  { InterpIF r = INTERP_C_CALL(InterpCIF, address, A); words[0] = r.a; memcpy(&words[1], &r.b, 8); }
+        else                                 { InterpFI r = INTERP_C_CALL(InterpCFI, address, A); memcpy(&words[0], &r.a, 8); words[1] = r.b; }
+        if (return_into) { memcpy(return_into, words, return_type->size); return 0; }
+        int64_t value = 0;
+        memcpy(&value, words, return_type->size);
+        return interp_canonical(call->return_type, value);
+    }
+
+    if (ir_type_is_float(call->return_type)) {
+        double d = INTERP_C_CALL(InterpCFloat, address, A);
+        int64_t bits; memcpy(&bits, &d, 8);
+        return call->return_type == IR_F32 ? (int64_t)(uint32_t) bits : bits;   // A float is in the low bits of xmm0
+    }
+    int64_t result;
+    if (variadic) {
+        result = as_InterpCVariadic(address)(A.ints[0], A.ints[1], A.ints[2], A.ints[3], A.ints[4], A.ints[5], A.floats[0], A.floats[1], A.floats[2], A.floats[3], A.floats[4], A.floats[5], A.floats[6], A.floats[7], A.stack);
+    } else {
+        result = INTERP_C_CALL(InterpCInt, address, A);
+    }
+    interp_track_memory(I, name, args, result);
+    return call->return_type == IR_VOID ? 0 : interp_canonical(call->return_type, result);
+}
+#endif
+
+// Calls a C function with the arguments of their IR types. On Windows, the integers go in their registers, so one
+// signature of 6 integers fits every function of up to that many (floats and structs passed by value aren't done yet)
 static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call, int64_t *args, IrType *arg_types) {
     const char *name = global->name;
     void *address = I->addresses[global->index];
@@ -318,47 +480,20 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
         if (global->library) interp_fail(I, "eval can't find the C function '%s' in the library '%s'", name, global->library);
         interp_fail(I, "eval can't find the C function '%s'", name);
     }
-
-    bool variadic = false;
+#ifndef _WIN32
+    return interp_call_c_system_v(I, global, call, args, arg_types, address);
+#else
     int64_t ints[6] = {0};
-    double  floats[8] = {0};
-    int int_count = 0, float_count = 0;
+    int int_count = 0;
     for (int i = 0; i < call->arg_count; i++) {
-        if (call->arg_is_vararg && call->arg_is_vararg[i]) variadic = true;
-        if (ir_type_is_float(arg_types[i])) {
-            if (float_count == 8) interp_fail(I, "eval can't call '%s', which takes more than 8 floats", name);
-            double d = 0;
-            bool through_dots = call->arg_is_vararg && call->arg_is_vararg[i];
-            if (arg_types[i] == IR_F32 && through_dots) { float f; uint32_t bits = (uint32_t) args[i]; memcpy(&f, &bits, 4); d = f; } // Made a double, like C does
-            else if (arg_types[i] == IR_F32) { uint64_t bits = (uint32_t) args[i]; memcpy(&d, &bits, 8); }   // The float in the low bits
-            else memcpy(&d, &args[i], 8);
-            floats[float_count++] = d;
-        } else {
-            if (int_count == 6) interp_fail(I, "eval can't call '%s', which takes more than 6 integers", name);
-            ints[int_count++] = args[i];
-        }
+        if (ir_type_is_float(arg_types[i])) interp_fail(I, "eval can't call the C function '%s' with floats on Windows yet", name);
+        if (int_count == 6) interp_fail(I, "eval can't call '%s', which takes more than 6 integers", name);
+        ints[int_count++] = args[i];
     }
-#ifdef _WIN32
-    (void)floats; (void)variadic;
-    if (float_count > 0) interp_fail(I, "eval can't call the C function '%s' with floats on Windows yet", name);
     if (ir_type_is_float(call->return_type)) interp_fail(I, "eval can't call the C function '%s', which gives a float, on Windows yet", name);
     int64_t result = as_function_int(address)(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], 0, 0, 0, 0, 0, 0, 0, 0);
     interp_track_memory(I, name, args, result);
     return result;
-#else
-    if (ir_type_is_float(call->return_type)) {
-        if (call->return_type == IR_F32) {
-            float f = as_function_float(address)(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2], floats[3], floats[4], floats[5], floats[6], floats[7]);
-            return interp_make_float(IR_F32, f);
-        }
-        double d = as_function_double(address)(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2], floats[3], floats[4], floats[5], floats[6], floats[7]);
-        return interp_make_float(IR_F64, d);
-    }
-    int64_t result;
-    if (variadic) result = as_function_variadic(address)(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2], floats[3], floats[4], floats[5], floats[6], floats[7]);
-    else          result = as_function_int(address)(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2], floats[3], floats[4], floats[5], floats[6], floats[7]);
-    interp_track_memory(I, name, args, result);
-    return call->return_type == IR_VOID ? 0 : interp_canonical(call->return_type, result);
 #endif
 }
 

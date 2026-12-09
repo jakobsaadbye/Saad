@@ -263,6 +263,22 @@ if command -v openssl > /dev/null && [ -f /usr/include/openssl/ssl.h ]; then
     fi
 fi
 
+# eval calls C functions with structs by value (tests/c_abi): structs.c is compiled into a library it loads
+if command -v gcc > /dev/null; then
+    printf "%-56s " "c_abi/structs.sd (eval calls C with structs)"
+    abidir=$(mktemp -d)
+    if output=$(gcc -O1 -shared -fPIC tests/c_abi/structs.c -o "$abidir/libstructs.so" 2>&1 && LD_LIBRARY_PATH="$abidir" ./bin/saad check tests/c_abi/structs.sd 2>&1) &&
+       echo "$output" | grep -q "No errors"; then
+        echo "${GREEN}OK${RESET}"
+        passed=$((passed + 1))
+    else
+        echo "${RED}FAILED${RESET}"
+        echo "$output" | head -6 | sed 's/^/    /'
+        failed=$((failed + 1))
+    fi
+    rm -rf "$abidir"
+fi
+
 # raymath (std/vendor/raymath.sd) and the operators of raylib.sd, with raymath.h compiled for Linux (needs objcopy and ld)
 if command -v objcopy > /dev/null && command -v ld > /dev/null; then
     printf "%-56s " "raymath (check_raymath.sh $SAAD_BUILD_FLAGS)"

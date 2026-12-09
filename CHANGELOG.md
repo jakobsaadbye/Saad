@@ -69,6 +69,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 * The interpreter puts small functions in where they are called, keeps a string local in two registers, and does an
   add with its overflow check and a compare of strings as one operation each. A check of a call of `print` takes about
   11,800 instructions now
+* `eval` calls C functions that take or return structs by value, e.g `DrawTexture(texture, x, y, tint)` of raylib,
+  and with more arguments than registers, on Linux and macOS. `extern "raylib.dll"` loads `libraylib.so` there
 * The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
   without its type on one side takes the type of the other
 

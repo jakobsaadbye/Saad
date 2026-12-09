@@ -117,9 +117,11 @@ The IR (`src/ir.h`) was made for this: it is the input of every backend, "later 
   of two strings is one, and only a jump back (a loop) counts the steps against the limit.
 * Fast enough for tables, code generation and the checks of calls; a JIT through the x64 backend is a later option, not
   a requirement.
-* A call of a C function is made by the compiler itself (no libffi): the integers and pointers go in their registers
-  and the floats in theirs, which fits a function of up to 6 integers and 8 floats on Linux and macOS. More than that,
-  floats on Windows and structs passed by value are an error for now.
+* A call of a C function is made by the compiler itself (no libffi), as System V does on Linux and macOS: the integers
+  and pointers go in their registers, the floats in theirs, and the rest on the stack. A struct passed or returned by
+  value, e.g `Color`, `Vector2` or `Texture` of raylib, goes in registers by what is in it when it is up to 16 bytes,
+  else on the stack. The library of an extern block is loaded the first time, e.g `extern "raylib.dll"` is
+  `libraylib.so` there. Floats and structs by value on Windows are an error for now.
 * The blocks of memory that `malloc`, `realloc` and `mmap` give are kept track of, so a pointer of the value can be
   followed into the block it points into.
 

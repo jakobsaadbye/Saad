@@ -1,0 +1,46 @@
+// eval calls C functions that take and give structs by value, the shapes of raylib (Color, Vector2, Rectangle, Texture)
+// and mixed ones, and more arguments than registers. The C side is structs.c, which tools/linux/runtests.sh compiles
+
+Color     :: struct { r: u8; g: u8; b: u8; a: u8; }
+Vector2   :: struct { x: float; y: float; }
+Rectangle :: struct { x: float; y: float; width: float; height: float; }
+Texture   :: struct { id: uint; width: int; height: int; mipmaps: int; format: int; }
+Mixed     :: struct { id: i64; weight: f64; }
+Mixed2    :: struct { weight: f64; id: int; }
+
+extern "structs.dll" {
+    colorSum    :: (c: Color) -> int;
+    vecLength2  :: (v: Vector2) -> float;
+    vecScale    :: (v: Vector2, s: float) -> Vector2;
+    rectArea    :: (r: Rectangle) -> float;
+    rectGrow    :: (r: Rectangle, by: float) -> Rectangle;
+    textureArea :: (t: Texture, scale: int, tint: Color) -> int;
+    makeTexture :: (w: int, h: int) -> Texture;
+    makeMixed   :: (id: i64, w: f64) -> Mixed;
+    mixedSum    :: (m: Mixed, m2: Mixed2) -> f64;
+    makeMixed2  :: (w: f64, id: int) -> Mixed2;
+    many        :: (a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, t: Texture, h: i64) -> i64;
+    manyFloats  :: (a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, i: f64, v: Vector2, j: f64) -> f64;
+}
+
+main :: () {
+    eval {
+        assert(colorSum(Color{1, 2, 3, 250}) == 256);
+        assert(vecLength2(Vector2{3, 4}) == 25);
+        v := vecScale(Vector2{1.5, -2}, 2);
+        assert(v.x == 3 && v.y == -4);
+        assert(rectArea(Rectangle{1, 2, 3, 4}) == 12);
+        r := rectGrow(Rectangle{10, 20, 30, 40}, 1);
+        assert(r.x == 9 && r.y == 19 && r.width == 32 && r.height == 42);
+        t := makeTexture(16, 8);
+        assert(t.id == 7 && t.width == 16 && t.height == 8 && t.mipmaps == 1 && t.format == 4);
+        assert(textureArea(t, 2, Color{0, 0, 0, 5}) == 261);
+        m := makeMixed(5, 0.5);
+        assert(m.id == 5 && m.weight == 0.5);
+        m2 := makeMixed2(0.25, 3);
+        assert(m2.weight == 0.25 && m2.id == 3);
+        assert(mixedSum(m, m2) == 8.75);
+        assert(many(1, 1, 1, 1, 1, 1, 1, t, 1) == 28 + 128 + 9);
+        assert(manyFloats(1, 1, 1, 1, 1, 1, 1, 1, 1, Vector2{1, 2}, 1) == 8 + 10 + 100 + 2000 + 10000);
+    }
+}
