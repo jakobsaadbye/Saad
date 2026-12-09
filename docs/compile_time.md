@@ -310,8 +310,9 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
 * Read as a value, a `Code` parameter is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
   (`std/prelude/ast.sd`). There is a struct for each kind of node: `Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
   `FunctionCall`, and `Expr` for an expression without a node of its own yet, e.g a struct literal. A member `a.b` and
-  an index `a[i]` are a `BinaryExpr` with the op `.` and `[`. Every node starts with `kind` (an `ast.AstKind`), `type`
-  and `text`, so an `*ast.Code` is cast to the struct of its kind. `Code` alone is the type of a parameter that takes
+  an index `a[i]` are a `BinaryExpr` with the op `.` and `[`. Every node embeds an `ast.Code`, its head of `kind` (an
+  `ast.AstKind`), `type` and `text` (`@embed head: Code;`), so a node is an `*ast.Code` where one is wanted, e.g
+  `compiler.error(call, ...)`, and an `*ast.Code` is cast to the struct of its kind. `Code` alone is the type of a parameter that takes
   the code of the argument.
 
 ```

@@ -18,7 +18,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
   expression, e.g `measure("load", loadAssets())` or `orElse(age, defaultAge())`. See docs/compile_time.md
 * A `Code` parameter read as a value is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
   (`std/prelude/ast.sd`): a struct for each kind of node (`Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
-  `FunctionCall`, and `Expr` for the rest), each with `kind`, `type` and `text`. A member `a.b` and an index `a[i]` are
+  `FunctionCall`, and `Expr` for the rest), each embedding a `Code` of `kind`, `type` and `text`, so a node is a
+  `*ast.Code` where one is wanted. A member `a.b` and an index `a[i]` are
   a `BinaryExpr` with the op `.` and `[`, e.g `if c.kind == .binary { b := c as *ast.BinaryExpr; ... }`
 * A lambda given for a `Code<(T) -> U>`, e.g `where(u => u.age >= minAge)`, is an `ast.Function` with `isLambda`, like an expression tree:
   its parameters are `Identifier`s with their index in `parameter`, a part that doesn't use them is an `ast.Value`
