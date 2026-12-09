@@ -38,6 +38,18 @@ expectNumber :: (call: *ast.FunctionCall) {
 @compiler.CheckCalls(expectNumber)
 counted :: (n: int) -> int { return n; }
 
+// An attribute struct with CheckCalls names what the check is about: the functions that have it are checked by it
+@compiler.CheckCalls(expectNumber)
+@attribute
+Counted :: struct {}
+
+@Counted
+countedToo :: (n: int) -> int { return n; }
+
+// A function of the program that is like print, checked like print
+@fmt.FormatLike
+note :: (format: string, args: ...any) {}
+
 main :: () {
     x := 3;
     values: []any;
@@ -52,6 +64,9 @@ main :: () {
     for i in 0..1 { counted(4); }
     pair := Pair{counted(5), 0};   // In a struct literal, which has no node of its own yet
     assert(pair.a == 5);
+    countedToo(6);
+    note("% of %", 1, 2);
+    assert(attributedFunctions().count == 0);   // The attributes of checks are for compiling, not for the program
 }
 
 Pair :: struct { a: int; b: int; }

@@ -1,0 +1,11 @@
+// expect-error: The format has 1 place for values, but 2 values are given
+// A function of the program with @fmt.FormatLike has its format checked like print
+
+import fmt;
+
+@fmt.FormatLike
+note :: (format: string, args: ...any) {}
+
+main :: () {
+    note("% apples", 3, "pears");
+}
