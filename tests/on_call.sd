@@ -36,7 +36,7 @@ expectNumber :: (call: *ast.FunctionCall) {
 }
 
 @compiler.OnCall(expectNumber)
-counted :: (n: int) {}
+counted :: (n: int) -> int { return n; }
 
 main :: () {
     x := 3;
@@ -46,5 +46,12 @@ main :: () {
     log(3, "done", newline: false);
     counted(1);
     counted(2);
-    counted(3);
+    if x > 2 {
+        counted(3);   // In a block, a loop and an argument too: checked in the order they are written
+    }
+    for i in 0..1 { counted(4); }
+    pair := Pair{counted(5), 0};   // In a struct literal, which has no node of its own yet
+    assert(pair.a == 5);
 }
+
+Pair :: struct { a: int; b: int; }

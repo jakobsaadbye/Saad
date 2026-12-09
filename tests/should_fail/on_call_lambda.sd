@@ -1,5 +1,5 @@
-// The check of an OnCall is a function with a name, not a lambda
-// expect-error: The check of an OnCall is a function declared with ::
+// The check of an OnCall is a function with a name, not a lambda, like each function in an attribute of the compiler
+// expect-error: A function in an attribute is a function declared with ::
 
 @compiler.OnCall((call: *ast.FunctionCall) {})
 f :: (a: int) {}

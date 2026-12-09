@@ -104,6 +104,8 @@ shape :: (c: *ast.Code) -> string {
             return fmt.sprint("%)", text);
         }
         case .expr { return fmt.sprint("expr(%)", c.text); }
+        case .block { return c.text; }       // Of the body of a function, which a Code isn't
+        case .statement { return c.text; }
     }
     return "";
 }

@@ -894,6 +894,17 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
         break;
     }
 
+    // A function by its name, e.g the check of compiler.OnCall(compiler.checkFormat)
+    if (expr->type && expr->type->kind == TYPE_FUNCTION && ((TypeFunction *) expr->type)->node &&
+        (is_literal_identifier(expr) || expr->head.kind == AST_MEMBER_ACCESS)) {
+        AstFunctionDefn *func_defn = ((TypeFunction *) expr->type)->node;
+        if (!func_defn->is_lambda) {
+            IrReloc reloc = { offset, function_global(L, func_defn), 0 }; // Also queues the function for lowering
+            ir_array_push(global->relocs, reloc);
+            return;
+        }
+    }
+
     lower_fail(L, (Ast *) expr, "Not implemented in the IR backend yet: constant expression of this kind (%s) as type %s", ast_to_str((Ast *) expr), type_to_str(type));
 }
 
@@ -2586,18 +2597,34 @@ static void write_function_values(Lowerer *L, IrGlobal *array, int at, AstFuncti
 
 // The slice of attributedFunctionList: an AttributedFunction for each function with attribute values. The functions are
 // compiled, as the program calls them through the list
-// compiler.OnCall runs while compiling, so it isn't one of the attributes of the program
-static bool is_on_call_attribute(Lowerer *L, AstStructLiteral *value) {
+// An attribute of std/prelude/compiler.sd, e.g compiler.OnCall, is used while compiling, so it isn't one of the
+// attributes of the program
+static bool is_compile_time_attribute_value(Lowerer *L, AstStructLiteral *value) {
     Type *type = value->head.type;
     if (!type || type->kind != TYPE_STRUCT || !L->parser->compiler_file) return false;
     AstStruct *node = ((TypeStruct *)type)->node;
-    return node && node->head.file == L->parser->compiler_file && node->identifier && strcmp(node->identifier->name, "OnCall") == 0;
+    return node && node->head.file == L->parser->compiler_file;
+}
+
+// Every attribute value of the function, an array of any { data, type }, while compiling (in a session)
+static int attributes_global(Lowerer *L, AstIdentifier *ident) {
+    int count = ident->attributes.count;
+    IrGlobal *attributes = ir_global_data(L->module, "attributes", NULL, count > 0 ? count * 16 : 16, 8, true);
+    int index = attributes->index;
+    for (int j = 0; j < count; j++) {
+        AstStructLiteral *value = da_get_deref(ident->attributes, j);
+        int data = attribute_value_global(L, value);
+        int type = type_info_global(L, value->head.type);
+        write_pointer_field(L->module->globals.items[index], j * 16, data);
+        write_pointer_field(L->module->globals.items[index], j * 16 + 8, type);
+    }
+    return index;
 }
 
 static int program_attribute_count(Lowerer *L, AstIdentifier *ident) {
     int count = 0;
     for (int j = 0; j < ident->attributes.count; j++) {
-        if (!is_on_call_attribute(L, da_get_deref(ident->attributes, j))) count++;
+        if (!is_compile_time_attribute_value(L, da_get_deref(ident->attributes, j))) count++;
     }
     return count;
 }
@@ -2631,7 +2658,7 @@ static void write_attributed_functions(Lowerer *L, IrGlobal *list) {
         IrGlobal *attributes = ir_global_data(L->module, "attributes", NULL, attribute_count * 16, 8, true);
         for (int j = 0, k = 0; j < ident->attributes.count; j++) {
             AstStructLiteral *value = da_get_deref(ident->attributes, j);
-            if (is_on_call_attribute(L, value)) continue;
+            if (is_compile_time_attribute_value(L, value)) continue;
             write_pointer_field(attributes, k * 16,     attribute_value_global(L, value));
             write_pointer_field(attributes, k * 16 + 8, type_info_global(L, value->head.type));
             k++;
@@ -4460,7 +4487,9 @@ typedef struct LowerSession {
 
 // Lowers the function (or the value) into the module of the session, and what it uses: its global, or -1 when it can't be
 // lowered, which is reported
-static int session_lower(LowerSession *S, AstFunctionDefn *func, RunValue *value, Type *type_info) {
+static int attributes_global(Lowerer *L, AstIdentifier *ident);
+
+static int session_lower(LowerSession *S, AstFunctionDefn *func, RunValue *value, Type *type_info, AstIdentifier *attributes_of) {
     PendingFunctions saved_functions = pending_functions;
     typeof(pending_thunks) saved_thunks = pending_thunks;
     pending_functions  = S->functions;
@@ -4472,7 +4501,7 @@ static int session_lower(LowerSession *S, AstFunctionDefn *func, RunValue *value
     Lowerer *L = S->L;
     int result = -1;
     if (setjmp(L->on_error) == 0) {
-        int global = func ? function_global(L, func) : value ? lower_run_value(L, value, NULL) : type_info_global(L, type_info);
+        int global = func ? function_global(L, func) : value ? lower_run_value(L, value, NULL) : type_info ? type_info_global(L, type_info) : attributes_global(L, attributes_of);
         int next_function = 0, next_thunk = 0;
         while (next_function < pending_functions.list.count || next_thunk < pending_thunks.count) {
             if (next_function < pending_functions.list.count) {
@@ -4516,12 +4545,12 @@ void *lower_session_new(Parser *parser, AstFunctionDefn *runner, bool (*ensure_c
     layout_thread_locals(L);
     *thrown_offset = ptr_map_get(&L->thread_offsets, errors_declaration(L, "thrownError"));
 
-    *runner_global = session_lower(S, runner, NULL, NULL);
+    *runner_global = session_lower(S, runner, NULL, NULL, NULL);
     if (*runner_global < 0) return NULL;
     *run_data_allocator_global = -1;
     AstIdentifier *run_data = parser->allocator_file ? find_identifier_in_scope(parser->allocator_file->scope, "runDataAllocator") : NULL;
     if (run_data && run_data->type && run_data->type->kind == TYPE_FUNCTION && ((TypeFunction *) run_data->type)->node) {
-        *run_data_allocator_global = session_lower(S, ((TypeFunction *) run_data->type)->node, NULL, NULL);
+        *run_data_allocator_global = session_lower(S, ((TypeFunction *) run_data->type)->node, NULL, NULL, NULL);
     }
     return S;
 }
@@ -4532,10 +4561,16 @@ IrModule *lower_session_module(void *session) {
 
 // The global of the function in the session, lowered the first time. -1 when it can't be lowered, which is reported
 int lower_session_function(void *session, AstFunctionDefn *func) {
-    return session_lower(session, func, NULL, NULL);
+    return session_lower(session, func, NULL, NULL, NULL);
+}
+
+// The global of the attribute values of the function in the session, an array of any, e.g the compiler.OnCall of print
+// for the tree of a call of it. -1 when it can't be lowered, which is reported
+int lower_session_attributes(void *session, AstIdentifier *ident) {
+    return session_lower(session, NULL, NULL, NULL, ident);
 }
 
 // The global of the descriptor of the type in the session, e.g of the type of a node of a tree. -1 when it can't be lowered
 int lower_session_type_info(void *session, Type *type) {
-    return session_lower(session, NULL, NULL, type);
+    return session_lower(session, NULL, NULL, type, NULL);
 }

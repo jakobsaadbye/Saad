@@ -405,7 +405,7 @@ x := divide(n, 0);   // error: n is divided by zero, at the 0
 ### Checks of calls: `@compiler.OnCall`
 
 A function with the attribute `@compiler.OnCall(check)` has its check run while compiling, at each call of it, once
-the call is checked. The check gets the tree of the call and reports like above, e.g
+the function with the call is checked. The check gets the tree of the call and reports like above, e.g
 
 ```
 positive :: (call: *ast.FunctionCall) {
@@ -428,16 +428,47 @@ y := root(-4);   // error: -4 isn't positive, at the -4
 * The check runs in the interpreter of `eval`, so it can do what an `eval` can, and it keeps its globals from one call
   to the next. The tree is new at each call, in the memory of the interpreter, so it can be changed, e.g
   `call.args.add(...)`. An error in the check, a panic or a check that runs too long fails the call, with the message.
-* The check is a function declared with `::`, not a lambda, and not generic.
+* The check is a function declared with `::`, not a lambda, and not generic, like each function in an attribute of
+  `compiler.sd`. Those attributes are for compiling: they aren't in `attributedFunctions()` of the program, and a
+  generic function can have them.
+
+### The tree of a checked function: `compiler.functionChecked`
+
+`OnCall` is library code. What the compiler does is general: when a function is checked and it calls functions that
+have attributes, the compiler exports the typed tree of the function once, into the memory of the interpreter, and
+gives it to `compiler.functionChecked` (`std/prelude/compiler.sd`). That function runs the check of each `OnCall`:
+
+```
+functionChecked :: (function: *ast.Function) {
+    for call in function.calls {
+        for attribute in call.attributes {
+            if attribute.type == typeInfo<OnCall>() { reportAt(call); (attribute.data as *OnCall).check(call); }
+        }
+    }
+}
+```
+
+* `function.body` is a `Block` of its statements. An expression statement is its expression, and another statement is
+  a `Statement` with its text and `parts`: its expressions and blocks in the order they are written, e.g the condition
+  and the blocks of an `if`. Of a known `if`, only the block that runs is in it, and of a loop over the arguments of a
+  known call, the copies of its body.
+* `function.calls` are the calls of functions with attributes in it, which are nodes of its body, and each has
+  `attributes`, the attribute values of the function it calls, as `any`. A call in an expression that has no node of its
+  own yet, e.g a struct literal, is a node of its own.
+* The function of the call doesn't need to be checked, only the function the call is in: each function gives its own
+  calls when it is done, so nothing waits for the whole program. A function that is checked while the checks of
+  another one run, e.g a function a check calls, is given to it after them.
+* `compiler.reportAt(call)` is where a report with `null` is, and an error of a check that fails.
 
 `compiler.checkFormat` is the check of `print`, `sprint`, `StringBuilder.add`, `errors.make` and `cliError`: when the
 format is a literal or a constant of one, its number of places (each `%`) must be the number of values. It was a
 special case of the compiler; now it is about 40 lines of `std/prelude/compiler.sd`.
 
-What a check costs: the tree of a call of `print` is about 4,000 instructions to make, and running `checkFormat` on it
-about 10,000. 3000 calls of `print` take 5 ms more to check than with no check (0.010 s to 0.015 s of typing), where
-the compiled check of the compiler took next to nothing. The calls in a check, e.g `call.names[i]` (`List.indexRef`), are most of what is
-left, so putting small functions in where they are called is the next step if checks get slow.
+What a check costs: exporting a function is about 4,000 instructions for each call of `print` in it (with the rest of
+its body), and running `checkFormat` on a call about 10,000. 3000 calls of `print` take about 5 ms more to check than
+with no check, where the compiled check of the compiler took next to nothing. The calls in a check, e.g
+`call.names[i]` (`List.indexRef`), are most of what is left, so putting small functions in where they are called, or
+compiling the checks with the x64 backend, is the next step if checks get slow.
 
 ## Use cases, step by step
 

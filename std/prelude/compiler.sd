@@ -38,24 +38,39 @@ reportInEval :: (kind: int, at: *ast.Code, data: *u8, count: i64) {
     panic("compiler.error, warning, info and hint run while compiling, not in a program");
 }
 
-// An attribute of a function whose check runs while compiling, at each call of it once the call is checked, e.g
+// An attribute of a function whose check runs while compiling, at each call of it, e.g
 //
 //     @compiler.OnCall(compiler.checkFormat)
 //     print :: (format: string, args: ...any, newline := true) { ... }
 //
 // The check is given the tree of the call, and reports with compiler.error, warning, info and hint, at a part of it or at
 // the call with null. It runs in the interpreter of eval, so it can do what an eval can, and it keeps its globals from
-// one call to the next. It doesn't change the call: the function is one function, compiled once
+// one call to the next. It doesn't change the call: the function is one function, compiled once. It is library code:
+// functionChecked runs it, for each call in a function once the function is checked
 @attribute
 OnCall :: struct {
     check: (call: *ast.FunctionCall);
 }
 
-// The compiler runs the check of an OnCall with it
+// The compiler gives each function to it once the function is checked, when the function calls functions with
+// attributes: the tree of the function, with the calls in function.calls, each with the attributes of the function it
+// calls. It runs while compiling, in the interpreter of eval, and its reports are reported like the compiler's
 @private
-runOnCall :: (check: (call: *ast.FunctionCall), call: *ast.FunctionCall) {
-    check(call);
+functionChecked :: (function: *ast.Function) {
+    for call in function.calls {
+        for attribute in call.attributes {
+            if attribute.type == typeInfo<OnCall>() {
+                reportAt(call);
+                (attribute.data as *OnCall).check(call);
+            }
+        }
+    }
+    reportAt(null);
 }
+
+// Where a report with null is, and an error of a check that fails, from now on: the code, or where it was at first (null)
+@private
+reportAt :: (at: *ast.Code) {}
 
 // The check of a function with a format and values, e.g print, sprint and errors.make: when the format is written in the
 // program, or is a constant of one, e.g LINE :: "% of %", its number of places (each %) must be the number of values. A
