@@ -1,6 +1,6 @@
 // expect-error: n is divided by zero
 divide :: (a: Code<int>, b: Code<int>) -> int {
-    if b.text == "0" { compiler.report(.error, b, "% is divided by zero", a.text); }
+    if b.text == "0" { compiler.error(b, "% is divided by zero", a.text); }
     return (insertcode a) / (insertcode b);
 }
 

@@ -11,7 +11,7 @@ std/
                     the hashes of keys (hash.sd) and the collection interfaces (Iterable<T>, ..., interfaces.sd)
     slices.sd       Slices are Sequences, so they have sort, reverse, indexOf, contains, ... (collections/interfaces.sd)
     ast.sd          The namespace ast: the nodes of the tree of a Code, e.g of a lambda given for a Code<F> (see docs/compile_time.md)
-    compiler.sd     The namespace compiler: compiler.report(.error, at, format, ...), which reports while compiling, in a
+    compiler.sd     The namespace compiler: compiler.error, warning, info and hint, which report while compiling, in a
                     function with Code parameters, in eval or in the check of a CheckCalls, the attribute CheckCalls,
                     and functionChecked, which the compiler gives each checked function (see docs/compile_time.md)
     string.sd       The methods of string (slice, split, indexOf, free, ...) and of char (isDigit, isLetter, isSpace,

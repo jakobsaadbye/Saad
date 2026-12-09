@@ -1,12 +1,12 @@
-// compiler.report (std/prelude/compiler.sd) reports like the compiler, while compiling: in a copy of a
+// compiler.error, warning, info and hint (std/prelude/compiler.sd) report like the compiler, while compiling: in a copy of a
 // function with Code parameters, and in eval. And what is known of a Code: locals of it, and loops over the arguments of a
 // known call
 import fmt;
 
 // A hint at the divisor when it is a literal: reported while compiling, and not a part of the program
 divide :: (a: Code<int>, b: Code<int>) -> int {
-    if b.text == "0" { compiler.report(.error, b, "% is divided by zero", a.text); }
-    if b.kind == .literal { compiler.report(.hint, b, "% is divided by the literal %", a, b.text); }
+    if b.text == "0" { compiler.error(b, "% is divided by zero", a.text); }
+    if b.kind == .literal { compiler.hint(b, "% is divided by the literal %", a, b.text); }
     return (insertcode a) / (insertcode b);
 }
 
@@ -38,8 +38,8 @@ add :: (a: int, b: int, c: int) -> int { return a + b + c; }
 
 // In eval, a report is at the eval
 tableSize :: (rows: int) -> int {
-    if rows > 100 { compiler.report(.info, null, "a table of % rows", rows); }
-    if rows < 0 { compiler.report(.error, null, "a table can't have % rows", rows); }
+    if rows > 100 { compiler.info(null, "a table of % rows", rows); }
+    if rows < 0 { compiler.error(null, "a table can't have % rows", rows); }
     return rows * 8;
 }
 

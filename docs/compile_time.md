@@ -312,7 +312,7 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
   `FunctionCall`, and `Expr` for an expression without a node of its own yet, e.g a struct literal. A member `a.b` and
   an index `a[i]` are a `BinaryExpr` with the op `.` and `[`. Every node embeds an `ast.Code`, its head of `kind` (an
   `ast.AstKind`), `type` and `text` (`@embed head: Code;`), so a node is an `*ast.Code` where one is wanted, e.g
-  `compiler.report(.error, call, ...)`, and an `*ast.Code` is cast to the struct of its kind. `Code` alone is the type of a parameter that takes
+  `compiler.error(call, ...)`, and an `*ast.Code` is cast to the struct of its kind. `Code` alone is the type of a parameter that takes
   the code of the argument.
 
 ```
@@ -381,12 +381,12 @@ assert :: (condition: Code<bool>, message := "") {
 
 ### Reporting like the compiler
 
-`compiler.report(kind, at, format, values...)` (`std/prelude/compiler.sd`) reports like the compiler does. The kind is
-`.error`, `.warning`, `.info` or `.hint`, and an error fails the build. It takes where, a format and its values, e.g
+`compiler.error`, `compiler.warning`, `compiler.info` and `compiler.hint` (`std/prelude/compiler.sd`) report like the
+compiler does. An error fails the build. Each takes where, a format and its values, e.g
 
 ```
 divide :: (a: Code<int>, b: Code<int>) -> int {
-    if b.text == "0" { compiler.report(.error, b, "% is divided by zero", a.text); }
+    if b.text == "0" { compiler.error(b, "% is divided by zero", a.text); }
     return (insertcode a) / (insertcode b);
 }
 
@@ -398,7 +398,7 @@ x := divide(n, 0);   // error: n is divided by zero, at the 0
   is a known part, e.g `b`, or `null` for the call. The format and its values are literals or what is known of a
   `Code`, e.g `b.op`, or a known part, which is its text. A warning, info or hint isn't a part of the program.
 * In `eval`, a report is at the `eval`, with the values that the eval worked out, e.g
-  `SIZE :: eval tableSize(-1);` where `tableSize` calls `compiler.report(.error, null, "a table can't have % rows", rows)`.
+  `SIZE :: eval tableSize(-1);` where `tableSize` calls `compiler.error(null, "a table can't have % rows", rows)`.
   The interpreter takes `compiler.reportInEval` in place of the program (`src/ir_interp.c`).
 * A program has no compiler to report to: a report that runs in it panics.
 
@@ -410,7 +410,7 @@ the function with the call is checked. The check gets the tree of the call and r
 ```
 positive :: (call: *ast.FunctionCall) {
     for arg in call.args {
-        if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "-" { compiler.report(.error, arg, "% isn't positive", arg.text); }
+        if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "-" { compiler.error(arg, "% isn't positive", arg.text); }
     }
 }
 
@@ -489,8 +489,8 @@ functionChecked :: (function: *ast.Function) {
 
 `fmt.checkFormat` is the check of `@fmt.FormatLike` functions, e.g `print`, `sprint`, `StringBuilder.add`, `errors.make`
 and `cliError`: when the format is a literal or a constant of one, its number of places (each `%`) must be the number of
-values. It was a special case of the compiler; now it is about 40 lines of `std/fmt/check.sd`. `compiler.report`
-isn't checked by it, as the prelude doesn't import `fmt`.
+values. It was a special case of the compiler; now it is about 40 lines of `std/fmt/check.sd`. `compiler.error` and the
+other reports aren't checked by it, as the prelude doesn't import `fmt`.
 
 What a check costs: exporting a function is about 4,000 instructions for each call of `print` in it (with the rest of
 its body), and running `checkFormat` on a call about 10,000. 3000 calls of `print` take about 5 ms more to check than

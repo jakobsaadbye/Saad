@@ -6,19 +6,19 @@ LINE :: "% and %";
 
 // The names of the arguments, the variadic parameter, the constant a format names and a spread
 expectLog :: (call: *ast.FunctionCall) {
-    if call.variadic != "args" { compiler.report(.error, call, "the variadic parameter is %", call.variadic); }
+    if call.variadic != "args" { compiler.error(call, "the variadic parameter is %", call.variadic); }
     for arg, i in call.args {
         name := call.names[i];
-        if i == 0 && name != "level" { compiler.report(.error, arg, "the first argument is %", name); }
+        if i == 0 && name != "level" { compiler.error(arg, "the first argument is %", name); }
         if name == "format" && arg.kind == .identifier {
             constant := (arg as *ast.Identifier).constant;
-            if constant == null || constant.text != "\"% and %\"" { compiler.report(.error, arg, "% isn't known", arg.text); }
+            if constant == null || constant.text != "\"% and %\"" { compiler.error(arg, "% isn't known", arg.text); }
         }
         if name == "args" && arg.kind == .unary {
             spread := arg as *ast.UnaryExpr;
-            if spread.op != "..." || spread.operand.text != "values" { compiler.report(.error, arg, "the spread is %", arg.text); }
+            if spread.op != "..." || spread.operand.text != "values" { compiler.error(arg, "the spread is %", arg.text); }
         }
-        if name == "newline" && (arg.kind != .literal || arg.type.kind != .bool) { compiler.report(.error, arg, "newline is %", arg.text); }
+        if name == "newline" && (arg.kind != .literal || arg.type.kind != .bool) { compiler.error(arg, "newline is %", arg.text); }
     }
 }
 
@@ -30,9 +30,9 @@ calls := 0;
 
 expectNumber :: (call: *ast.FunctionCall) {
     calls += 1;
-    if call.args[0].text != fmt.sprint("%", calls) { compiler.report(.error, call.args[0], "call % is given %", calls, call.args[0].text); }
+    if call.args[0].text != fmt.sprint("%", calls) { compiler.error(call.args[0], "call % is given %", calls, call.args[0].text); }
     call.args.add(null);   // The lists of the tree can grow, and it is made again for the next call
-    if call.args.count != 2 { compiler.report(.error, call, "the call has % arguments", call.args.count); }
+    if call.args.count != 2 { compiler.error(call, "the call has % arguments", call.args.count); }
 }
 
 @compiler.CheckCalls(expectNumber)

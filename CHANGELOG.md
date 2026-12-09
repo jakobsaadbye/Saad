@@ -41,8 +41,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `Code` can't be the type of a variable or returned
 * A method of a generic struct with a `Code` parameter, e.g `where :: (c: Code<(T) -> bool>)` of `Query<T>`, takes `T`
   from its receiver
-* `compiler.report(kind, at, format, values...)` (`std/prelude/compiler.sd`), with the kind `.error`, `.warning`, `.info`
-  or `.hint`, reports like the compiler: at a known part of a `Code`, e.g `compiler.report(.error, b, "% is divided by zero", a.text)`, while compiling a
+* `compiler.error`, `compiler.warning`, `compiler.info` and `compiler.hint` (`std/prelude/compiler.sd`) report like the
+  compiler: at a known part of a `Code`, e.g `compiler.error(b, "% is divided by zero", a.text)`, while compiling a
   function with `Code` parameters, or at the `eval` that runs them. An error fails the build
 * A local given what is known of a `Code` is known too, e.g `op := b.op;` and `isComparison := op == "==" || ...;`,
   and an `if` of it is folded. `for arg in call.args { ... }` of a known call puts its body in for each argument
@@ -50,7 +50,7 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `LINE :: "% of %";`
 * `@compiler.CheckCalls(check)`: an attribute of a function whose check runs while compiling, at each call of it, with the
   tree of the call (`*ast.FunctionCall`: its arguments, the parameter of each, the variadic parameter, and the value of
-  a constant argument). The check reports with `compiler.report`, at an argument or at the call. It runs
+  a constant argument). The check reports with `compiler.error` and the others, at an argument or at the call. It runs
   in the interpreter of `eval` and keeps its globals from one call to the next. The format check of `print`, `sprint`,
   `StringBuilder.add`, `errors.make` and `cliError` is such a check, `fmt.checkFormat` in `std/fmt/check.sd`, and the
   compiler's own is gone
