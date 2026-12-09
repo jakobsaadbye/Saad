@@ -109,8 +109,12 @@ The IR (`src/ir.h`) was made for this: it is the input of every backend, "later 
   of `i64` and one of `i32`), with their registers, constants and offsets worked out, so an operation doesn't look at
   the IR. A local whose address isn't taken is a register, a load and a store of it are none, a compare and its branch
   are one operation, and an address plus an offset is folded into the load. Each operation jumps to the next one's code
-  (labels as values; a `switch` with MSVC). The registers of a call are on a stack of the interpreter, and only its
-  locals are zeroed.
+  (labels as values; a `switch` with MSVC). The registers of a call are on a stack of the interpreter and aren't
+  zeroed: the IR writes a value before it reads it, as in a native frame.
+* Before that, small functions (up to 48 instructions) are put in where they are called, and a local that is written
+  once is forwarded to its loads, so `call.names[i]` is a few operations and not a call. A 16 byte local, e.g a string,
+  that is only used by its halves becomes two registers. An add with the check of overflow is one operation, a compare
+  of two strings is one, and only a jump back (a loop) counts the steps against the limit.
 * Fast enough for tables, code generation and the checks of calls; a JIT through the x64 backend is a later option, not
   a requirement.
 * A call of a C function is made by the compiler itself (no libffi): the integers and pointers go in their registers
@@ -493,10 +497,10 @@ values. It was a special case of the compiler; now it is about 40 lines of `std/
 other reports aren't checked by it, as the prelude doesn't import `fmt`.
 
 What a check costs: exporting a function is about 4,000 instructions for each call of `print` in it (with the rest of
-its body), and running `checkFormat` on a call about 10,000. 3000 calls of `print` take about 5 ms more to check than
-with no check, where the compiled check of the compiler took next to nothing. The calls in a check, e.g
-`call.names[i]` (`List.indexRef`), are most of what is left, so putting small functions in where they are called, or
-compiling the checks with the x64 backend, is the next step if checks get slow.
+its body), and running `checkFormat` on a call about 7,500. 3000 calls of `print` take about 3.5 ms more to check than
+with no check, where the compiled check of the compiler took next to nothing. Exporting the tree is now half of it, so
+writing the tree straight into the memory of the session, or compiling the checks with the x64 backend, is the next
+step if checks get slow.
 
 ## Use cases, step by step
 
