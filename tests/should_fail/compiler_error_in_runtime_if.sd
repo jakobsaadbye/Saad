@@ -1,7 +1,7 @@
-// expect-error: compiler.error is reported while compiling, but this one is in an if, a loop or a switch that runs in the program
+// expect-error: compiler.report is reported while compiling, but this one is in an if, a loop or a switch that runs in the program
 check :: (c: Code<int>) -> int {
     value := insertcode c;
-    if value > 3 { compiler.error(c, "too big"); }
+    if value > 3 { compiler.report(.error, c, "too big"); }
     return value;
 }
 

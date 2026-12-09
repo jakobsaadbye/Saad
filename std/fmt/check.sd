@@ -40,9 +40,9 @@ checkFormat :: (call: *ast.FunctionCall) {
     if places == 1 { placesWord = "place"; }
     valuesWord := "values are";
     if values == 1 { valuesWord = "value is"; }
-    compiler.error(format, "The format has % % for values, but % % given", places, placesWord, values, valuesWord);
-    if places < values { compiler.hint(null, "Each \\% is the place of the next value. A value without a place isn't written"); }
-    else               { compiler.hint(null, "Each \\% is the place of the next value. Write \\\\% for a \\% of the text"); }
+    compiler.report(.error, format, "The format has % % for values, but % % given", places, placesWord, values, valuesWord);
+    if places < values { compiler.report(.hint, null, "Each \\% is the place of the next value. A value without a place isn't written"); }
+    else               { compiler.report(.hint, null, "Each \\% is the place of the next value. Write \\\\% for a \\% of the text"); }
 }
 
 // The number of places of values in a format, each %, e.g 2 of "% has % moons". \% is a % of the text, not a place

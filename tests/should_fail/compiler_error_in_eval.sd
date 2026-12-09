@@ -1,6 +1,6 @@
 // expect-error: a table can't have -1 rows
 tableSize :: (rows: int) -> int {
-    if rows < 0 { compiler.error(null, "a table can't have % rows", rows); }
+    if rows < 0 { compiler.report(.error, null, "a table can't have % rows", rows); }
     return rows * 8;
 }
 

@@ -1,37 +1,30 @@
 namespace compiler;
 
-// Reports like the compiler does: an error, which fails the build, a warning, an info or a hint. Every file has them like
+// Reports like the compiler does: an error, which fails the build, a warning, an info or a hint. Every file has it like
 // the rest of the prelude, e.g
 //
 //     div :: (a: Code<int>, b: Code<int>) -> int {
-//         if b.text == "0" { compiler.error(b, "% divides by zero", a.text); }
+//         if b.text == "0" { compiler.report(.error, b, "% divides by zero", a.text); }
 //         return (insertcode a) / (insertcode b);
 //     }
 //
 // In a function with Code parameters, a report that is reached while compiling is reported then, at the part of the code
 // it is given (null: the call of the function), e.g in an if of what is known of a Code, or not in an if at all. Its
-// format and values must be known then: literals, and what is known of the Code, e.g b.text. Each % is the place of the
-// next value. In the check of a CheckCalls, it is reported at the part of the call it is given (null: the call), and in
-// eval at the eval, with the values worked out by them. A program has no compiler to report to: a report that runs in it
-// panics
-
-ReportKind :: enum { error, warning, info, hint }
-
-error   :: (at: *ast.Code, format: string, args: ...any) { report(.error, at, format, ...args); }
-warning :: (at: *ast.Code, format: string, args: ...any) { report(.warning, at, format, ...args); }
-info    :: (at: *ast.Code, format: string, args: ...any) { report(.info, at, format, ...args); }
-hint    :: (at: *ast.Code, format: string, args: ...any) { report(.hint, at, format, ...args); }
-
-@private
+// kind, format and values must be known then: literals, and what is known of the Code, e.g b.text. Each % is the place
+// of the next value. In the check of a CheckCalls, it is reported at the part of the call it is given (null: the call),
+// and in eval at the eval, with the values worked out by them. A program has no compiler to report to: a report that
+// runs in it panics
 report :: (kind: ReportKind, at: *ast.Code, format: string, args: ...any) {
     text := formatValues(format, ...args);
     reportInEval(kind as int, at, text.data, text.len);
 }
 
+ReportKind :: enum { error, warning, info, hint }
+
 // The compiler takes the report when it runs it, in eval or in the check of a CheckCalls
 @private
 reportInEval :: (kind: int, at: *ast.Code, data: *u8, count: i64) {
-    panic("compiler.error, warning, info and hint run while compiling, not in a program");
+    panic("compiler.report runs while compiling, not in a program");
 }
 
 // An attribute of a function whose check runs while compiling, at each call of it. It can be given to an attribute
@@ -44,7 +37,7 @@ reportInEval :: (kind: int, at: *ast.Code, data: *u8, count: i64) {
 //     @FormatLike
 //     print :: (format: string, args: ...any, newline := true) { ... }
 //
-// The check is given the tree of the call, and reports with compiler.error, warning, info and hint, at a part of it or at
+// The check is given the tree of the call, and reports with compiler.report, at a part of it or at
 // the call with null. It runs in the interpreter of eval, so it can do what an eval can, and it keeps its globals from
 // one call to the next. It doesn't change the call: the function is one function, compiled once. It is library code:
 // functionChecked runs it, for each call in a function once the function is checked
