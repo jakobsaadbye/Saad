@@ -54,6 +54,12 @@ What changed in each version of Saad: the language, the compiler, the standard l
   in the interpreter of `eval` and keeps its globals from one call to the next. The format check of `print`, `sprint`,
   `StringBuilder.add`, `errors.make` and `cliError` is such a check, `compiler.checkFormat` in
   `std/prelude/compiler.sd`, and the compiler's own is gone
+* `OnCall` is library code too: once a function is checked, the compiler exports its typed tree into the memory of the
+  interpreter and gives it to `compiler.functionChecked`, when it calls functions with attributes. The tree has the
+  body (`ast.Block` and `ast.Statement`, with `ast.AstKind` values `block` and `statement`), and `function.calls`, the
+  calls of functions with attributes, each with the attribute values of the function it calls (`call.attributes`).
+  `functionChecked` runs the checks of `OnCall`. The attributes of `compiler.sd` are for compiling: a generic function
+  can have them, and they aren't in `attributedFunctions()`
 * The interpreter of `eval` translates each function once into operations of its own: typed, with their registers and
   constants worked out, locals in registers, and a jump of their own to the next operation. A check of a call of
   `print` takes about 15,000 instructions, of which 10,000 are the interpreter (it took 76,000 before)

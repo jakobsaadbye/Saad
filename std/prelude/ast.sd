@@ -16,7 +16,7 @@ namespace ast;
 // An expression that has no node of its own yet is an Expr with its text, e.g a struct literal.
 // Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument
 
-AstKind :: enum { identifier, literal, binary, unary, call, expr, value, function, struct_literal }
+AstKind :: enum { identifier, literal, binary, unary, call, expr, value, function, struct_literal, block, statement }
 
 Code :: struct {
     kind: AstKind;
@@ -61,13 +61,15 @@ UnaryExpr :: struct {
 
 // callee(args...), e.g f(1) or xs.add(2), whose callee is the member xs.add. The args are the arguments as they are
 // written, in the order of the parameters, without the default values. names has the parameter of each, e.g "format",
-// and variadic is the variadic parameter of the function, e.g "args" of print(format: string, args: ...any), or empty
+// and variadic is the variadic parameter of the function, e.g "args" of print(format: string, args: ...any), or empty.
+// attributes are the values of the attributes of the function that is called, e.g its compiler.OnCall, while compiling
 FunctionCall :: struct {
     @embed head: Code;
-    callee:   *Code;
-    args:     [..]*Code;
-    names:    [..]string;
-    variadic: string;
+    callee:     *Code;
+    args:       [..]*Code;
+    names:      [..]string;
+    variadic:   string;
+    attributes: []any;
 }
 
 // In a lambda, a part that doesn't use the lambda's parameters, e.g minAge, or time.now().addDays(-7), of
@@ -78,13 +80,29 @@ Value :: struct {
     value: () -> any;
 }
 
-// A function: a lambda, e.g u => u.age >= minAge, with isLambda, or else a function defined with ::, by its name
+// A function: a lambda, e.g u => u.age >= minAge, with isLambda, or else a function defined with ::, by its name. A
+// function that compiler.functionChecked is given has its body as a Block, and calls has the calls in it of functions
+// with attributes, which are nodes of its body
 Function :: struct {
     @embed head: Code;
     name:     string;   // Empty for a lambda
     isLambda: bool;
     params:   [..]string;
-    body:     *Code;    // The expression of a short lambda, e.g u.age >= minAge
+    body:     *Code;    // The expression of a short lambda, e.g u.age >= minAge, or the Block of a function
+    calls:    [..]*FunctionCall;
+}
+
+// { statements }, e.g the body of a function
+Block :: struct {
+    @embed head: Code;
+    statements: [..]*Code;
+}
+
+// A statement that isn't an expression, e.g x := f(1), if, while, for or return, by its text. parts are its expressions
+// and blocks, in the order they are written, e.g the condition and the blocks of an if
+Statement :: struct {
+    @embed head: Code;
+    parts: [..]*Code;
 }
 
 // {names[0]: values[0], ...}, e.g {name: u.name}, in a lambda

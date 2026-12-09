@@ -56,13 +56,16 @@ typedef struct Interp {
     // compiler.error, warning, info and hint of the eval are reported at it, or at the node of a tree they are given
     Parser     *parser;
     Ast        *at;
+    Ast        *at_first;        // Where at was at first: compiler.reportAt(null) puts it back
     bool        reported_error;
     uint8_t    *stack;           // The frames of the calls, see interp_frame_allocate
     int64_t     stack_top;
     int64_t     stack_capacity;
-    uint8_t   **node_addresses;  // The nodes of the tree of a call that the check of an OnCall is given, and what they are of
+    uint8_t   **node_addresses;  // The nodes of the tree that compiler.functionChecked is given, and what they are of
     Ast       **node_asts;
     int         node_count;
+    int        *node_table;      // The index + 1 of each node, by its address: a hash table, linear probing
+    int         node_table_size;
 
     struct InterpCode **codes;   // Of each function, by its global, once it is translated (interp_translate)
     int         codes_capacity;
@@ -379,6 +382,7 @@ typedef enum InterpCallKind {
     CALL_POINTER,         // Through a pointer: what it points to is found when it is called
     CALL_C,
     CALL_REPORT,          // compiler.reportInEval
+    CALL_REPORT_AT,       // compiler.reportAt
     CALL_COMPARE_STRINGS,
     CALL_ASSERT,
     CALL_EXIT,
@@ -539,21 +543,41 @@ static IrGlobal *interp_function_at(Interp *I, uint8_t *address) {
     return NULL;
 }
 
-// compiler.reportInEval of std/prelude/compiler.sd, which the compiler takes in place of the program
-static bool interp_is_compiler_report(Interp *I, IrFunction *func) {
+// The code of the node of the tree at the address, or NULL
+static Ast *interp_node_ast(Interp *I, uint8_t *address) {
+    if (address == NULL || I->node_table_size == 0) return NULL;
+    uintptr_t mask = I->node_table_size - 1;
+    for (uintptr_t at = interp_block_hash((uintptr_t) address) & mask; I->node_table[at]; at = (at + 1) & mask) {
+        if (I->node_addresses[I->node_table[at] - 1] == address) return I->node_asts[I->node_table[at] - 1];
+    }
+    return NULL;
+}
+
+// A function of std/prelude/compiler.sd that the compiler takes in place of the program, e.g compiler.reportInEval
+static bool interp_is_compiler_function(Interp *I, IrFunction *func, const char *name) {
     if (func == NULL || I->parser == NULL || I->parser->compiler_file_path == NULL || func->source_file == NULL) return false;
-    if (func->source_name == NULL || strstr(func->source_name, "reportInEval") == NULL) return false;
+    if (func->source_name == NULL || strstr(func->source_name, name) == NULL) return false;
     return strcmp(func->source_file, I->parser->compiler_file_path) == 0 || strstr(func->source_file, "compiler.sd") != NULL;
+}
+
+static bool interp_is_compiler_report(Interp *I, IrFunction *func) {
+    return interp_is_compiler_function(I, func, "reportInEval");
+}
+
+// compiler.reportAt(at): where a report with null is, and an error of a check that fails: at a node of the tree, or
+// where it was at first
+static int64_t interp_report_at(Interp *I, int64_t *args) {
+    Ast *at = interp_node_ast(I, (uint8_t *) args[0]);
+    I->at = at ? at : I->at_first;
+    return 0;
 }
 
 // compiler.reportInEval(kind, at, data, count): at a node of the tree of the call, or at the eval or the call
 static int64_t interp_report(Interp *I, int64_t *args) {
     const char *labels[] = { LABEL_ERROR, LABEL_WARNING, LABEL_NOTE, LABEL_HINT };
     int64_t kind = args[0] >= 0 && args[0] < 4 ? args[0] : 0;
-    Ast *at = I->at;
-    for (int i = 0; args[1] && i < I->node_count; i++) {
-        if (I->node_addresses[i] == (uint8_t *) args[1]) at = I->node_asts[i];
-    }
+    Ast *at = interp_node_ast(I, (uint8_t *) args[1]);
+    if (at == NULL) at = I->at;
     report_error_ast(I->parser, labels[kind], at, "%.*s", (int) args[3], (const char *) args[2]);
     if (kind == 0) I->reported_error = true;
     return 0;
@@ -603,6 +627,8 @@ static int64_t interp_call_op(Interp *I, int64_t *regs, InterpCall *c) {
         return interp_run(I, c->code, args, c->arg_count);
     case CALL_REPORT:
         return interp_report(I, args);
+    case CALL_REPORT_AT:
+        return interp_report_at(I, args);
     case CALL_POINTER: {
         IrGlobal *global = interp_function_at(I, (uint8_t *) regs[c->callee]);
         if (global == NULL) interp_fail(I, "eval called a pointer that isn't a function");
@@ -1507,7 +1533,10 @@ static void interp_emit_inst(InterpTranslator *T, int b, int at, IrInst *inst) {
         } else {
             IrGlobal *global = T->I->module->globals.items[call->callee];
             c->global = call->callee;
-            if (global->kind == IR_GLOBAL_FUNCTION) c->kind = interp_is_compiler_report(T->I, global->function) && call->arg_count == 4 ? CALL_REPORT : CALL_FUNCTION;
+            if (global->kind == IR_GLOBAL_FUNCTION) {
+                c->kind = interp_is_compiler_report(T->I, global->function) && call->arg_count == 4 ? CALL_REPORT : CALL_FUNCTION;
+                if (c->kind == CALL_FUNCTION && call->arg_count == 1 && interp_is_compiler_function(T->I, global->function, "reportAt")) c->kind = CALL_REPORT_AT;
+            }
             else                                    c->kind = interp_c_kind(global->name);
         }
         op.code = OP_CALL;
@@ -2157,6 +2186,7 @@ static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_chec
     I->module = module;
     I->parser = parser;
     I->at     = (Ast *)thunk;
+    I->at_first = I->at;
     interp_place_globals(I);
 
     IrFunction *func = module->globals.items[thunk_global]->function;
@@ -2232,15 +2262,16 @@ static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_chec
 
 
 //
-// The checks of OnCall attributes (std/prelude/compiler.sd) run in a session of the interpreter that lasts as long as the
-// compiler: a check is lowered once, with what it uses, and its globals stay from one call to the next. The tree of each
-// call is copied into memory of the session, with its pointers set
+// compiler.functionChecked (std/prelude/compiler.sd), e.g with the checks of OnCall attributes, runs in a session of the
+// interpreter that lasts as long as the compiler: what it uses is lowered once, and its globals stay from one function
+// to the next. The tree of each function is copied into memory of the session, with its pointers set
 //
 
 void     *lower_session_new(Parser *parser, AstFunctionDefn *runner, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *runner_global, int *thrown_offset, int *run_data_allocator_global);
 IrModule *lower_session_module(void *session);
 int       lower_session_function(void *session, AstFunctionDefn *func);
 int       lower_session_type_info(void *session, Type *type);
+int       lower_session_attributes(void *session, AstIdentifier *ident);
 
 typedef struct InterpSession {
     Parser   *parser;
@@ -2252,7 +2283,7 @@ typedef struct InterpSession {
     uint8_t   run_data_allocator[16];
     bool      has_run_data_allocator;
 
-    IrArray(struct { AstFunctionDefn *check; int global; }) checks;   // The global of each check, once it is lowered
+    IrArray(struct { AstIdentifier *function; uint8_t *address; }) attributes;   // The attribute values of each function, once lowered
     void    **type_keys;      // The address of the descriptor of each type: a hash table, linear probing
     uint8_t **type_addresses;
     int       type_capacity;
@@ -2271,12 +2302,14 @@ static void interp_session_place(InterpSession *S) {
 }
 
 static InterpSession *interp_session_get(Parser *parser, AstFunctionDefn *runner, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, Ast *at) {
+    static Parser *failed;   // The runner couldn't be lowered for it, which is reported once
     if (interp_session && interp_session->parser == parser) return interp_session;
+    if (failed == parser) return NULL;
     InterpSession *volatile S = calloc(1, sizeof(InterpSession));
     S->parser = parser;
     int run_data_global = -1;
     S->lowering = lower_session_new(parser, runner, ensure_checked, context, &S->runner_global, &S->thrown_offset, &run_data_global);
-    if (S->lowering == NULL) return NULL;
+    if (S->lowering == NULL) { failed = parser; return NULL; }
     S->I = calloc(1, sizeof(Interp));
     S->I->module = lower_session_module(S->lowering);
     S->I->parser = parser;
@@ -2296,17 +2329,18 @@ static InterpSession *interp_session_get(Parser *parser, AstFunctionDefn *runner
     return S;
 }
 
-// The global of the check in the session, lowered the first time. -1 when it can't be lowered, which is reported
-static int interp_session_check(InterpSession *S, AstFunctionDefn *check) {
-    for (int i = 0; i < S->checks.count; i++) {
-        if (S->checks.items[i].check == check) return S->checks.items[i].global;
+// The address of the attribute values of the function in the session (an array of any), lowered the first time. NULL
+// when they can't be lowered, which is reported
+static uint8_t *interp_session_attributes(InterpSession *S, AstIdentifier *function) {
+    for (int i = 0; i < S->attributes.count; i++) {
+        if (S->attributes.items[i].function == function) return S->attributes.items[i].address;
     }
-    int global = lower_session_function(S->lowering, check);
-    if (global < 0) return -1;
+    int global = lower_session_attributes(S->lowering, function);
+    if (global < 0) return NULL;
     interp_session_place(S);
-    typeof(*S->checks.items) entry = { check, global };
-    ir_array_push(S->checks, entry);
-    return global;
+    typeof(*S->attributes.items) entry = { function, S->I->addresses[global] };
+    ir_array_push(S->attributes, entry);
+    return entry.address;
 }
 
 // The address of the descriptor of the type in the session, lowered the first time. NULL when it can't be lowered
@@ -2358,34 +2392,31 @@ static uint8_t *interp_session_memory(InterpSession *S, int64_t size) {
     return memory;
 }
 
-// Runs the check of the OnCall attribute of a function for a call: runner(check, tree). The tree is one blob, whose
-// pointers are its relocations: into the blob, or to the descriptor of a type. allocators are the offsets of the
-// Allocators of the lists of the tree, and node_offsets those of its nodes, which reports point at (node_asts). False when
-// the check reports an error or fails, which is reported
-// The checks that couldn't be lowered, e.g as they have errors: reported at their first call, and not again at the next
-static struct { Parser *parser; IrArray(AstFunctionDefn *) checks; } interp_failed_checks;
+// The name of the function that is called at the code, for a message, e.g of a check of it that failed
+static const char *interp_called_name(Ast *at) {
+    if (!at || at->kind != AST_FUNCTION_CALL) return NULL;
+    AstFunctionDefn *func = ((AstFunctionCall *) at)->func_defn;
+    return func && func->identifier ? func->identifier->name : NULL;
+}
 
-bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context,
-                 uint8_t *tree, int64_t tree_size, RunReloc *relocs, int reloc_count, int *allocators, int allocator_count,
-                 int *node_offsets, Ast **node_asts, int node_count, Ast *at, const char *function_name) {
-    if (interp_failed_checks.parser != parser) {
-        interp_failed_checks.parser = parser;
-        interp_failed_checks.checks.count = 0;
-    }
-    for (int i = 0; i < interp_failed_checks.checks.count; i++) {
-        if (interp_failed_checks.checks.items[i] == check) return false;
+// The functions whose attribute values couldn't be lowered, e.g as a check of them has errors: reported once. A call of
+// them gets no attributes after that
+static struct { Parser *parser; IrArray(AstIdentifier *) functions; } interp_failed_attributes;
+
+// Runs runner(tree): compiler.functionChecked with the tree of a function. The tree is one blob, whose pointers are its
+// relocations: into the blob, to the descriptor of a type, or to the attribute values of a function. allocators are the
+// offsets of the Allocators of the lists of the tree, and node_offsets those of its nodes, which reports point at
+// (node_asts). False when a check reports an error or fails, which is reported
+bool run_function_checked(Parser *parser, AstFunctionDefn *runner, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context,
+                          uint8_t *tree, int64_t tree_size, RunReloc *relocs, int reloc_count, int *allocators, int allocator_count,
+                          int *node_offsets, Ast **node_asts, int node_count, Ast *at) {
+    if (interp_failed_attributes.parser != parser) {
+        interp_failed_attributes.parser = parser;
+        interp_failed_attributes.functions.count = 0;
     }
     InterpSession *S = interp_session_get(parser, runner, ensure_checked, context, at);
     if (S == NULL) return false;
     Interp *I = S->I;
-
-    int check_global = interp_session_check(S, check);
-    if (check_global < 0) {
-        // Reported. The module may be half lowered, so a new session is made
-        ir_array_push(interp_failed_checks.checks, check);
-        interp_session = NULL;
-        return false;
-    }
 
     uint8_t *base = interp_session_memory(S, tree_size);
     memcpy(base, tree, tree_size);
@@ -2398,6 +2429,19 @@ bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check
             target = interp_session_type_info(S, reloc.source);
             if (target == NULL) { interp_session = NULL; return false; }
             target += reloc.addend;
+        } else if (reloc.kind == IR_SOURCE_ATTRIBUTES) {
+            bool failed = false;
+            for (int j = 0; j < interp_failed_attributes.functions.count; j++) {
+                if (interp_failed_attributes.functions.items[j] == reloc.source) failed = true;
+            }
+            if (!failed) target = interp_session_attributes(S, reloc.source);
+            if (target == NULL && !failed) {
+                // Reported. The module may be half lowered, so a new session is made
+                ir_array_push(interp_failed_attributes.functions, (AstIdentifier *) reloc.source);
+                interp_session = NULL;
+                return false;
+            }
+            if (target == NULL) memset(base + reloc.offset + 8, 0, 8);   // No attributes
         }
         memcpy(base + reloc.offset, &target, 8);
     }
@@ -2407,12 +2451,23 @@ bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check
     uint8_t *small[64];
     uint8_t **node_addresses = node_count <= 64 ? small : malloc(node_count * sizeof(uint8_t *));
     for (int i = 0; i < node_count; i++) node_addresses[i] = base + node_offsets[i];
+    int table_size = 16;
+    while (table_size < node_count * 2) table_size *= 2;
+    int *node_table = calloc(table_size, sizeof(int));
+    for (int i = 0; i < node_count; i++) {
+        uintptr_t mask = table_size - 1, slot = interp_block_hash((uintptr_t) node_addresses[i]) & mask;
+        while (node_table[slot]) slot = (slot + 1) & mask;
+        node_table[slot] = i + 1;
+    }
+    I->node_table      = node_table;
+    I->node_table_size = table_size;
 
     I->steps          = 0;
     I->depth          = 0;
     I->stack_top      = 0;
     I->current        = NULL;
     I->at             = at;
+    I->at_first       = at;
     I->reported_error = false;
     I->node_addresses = node_addresses;
     I->node_asts      = node_asts;
@@ -2421,14 +2476,16 @@ bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check
     IrFunction *func = I->module->globals.items[S->runner_global]->function;
     volatile bool ok = true;
     if (setjmp(I->on_error)) {
-        report_error_ast(parser, LABEL_ERROR, at, "The check of '%s' failed: %s", function_name, I->error);
+        const char *name = interp_called_name(I->at);
+        if (name) report_error_ast(parser, LABEL_ERROR, I->at, "The check of '%s' failed: %s", name, I->error);
+        else      report_error_ast(parser, LABEL_ERROR, I->at, "A check failed: %s", I->error);
         if (I->current && I->current->source_file) {
             report_error_ast(parser, LABEL_NOTE, NULL, "It was running %s, at %s:%d", I->current->source_name ? I->current->source_name : I->current->name, I->current->source_file, I->line);
         }
         ok = false;
     } else {
-        int64_t args[2] = { (int64_t) I->addresses[check_global], (int64_t) base };
-        int64_t thrown = interp_call(I, func, args, 2);
+        int64_t args[1] = { (int64_t) base };
+        int64_t thrown = interp_call(I, func, args, 1);
         if (thrown != 0) {
             const char *text = NULL;
             int64_t     count = 0;
@@ -2436,8 +2493,12 @@ bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check
                 uint8_t *err = *(uint8_t **)((uint8_t *) I->thread_block + S->thrown_offset);
                 if (err) { text = *(const char **) err; count = *(int64_t *)(err + 8); }
             }
-            if (text && count > 0) report_error_ast(parser, LABEL_ERROR, at, "The check of '%s' threw an error: %.*s", function_name, (int) count, text);
-            else                   report_error_ast(parser, LABEL_ERROR, at, "The check of '%s' threw an error", function_name);
+            const char *name = interp_called_name(I->at);
+            StringBuilder sb = sb_init(64);
+            if (name) sb_append(&sb, "The check of '%s' threw an error", name);
+            else      sb_append(&sb, "A check threw an error");
+            if (text && count > 0) report_error_ast(parser, LABEL_ERROR, I->at, "%s: %.*s", sb_to_string(&sb), (int) count, text);
+            else                   report_error_ast(parser, LABEL_ERROR, I->at, "%s", sb_to_string(&sb));
             ok = false;
         }
         if (I->reported_error) ok = false;
@@ -2445,6 +2506,9 @@ bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check
     I->node_addresses = NULL;
     I->node_asts      = NULL;
     I->node_count     = 0;
+    I->node_table      = NULL;
+    I->node_table_size = 0;
+    free(node_table);
     if (node_addresses != small) free(node_addresses);
     return ok;
 }
