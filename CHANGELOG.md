@@ -47,6 +47,15 @@ What changed in each version of Saad: the language, the compiler, the standard l
   and an `if` of it is folded. `for arg in call.args { ... }` of a known call puts its body in for each argument
 * The format of `print` and the others is checked against the number of values also when it is a constant, e.g
   `LINE :: "% of %";`
+* `@compiler.OnCall(check)`: an attribute of a function whose check runs while compiling, at each call of it, with the
+  tree of the call (`*ast.FunctionCall`: its arguments, the parameter of each, the variadic parameter, and the value of
+  a constant argument). The check reports with `compiler.error` and the others, at an argument or at the call. It runs
+  in the interpreter of `eval` and keeps its globals from one call to the next. The format check of `print`, `sprint`,
+  `StringBuilder.add`, `errors.make` and `cliError` is such a check, `compiler.checkFormat` in
+  `std/prelude/compiler.sd`, and the compiler's own is gone
+* The interpreter of `eval` translates each function once into operations of its own: typed, with their registers and
+  constants worked out, locals in registers, and a jump of their own to the next operation. A check of a call of
+  `print` takes about 15,000 instructions, of which 10,000 are the interpreter (it took 76,000 before)
 * The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
   without its type on one side takes the type of the other
 

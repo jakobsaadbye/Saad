@@ -1,0 +1,14 @@
+// A check with errors is reported once, not at each call
+// expect-error: eval calls broken, which has errors
+
+broken :: (call: *ast.FunctionCall) {
+    n: int = call.text;
+}
+
+@compiler.OnCall(broken)
+f :: (a: int) {}
+
+main :: () {
+    f(1);
+    f(2);
+}

@@ -63,6 +63,13 @@ typedef struct Interp {
     uint8_t   **node_addresses;  // The nodes of the tree of a call that the check of an OnCall is given, and what they are of
     Ast       **node_asts;
     int         node_count;
+
+    struct InterpCode **codes;   // Of each function, by its global, once it is translated (interp_translate)
+    int         codes_capacity;
+    uintptr_t  *function_keys;   // The functions by their addresses (interp_function_add)
+    int        *function_globals;
+    int         function_capacity;
+    int         function_count;
 } Interp;
 
 typedef struct InterpBlock {
@@ -112,20 +119,6 @@ static double interp_get_float(IrType type, int64_t bits) {
 static int64_t interp_make_float(IrType type, double value) {
     if (type == IR_F32) { float f = (float) value; uint32_t b; memcpy(&b, &f, 4); return b; }
     int64_t bits; memcpy(&bits, &value, 8); return bits;
-}
-
-static int64_t interp_load_value(IrType type, const uint8_t *at) {
-    switch (type) {
-    case IR_I8:  return *(const int8_t *) at;
-    case IR_I16: { int16_t v; memcpy(&v, at, 2); return v; }
-    case IR_I32: { int32_t v; memcpy(&v, at, 4); return v; }
-    case IR_F32: { uint32_t v; memcpy(&v, at, 4); return v; }
-    default:     { int64_t v; memcpy(&v, at, 8); return v; }
-    }
-}
-
-static void interp_store_value(IrType type, uint8_t *at, int64_t value) {
-    memcpy(at, &value, ir_type_size(type));   // Little endian: the low bytes
 }
 
 //
@@ -317,25 +310,6 @@ static InterpVariadicFunction as_function_variadic(void *p) { InterpVariadicFunc
 // in theirs, each in order, so one signature of 6 integers and 8 doubles fits every function of up to that many
 static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call, int64_t *args, IrType *arg_types) {
     const char *name = global->name;
-    if (strcmp(name, "runtime_compare_strings") == 0) return interp_compare_strings((uint8_t *) args[0], (uint8_t *) args[1]);
-    if (strcmp(name, "runtime_builtin_assert") == 0) {
-        if ((args[0] & 0xff) == 0) interp_fail(I, "An assert failed in eval, at line %lld", (long long) args[2]);
-        return 0;
-    }
-    if (strcmp(name, "exit") == 0 || strcmp(name, "_exit") == 0 || strcmp(name, "ExitProcess") == 0) {
-        interp_fail(I, "eval ended the program with exit(%lld)", (long long) args[0]);
-    }
-    if (strcmp(name, "abort") == 0) interp_fail(I, "eval aborted");
-
-    // The key of the @threadLocal blocks (std/prelude/thread_blocks.sd): an eval has one thread, so one block
-    if (strcmp(name, "pthread_key_create") == 0) { if (args[0]) *(uint32_t *) args[0] = 1; return 0; }
-    if (strcmp(name, "FlsAlloc") == 0)           return 1;
-    if (strcmp(name, "pthread_getspecific") == 0 || strcmp(name, "FlsGetValue") == 0) return (int64_t) I->thread_block;
-    if (strcmp(name, "pthread_setspecific") == 0 || strcmp(name, "FlsSetValue") == 0) {
-        I->thread_block = (void *) args[1];
-        return strcmp(name, "FlsSetValue") == 0 ? 1 : 0;
-    }
-
     void *address = I->addresses[global->index];
     if (address == NULL) {
         if (global->library) interp_fail(I, "eval can't find the C function '%s' in the library '%s'", name, global->library);
@@ -388,28 +362,181 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
 //
 // Functions of the program
 //
+// Each is translated the first time it is called into a compact form, InterpCode, which interp_run goes through. The
+// operands of an operation are resolved to registers, its width is part of its code, and a constant operand is in it.
+// The translation also makes the IR shorter to run (interp_translate):
+//
+//   * A slot whose address isn't taken, e.g a variable of a number, a bool or a pointer, is a register.
+//   * A constant operand is an immediate. A sign extension, a multiplication by 1 or an addition of 0 is nothing, as a
+//     register is kept sign extended. An operation whose value isn't used is left out.
+//   * A comparison and the branch on it are one operation, and so is the check that a value fits its width.
+//
+// The steps are counted when it jumps (each the operations of the block it goes to), so a loop that doesn't end is caught
+//
 
-static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_count);
+typedef enum InterpCallKind {
+    CALL_FUNCTION,        // Of the program
+    CALL_POINTER,         // Through a pointer: what it points to is found when it is called
+    CALL_C,
+    CALL_REPORT,          // compiler.reportInEval
+    CALL_COMPARE_STRINGS,
+    CALL_ASSERT,
+    CALL_EXIT,
+    CALL_ABORT,
+    CALL_KEY_CREATE,      // pthread_key_create
+    CALL_FLS_ALLOC,
+    CALL_GET_SPECIFIC,    // pthread_getspecific, FlsGetValue
+    CALL_SET_SPECIFIC,    // pthread_setspecific
+    CALL_FLS_SET,
+    CALL_TOO_MANY,        // More than 64 arguments
+} InterpCallKind;
 
-// The global of a function by its address, for a call through a pointer
-static IrGlobal *interp_function_at(Interp *I, uint8_t *address) {
-    for (int i = 0; i < I->module->globals.count; i++) {
-        if (I->addresses[i] == address) return I->module->globals.items[i];
+typedef struct InterpCode InterpCode;
+
+typedef struct InterpCall {
+    InterpCallKind kind;
+    int         global;     // The function, for a direct call
+    int         callee;     // The register of the pointer, for a call through one
+    int         arg_count;
+    int        *args;       // Registers, or -1 for a constant in values
+    int64_t    *values;
+    IrType     *types;
+    IrCall     *call;
+    InterpCode *code;       // Of the function, once it is translated
+} InterpCall;
+
+// The operations, as an X macro, so the loop can have a label of each (interp_run):
+//   * OP_DEAD is left out when the code is made compact.
+//   * dst = [base + imm]: R of the register a (null checked), F of the frame, A no base (imm is the address), X of a + b
+//     (null checked). [base + imm] = b stores the same way.
+//   * Integers: _64 of i64 and pointers, _32 of i32, _N of i8 and i16 (type). I takes imm in place of b.
+//   * The comparisons are in the order of IrCmp from IR_CMP_EQ.
+//   * OP_GENERIC is the rest, by irop: division, shifts, floats and their conversions.
+//   * A branch goes to target, or to target2 when its condition doesn't hold. OP_BRANGE: imm <= a <= imm2.
+#define INTERP_OPCODES(X) \
+    X(OP_DEAD) X(OP_CONST) X(OP_COPY) X(OP_FRAME) X(OP_FAIL_GLOBAL) X(OP_NO_END) \
+    X(OP_LD8_R) X(OP_LD16_R) X(OP_LD32_R) X(OP_LD64_R) X(OP_LDF32_R) \
+    X(OP_LD8_F) X(OP_LD16_F) X(OP_LD32_F) X(OP_LD64_F) X(OP_LDF32_F) \
+    X(OP_LD8_A) X(OP_LD16_A) X(OP_LD32_A) X(OP_LD64_A) X(OP_LDF32_A) \
+    X(OP_LD8_X) X(OP_LD16_X) X(OP_LD32_X) X(OP_LD64_X) X(OP_LDF32_X) \
+    X(OP_ST8_R) X(OP_ST16_R) X(OP_ST32_R) X(OP_ST64_R) \
+    X(OP_ST8_F) X(OP_ST16_F) X(OP_ST32_F) X(OP_ST64_F) \
+    X(OP_ST8_A) X(OP_ST16_A) X(OP_ST32_A) X(OP_ST64_A) \
+    X(OP_MEMCPY) X(OP_MEMSET) \
+    X(OP_ADD_64) X(OP_ADD_32) X(OP_ADD_N) X(OP_ADDI_64) X(OP_ADDI_32) X(OP_ADDI_N) \
+    X(OP_SUB_64) X(OP_SUB_32) X(OP_SUB_N) \
+    X(OP_MUL_64) X(OP_MUL_32) X(OP_MUL_N) X(OP_MULI_64) X(OP_MULI_32) X(OP_MULI_N) \
+    X(OP_AND) X(OP_ANDI) X(OP_OR) X(OP_ORI) X(OP_XOR) X(OP_XORI) \
+    X(OP_ZEXT8) X(OP_ZEXT16) X(OP_ZEXT32) X(OP_TRUNC8) X(OP_TRUNC16) X(OP_TRUNC32) \
+    X(OP_EQ) X(OP_NE) X(OP_SLT) X(OP_SLE) X(OP_SGT) X(OP_SGE) X(OP_ULT) X(OP_ULE) X(OP_UGT) X(OP_UGE) \
+    X(OP_EQI) X(OP_NEI) X(OP_SLTI) X(OP_SLEI) X(OP_SGTI) X(OP_SGEI) X(OP_ULTI) X(OP_ULEI) X(OP_UGTI) X(OP_UGEI) \
+    X(OP_GENERIC) X(OP_CALL) \
+    X(OP_JMP) X(OP_BR) \
+    X(OP_BEQ) X(OP_BNE) X(OP_BSLT) X(OP_BSLE) X(OP_BSGT) X(OP_BSGE) X(OP_BULT) X(OP_BULE) X(OP_BUGT) X(OP_BUGE) \
+    X(OP_BEQI) X(OP_BNEI) X(OP_BSLTI) X(OP_BSLEI) X(OP_BSGTI) X(OP_BSGEI) X(OP_BULTI) X(OP_BULEI) X(OP_BUGTI) X(OP_BUGEI) \
+    X(OP_BRANGE) X(OP_RET)
+
+typedef enum InterpOpCode {
+#define INTERP_OPCODE_ENUM(name) name,
+    INTERP_OPCODES(INTERP_OPCODE_ENUM)
+#undef INTERP_OPCODE_ENUM
+    OP_COUNT
+} InterpOpCode;
+
+typedef struct InterpOp {
+    uint16_t    code;
+    uint8_t     type;       // IrType of _N and OP_GENERIC
+    uint8_t     src_type;   // OP_GENERIC: the type of a
+    uint8_t     irop;       // OP_GENERIC: the IrOp
+    uint8_t     cmp;        // OP_GENERIC: the IrCmp
+    int32_t     dst, a, b;  // Registers, or -1
+    int32_t     line;
+    int32_t     target, target2;  // Of a branch: operations
+    int32_t     steps, steps2;    // The operations of the blocks they start
+    int64_t     imm, imm2;
+    InterpCall *call;
+} InterpOp;
+
+struct InterpCode {
+    IrFunction *func;
+    InterpOp   *ops;
+    int         op_count;
+    int         frame_size;   // Bytes: the registers, then the slots from slot_base
+    int         slot_base;
+    int         zero_from;    // The registers of slots and the slots are zeroed: a vreg is written before it is read
+};
+
+static int64_t interp_run(Interp *I, InterpCode *code, int64_t *args, int arg_count);
+static InterpCode *interp_translate(Interp *I, IrFunction *func);
+
+static InterpCode *interp_code_of(Interp *I, int global) {
+    if (global >= I->codes_capacity) {
+        int capacity = I->codes_capacity ? I->codes_capacity * 2 : 256;
+        while (capacity <= global) capacity *= 2;
+        I->codes = realloc(I->codes, capacity * sizeof(InterpCode *));
+        memset(I->codes + I->codes_capacity, 0, (capacity - I->codes_capacity) * sizeof(InterpCode *));
+        I->codes_capacity = capacity;
     }
-    return NULL;
+    if (I->codes[global] == NULL) I->codes[global] = interp_translate(I, I->module->globals.items[global]->function);
+    return I->codes[global];
 }
 
-static uint8_t *interp_address_of(Interp *I, int64_t *regs, uint8_t **slots, IrAddr addr) {
-    switch (addr.kind) {
-    case IR_ADDR_VREG:   return (uint8_t *) regs[addr.base] + addr.offset;
-    case IR_ADDR_SLOT:   return slots[addr.base] + addr.offset;
-    case IR_ADDR_GLOBAL: {
-        uint8_t *base = I->addresses[addr.base];
-        if (base == NULL) interp_fail(I, "eval uses '%s', which isn't in the compiler", I->module->globals.items[addr.base]->name);
-        return base + addr.offset;
+static void interp_free_codes(Interp *I) {
+    for (int i = 0; i < I->codes_capacity; i++) {
+        InterpCode *code = I->codes[i];
+        if (code == NULL) continue;
+        for (int k = 0; k < code->op_count; k++) {
+            InterpCall *call = code->ops[k].call;
+            if (call) { free(call->args); free(call->values); free(call->types); free(call); }
+        }
+        free(code->ops);
+        free(code);
     }
-    default: interp_fail(I, "Compiler Error: an address without a kind in eval");
+    free(I->codes);
+    I->codes = NULL;
+    I->codes_capacity = 0;
+}
+
+static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_count) {
+    return interp_run(I, interp_code_of(I, func->global), args, arg_count);
+}
+
+// The functions by their addresses, for a call through a pointer: a hash table of their globals, linear probing. A C
+// function is in it too, by the address of its code
+static void interp_function_add(Interp *I, uint8_t *address, int global) {
+    if (address == NULL) return;
+    if ((I->function_count + 1) * 2 > I->function_capacity) {
+        int        old_capacity = I->function_capacity;
+        uintptr_t *old_keys     = I->function_keys;
+        int       *old_globals  = I->function_globals;
+        I->function_capacity = old_capacity ? old_capacity * 2 : 256;
+        I->function_keys     = calloc(I->function_capacity, sizeof(uintptr_t));
+        I->function_globals  = calloc(I->function_capacity, sizeof(int));
+        I->function_count    = 0;
+        for (int i = 0; i < old_capacity; i++) {
+            if (old_keys[i]) interp_function_add(I, (uint8_t *) old_keys[i], old_globals[i]);
+        }
+        free(old_keys);
+        free(old_globals);
     }
+    uintptr_t mask = I->function_capacity - 1;
+    uintptr_t at = interp_block_hash((uintptr_t) address) & mask;
+    while (I->function_keys[at]) {
+        if (I->function_keys[at] == (uintptr_t) address) return;   // The first global with the address keeps it
+        at = (at + 1) & mask;
+    }
+    I->function_keys[at]    = (uintptr_t) address;
+    I->function_globals[at] = global;
+    I->function_count += 1;
+}
+
+static IrGlobal *interp_function_at(Interp *I, uint8_t *address) {
+    if (I->function_capacity == 0 || address == NULL) return NULL;
+    uintptr_t mask = I->function_capacity - 1;
+    for (uintptr_t at = interp_block_hash((uintptr_t) address) & mask; I->function_keys[at]; at = (at + 1) & mask) {
+        if (I->function_keys[at] == (uintptr_t) address) return I->module->globals.items[I->function_globals[at]];
+    }
+    return NULL;
 }
 
 // compiler.reportInEval of std/prelude/compiler.sd, which the compiler takes in place of the program
@@ -419,50 +546,89 @@ static bool interp_is_compiler_report(Interp *I, IrFunction *func) {
     return strcmp(func->source_file, I->parser->compiler_file_path) == 0 || strstr(func->source_file, "compiler.sd") != NULL;
 }
 
-static int64_t interp_call_instruction(Interp *I, IrFunction *func, int64_t *regs, IrCall *call) {
-    int64_t args[64];
-    IrType  types[64];
-    if (call->arg_count > 64) interp_fail(I, "eval can't make a call with more than 64 arguments");
-    for (int i = 0; i < call->arg_count; i++) {
-        args[i]  = regs[call->args[i]];
-        types[i] = ir_vreg_type(func, call->args[i]);
+// compiler.reportInEval(kind, at, data, count): at a node of the tree of the call, or at the eval or the call
+static int64_t interp_report(Interp *I, int64_t *args) {
+    const char *labels[] = { LABEL_ERROR, LABEL_WARNING, LABEL_NOTE, LABEL_HINT };
+    int64_t kind = args[0] >= 0 && args[0] < 4 ? args[0] : 0;
+    Ast *at = I->at;
+    for (int i = 0; args[1] && i < I->node_count; i++) {
+        if (I->node_addresses[i] == (uint8_t *) args[1]) at = I->node_asts[i];
     }
-
-    IrGlobal *global = NULL;
-    if (call->callee_kind == IR_CALLEE_DIRECT) {
-        global = I->module->globals.items[call->callee];
-    } else {
-        global = interp_function_at(I, (uint8_t *) regs[call->callee]);
-        if (global == NULL) interp_fail(I, "eval called a pointer that isn't a function");
-    }
-    if (global->kind == IR_GLOBAL_FUNCTION && interp_is_compiler_report(I, global->function) && call->arg_count == 4) {
-        // compiler.reportInEval(kind, at, data, count): at a node of the tree of the call, or at the eval or the call
-        const char *labels[] = { LABEL_ERROR, LABEL_WARNING, LABEL_NOTE, LABEL_HINT };
-        int64_t kind = args[0] >= 0 && args[0] < 4 ? args[0] : 0;
-        Ast *at = I->at;
-        for (int i = 0; args[1] && i < I->node_count; i++) {
-            if (I->node_addresses[i] == (uint8_t *) args[1]) at = I->node_asts[i];
-        }
-        report_error_ast(I->parser, labels[kind], at, "%.*s", (int) args[3], (const char *) args[2]);
-        if (kind == 0) I->reported_error = true;
-        return 0;
-    }
-    if (global->kind == IR_GLOBAL_FUNCTION) return interp_call(I, global->function, args, call->arg_count);
-    return interp_call_c_function(I, global, call, args, types);
+    report_error_ast(I->parser, labels[kind], at, "%.*s", (int) args[3], (const char *) args[2]);
+    if (kind == 0) I->reported_error = true;
+    return 0;
 }
 
-// Zeroed memory for the frame of a call, on the stack of the interpreter, which is given back when the call returns. On
-// the heap when the stack is full
-static void *interp_frame_allocate(Interp *I, int64_t size, bool *heap) {
+static InterpCallKind interp_c_kind(const char *name) {
+    if (strcmp(name, "runtime_compare_strings") == 0) return CALL_COMPARE_STRINGS;
+    if (strcmp(name, "runtime_builtin_assert") == 0)  return CALL_ASSERT;
+    if (strcmp(name, "exit") == 0 || strcmp(name, "_exit") == 0 || strcmp(name, "ExitProcess") == 0) return CALL_EXIT;
+    if (strcmp(name, "abort") == 0)               return CALL_ABORT;
+    // The key of the @threadLocal blocks (std/prelude/thread_blocks.sd): an eval has one thread, so one block
+    if (strcmp(name, "pthread_key_create") == 0)  return CALL_KEY_CREATE;
+    if (strcmp(name, "FlsAlloc") == 0)            return CALL_FLS_ALLOC;
+    if (strcmp(name, "pthread_getspecific") == 0 || strcmp(name, "FlsGetValue") == 0) return CALL_GET_SPECIFIC;
+    if (strcmp(name, "pthread_setspecific") == 0) return CALL_SET_SPECIFIC;
+    if (strcmp(name, "FlsSetValue") == 0)         return CALL_FLS_SET;
+    return CALL_C;
+}
+
+static int64_t interp_call_c(Interp *I, InterpCallKind kind, IrGlobal *global, InterpCall *c, int64_t *args) {
+    switch (kind) {
+    case CALL_COMPARE_STRINGS: return interp_compare_strings((uint8_t *) args[0], (uint8_t *) args[1]);
+    case CALL_ASSERT:
+        if ((args[0] & 0xff) == 0) interp_fail(I, "An assert failed in eval, at line %lld", (long long) args[2]);
+        return 0;
+    case CALL_EXIT:         interp_fail(I, "eval ended the program with exit(%lld)", (long long) args[0]);
+    case CALL_ABORT:        interp_fail(I, "eval aborted");
+    case CALL_KEY_CREATE:   if (args[0]) *(uint32_t *) args[0] = 1; return 0;
+    case CALL_FLS_ALLOC:    return 1;
+    case CALL_GET_SPECIFIC: return (int64_t) I->thread_block;
+    case CALL_SET_SPECIFIC: I->thread_block = (void *) args[1]; return 0;
+    case CALL_FLS_SET:      I->thread_block = (void *) args[1]; return 1;
+    default:                return interp_call_c_function(I, global, c->call, args, c->types);
+    }
+}
+
+#ifdef __GNUC__
+__attribute__((noinline))
+#endif
+static int64_t interp_call_op(Interp *I, int64_t *regs, InterpCall *c) {
+    int64_t args[64];
+    if (c->kind == CALL_TOO_MANY) interp_fail(I, "eval can't make a call with more than 64 arguments");
+    for (int i = 0; i < c->arg_count; i++) args[i] = c->args[i] >= 0 ? regs[c->args[i]] : c->values[i];
+    switch (c->kind) {
+    case CALL_FUNCTION:
+        if (c->code == NULL) c->code = interp_code_of(I, c->global);
+        return interp_run(I, c->code, args, c->arg_count);
+    case CALL_REPORT:
+        return interp_report(I, args);
+    case CALL_POINTER: {
+        IrGlobal *global = interp_function_at(I, (uint8_t *) regs[c->callee]);
+        if (global == NULL) interp_fail(I, "eval called a pointer that isn't a function");
+        if (global->kind == IR_GLOBAL_FUNCTION) {
+            if (interp_is_compiler_report(I, global->function) && c->arg_count == 4) return interp_report(I, args);
+            return interp_run(I, interp_code_of(I, global->index), args, c->arg_count);
+        }
+        return interp_call_c(I, interp_c_kind(global->name), global, c, args);
+    }
+    default:
+        return interp_call_c(I, c->kind, I->module->globals.items[c->global], c, args);
+    }
+}
+
+// Memory for the frame of a call, on the stack of the interpreter, which is given back when the call returns, zeroed from
+// the offset on. On the heap when the stack is full
+static void *interp_frame_allocate(Interp *I, int64_t size, int64_t zero_from, bool *heap) {
     size = (size + 15) & ~(int64_t) 15;
     if (I->stack == NULL) {
         I->stack_capacity = 8 << 20;
         I->stack = malloc(I->stack_capacity);
     }
     if (I->stack && I->stack_top + size <= I->stack_capacity) {
-        void *memory = I->stack + I->stack_top;
+        uint8_t *memory = I->stack + I->stack_top;
         I->stack_top += size;
-        memset(memory, 0, size);
+        memset(memory + zero_from, 0, size - zero_from);
         *heap = false;
         return memory;
     }
@@ -470,187 +636,1147 @@ static void *interp_frame_allocate(Interp *I, int64_t size, bool *heap) {
     return calloc(1, size);
 }
 
-static int64_t interp_call(Interp *I, IrFunction *func, int64_t *args, int arg_count) {
+// An operation of the IR that the loop doesn't have a code of its own for
+static void interp_generic(Interp *I, const InterpOp *op, int64_t *regs) {
+#define GENERIC_FAIL(...) do { I->line = op->line; interp_fail(I, __VA_ARGS__); } while (0)
+    IrType  type = op->type, from = op->src_type;
+    int64_t a = op->a >= 0 ? regs[op->a] : 0;
+    int64_t b = op->b >= 0 ? regs[op->b] : 0;
+    int64_t value = 0;
+    switch (op->irop) {
+    case IR_SDIV:
+        if (b == 0) GENERIC_FAIL("eval divided by zero");
+        value = (b == -1) ? interp_canonical(type, (int64_t)(0 - (uint64_t) a)) : interp_canonical(type, a / b);
+        break;
+    case IR_SREM:
+        if (b == 0) GENERIC_FAIL("eval divided by zero");
+        value = (b == -1) ? 0 : interp_canonical(type, a % b);
+        break;
+    case IR_UDIV:
+        if (interp_unsigned_bits(type, b) == 0) GENERIC_FAIL("eval divided by zero");
+        value = interp_canonical(type, (int64_t)(interp_unsigned_bits(type, a) / interp_unsigned_bits(type, b)));
+        break;
+    case IR_UREM:
+        if (interp_unsigned_bits(type, b) == 0) GENERIC_FAIL("eval divided by zero");
+        value = interp_canonical(type, (int64_t)(interp_unsigned_bits(type, a) % interp_unsigned_bits(type, b)));
+        break;
+    case IR_SHL:  value = interp_canonical(type, (int64_t)((uint64_t) a << ((uint64_t) b & (interp_type_width(type) - 1)))); break;
+    case IR_LSHR: value = interp_canonical(type, (int64_t)(interp_unsigned_bits(type, a) >> ((uint64_t) b & (interp_type_width(type) - 1)))); break;
+    case IR_ASHR: value = interp_canonical(type, a >> ((uint64_t) b & (interp_type_width(type) - 1))); break;
+    case IR_NEG:  value = interp_canonical(type, (int64_t)(0 - (uint64_t) a)); break;
+    case IR_NOT:  value = interp_canonical(type, ~a); break;
+
+    case IR_FADD: value = interp_make_float(type, interp_get_float(type, a) + interp_get_float(type, b)); break;
+    case IR_FSUB: value = interp_make_float(type, interp_get_float(type, a) - interp_get_float(type, b)); break;
+    case IR_FMUL: value = interp_make_float(type, interp_get_float(type, a) * interp_get_float(type, b)); break;
+    case IR_FDIV: value = interp_make_float(type, interp_get_float(type, a) / interp_get_float(type, b)); break;
+    case IR_FNEG: value = interp_make_float(type, -interp_get_float(type, a)); break;
+
+    case IR_ICMP: {
+        uint64_t ua = interp_unsigned_bits(type, a), ub = interp_unsigned_bits(type, b);
+        int64_t  sa = interp_canonical(type, a),     sb = interp_canonical(type, b);
+        switch (op->cmp) {
+        case IR_CMP_EQ:  value = ua == ub; break;
+        case IR_CMP_NE:  value = ua != ub; break;
+        case IR_CMP_SLT: value = sa <  sb; break;
+        case IR_CMP_SLE: value = sa <= sb; break;
+        case IR_CMP_SGT: value = sa >  sb; break;
+        case IR_CMP_SGE: value = sa >= sb; break;
+        case IR_CMP_ULT: value = ua <  ub; break;
+        case IR_CMP_ULE: value = ua <= ub; break;
+        case IR_CMP_UGT: value = ua >  ub; break;
+        case IR_CMP_UGE: value = ua >= ub; break;
+        default: GENERIC_FAIL("Compiler Error: a float comparison in an icmp in eval");
+        }
+        break;
+    }
+    case IR_FCMP: {
+        double fa = interp_get_float(type, a), fb = interp_get_float(type, b);
+        bool unordered = isnan(fa) || isnan(fb);
+        switch (op->cmp) {
+        case IR_CMP_OEQ: value = !unordered && fa == fb; break;
+        case IR_CMP_UNE: value = unordered || fa != fb; break;
+        case IR_CMP_OLT: value = !unordered && fa <  fb; break;
+        case IR_CMP_OLE: value = !unordered && fa <= fb; break;
+        case IR_CMP_OGT: value = !unordered && fa >  fb; break;
+        case IR_CMP_OGE: value = !unordered && fa >= fb; break;
+        default: GENERIC_FAIL("Compiler Error: an integer comparison in an fcmp in eval");
+        }
+        break;
+    }
+
+    case IR_SEXT:   value = interp_canonical(type, interp_canonical(from, a)); break;
+    case IR_ZEXT:   value = interp_canonical(type, (int64_t) interp_unsigned_bits(from, a)); break;
+    case IR_TRUNC:  value = interp_canonical(type, a); break;
+    case IR_SITOFP: value = interp_make_float(type, (double) interp_canonical(from, a)); break;
+    case IR_UITOFP: value = interp_make_float(type, (double) interp_unsigned_bits(from, a)); break;
+    case IR_FPTOSI: value = interp_canonical(type, (int64_t) interp_get_float(from, a)); break;
+    case IR_FPTOUI: value = interp_canonical(type, (int64_t)(uint64_t) interp_get_float(from, a)); break;
+    case IR_FPEXT:
+    case IR_FPTRUNC: value = interp_make_float(type, interp_get_float(from, a)); break;
+    case IR_BITCAST:
+        if (ir_type_is_float(type) || ir_type_is_float(from)) value = (int64_t) interp_unsigned_bits(ir_type_size(type) == 4 ? IR_I32 : IR_I64, a);
+        else value = interp_canonical(type, a);
+        if (!ir_type_is_float(type)) value = interp_canonical(type, value);
+        break;
+    default:
+        GENERIC_FAIL("Compiler Error: eval can't run the IR operation %d", op->irop);
+    }
+    if (op->dst >= 0) regs[op->dst] = value;
+#undef GENERIC_FAIL
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#define INTERP_THREADED 1
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#else
+#define INTERP_THREADED 0
+#endif
+
+static int64_t interp_run(Interp *I, InterpCode *code, int64_t *args, int arg_count) {
+    IrFunction *func = code->func;
     if (++I->depth > INTERP_MAX_DEPTH) interp_fail(I, "eval called more than %d functions in each other, e.g a recursion that doesn't end", INTERP_MAX_DEPTH);
+    if (arg_count != func->params.count) interp_fail(I, "Compiler Error: %s got %d arguments in eval, and takes %d", func->name, arg_count, func->params.count);
     IrFunction *saved_current = I->current;
     I->current = func;
 
-    int64_t stack_top = I->stack_top;
-    bool regs_heap, offsets_heap, frame_heap, slots_heap;
-    int64_t *regs = interp_frame_allocate(I, (func->vreg_types.count > 0 ? func->vreg_types.count : 1) * sizeof(int64_t), &regs_heap);
-
-    // The frame: the slots, each at its alignment
-    int frame_size = 0;
-    int *offsets = interp_frame_allocate(I, (func->slots.count + 1) * sizeof(int), &offsets_heap);
-    for (int i = 0; i < func->slots.count; i++) {
-        int align = func->slots.items[i].align > 0 ? func->slots.items[i].align : 1;
-        frame_size = (frame_size + align - 1) / align * align;
-        offsets[i] = frame_size;
-        frame_size += func->slots.items[i].size;
-    }
-    uint8_t *frame = interp_frame_allocate(I, frame_size + 16, &frame_heap);
-    uint8_t *aligned = (uint8_t *)(((uintptr_t) frame + 15) & ~(uintptr_t) 15);
-    uint8_t **slots = interp_frame_allocate(I, (func->slots.count + 1) * sizeof(uint8_t *), &slots_heap);
-    for (int i = 0; i < func->slots.count; i++) slots[i] = aligned + offsets[i];
-
-    if (arg_count != func->params.count) interp_fail(I, "Compiler Error: %s got %d arguments in eval, and takes %d", func->name, arg_count, func->params.count);
+    int64_t  stack_top = I->stack_top;
+    bool     heap;
+    uint8_t *frame = interp_frame_allocate(I, code->frame_size, code->zero_from, &heap);
+    int64_t *regs  = (int64_t *) frame;
+    uint8_t *fp    = frame + code->slot_base;
     for (int i = 0; i < arg_count; i++) regs[func->params.items[i]] = args[i];
 
+    const InterpOp *ops = code->ops, *pc = ops;
     int64_t result = 0;
-    IrBlock *block = func->blocks.items[0];
-    while (true) {
-        for (int n = 0; n < block->insts.count; n++) {
-            IrInst *inst = &block->insts.items[n];
-            if (++I->steps > INTERP_MAX_STEPS) interp_fail(I, "eval ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS);
-            if (inst->line) I->line = inst->line & ~IR_LINE_GENERATED;
-            IrType  type = inst->type;
-            int64_t a = inst->a >= 0 ? regs[inst->a] : 0;
-            int64_t b = inst->b >= 0 ? regs[inst->b] : 0;
-            int64_t value = 0;
+    int64_t steps  = I->steps;   // Kept here, and in I while it calls
 
-            switch (inst->op) {
-            case IR_NOP: continue;
-            case IR_CONST:       value = interp_canonical(type, inst->imm); break;
-            case IR_CONST_FLOAT: value = interp_make_float(type, inst->fimm); break;
-            case IR_COPY:        value = a; break;
-            case IR_SLOT_ADDR:   value = (int64_t) slots[inst->imm]; break;
-            case IR_GLOBAL_ADDR: {
-                uint8_t *address = I->addresses[inst->imm];
-                if (address == NULL) interp_fail(I, "eval uses '%s', which isn't in the compiler", I->module->globals.items[inst->imm]->name);
-                value = (int64_t) address;
-                break;
-            }
-            case IR_LOAD: {
-                uint8_t *at = interp_address_of(I, regs, slots, inst->addr);
-                if (at == NULL || (uintptr_t) at < 4096) interp_fail(I, "eval read through a null pointer");
-                value = interp_load_value(type, at);
-                break;
-            }
-            case IR_STORE: {
-                uint8_t *at = interp_address_of(I, regs, slots, inst->addr);
-                if (at == NULL || (uintptr_t) at < 4096) interp_fail(I, "eval wrote through a null pointer");
-                interp_store_value(type, at, a);
-                continue;
-            }
-            case IR_PTR_ADD: value = a + b; break;
-            case IR_MEMCPY:  if (inst->imm) memmove((void *) a, (void *) b, (size_t) inst->imm); continue;
-            case IR_MEMSET:  if (inst->imm) memset((void *) a, (int)(uint8_t) inst->imm2, (size_t) inst->imm); continue;
+    // Each operation goes right to the next one's code: a jump of its own, which the processor predicts better than the
+    // one of a switch. Without labels as values (MSVC), the switch
+#if INTERP_THREADED
+    static const void *const dispatch[OP_COUNT] = {
+#define INTERP_OPCODE_LABEL(name) [name] = &&L_##name,
+        INTERP_OPCODES(INTERP_OPCODE_LABEL)
+#undef INTERP_OPCODE_LABEL
+    };
+#define CASE(name)  case name: L_##name:
+#define DISPATCH()  goto *dispatch[pc->code]
+#else
+#define CASE(name)  case name:
+#define DISPATCH()  continue
+#endif
 
-            case IR_ADD: value = interp_canonical(type, (int64_t)((uint64_t) a + (uint64_t) b)); break;
-            case IR_SUB: value = interp_canonical(type, (int64_t)((uint64_t) a - (uint64_t) b)); break;
-            case IR_MUL: value = interp_canonical(type, (int64_t)((uint64_t) a * (uint64_t) b)); break;
-            case IR_SDIV:
-                if (b == 0) interp_fail(I, "eval divided by zero");
-                value = (b == -1) ? interp_canonical(type, (int64_t)(0 - (uint64_t) a)) : interp_canonical(type, a / b);
-                break;
-            case IR_SREM:
-                if (b == 0) interp_fail(I, "eval divided by zero");
-                value = (b == -1) ? 0 : interp_canonical(type, a % b);
-                break;
-            case IR_UDIV:
-                if (interp_unsigned_bits(type, b) == 0) interp_fail(I, "eval divided by zero");
-                value = interp_canonical(type, (int64_t)(interp_unsigned_bits(type, a) / interp_unsigned_bits(type, b)));
-                break;
-            case IR_UREM:
-                if (interp_unsigned_bits(type, b) == 0) interp_fail(I, "eval divided by zero");
-                value = interp_canonical(type, (int64_t)(interp_unsigned_bits(type, a) % interp_unsigned_bits(type, b)));
-                break;
-            case IR_AND:  value = a & b; break;
-            case IR_OR:   value = a | b; break;
-            case IR_XOR:  value = interp_canonical(type, a ^ b); break;
-            case IR_SHL:  value = interp_canonical(type, (int64_t)((uint64_t) a << ((uint64_t) b & (interp_type_width(type) - 1)))); break;
-            case IR_LSHR: value = interp_canonical(type, (int64_t)(interp_unsigned_bits(type, a) >> ((uint64_t) b & (interp_type_width(type) - 1)))); break;
-            case IR_ASHR: value = interp_canonical(type, a >> ((uint64_t) b & (interp_type_width(type) - 1))); break;
-            case IR_NEG:  value = interp_canonical(type, (int64_t)(0 - (uint64_t) a)); break;
-            case IR_NOT:  value = interp_canonical(type, ~a); break;
+#define FAIL(...)   do { I->line = pc->line; interp_fail(I, __VA_ARGS__); } while (0)
+#define GO(t, n)    do { if ((steps += (n)) > INTERP_MAX_STEPS) { I->steps = steps; FAIL("eval ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS); } pc = ops + (t); DISPATCH(); } while (0)
+#define BRANCH(c)   do { if (c) GO(pc->target, pc->steps); else GO(pc->target2, pc->steps2); } while (0)
+#define NEXT(stmt)  { stmt; pc++; DISPATCH(); }
+#define AT_R        uint8_t *p = (uint8_t *) regs[pc->a] + pc->imm
+#define AT_F        uint8_t *p = fp + pc->imm
+#define AT_A        uint8_t *p = (uint8_t *)(intptr_t) pc->imm
+#define AT_X        uint8_t *p = (uint8_t *)(intptr_t)((uint64_t) regs[pc->a] + (uint64_t) regs[pc->b] + (uint64_t) pc->imm)
+#define READ_CHECK  if ((uintptr_t) p < 4096) FAIL("eval read through a null pointer")
+#define WRITE_CHECK if ((uintptr_t) p < 4096) FAIL("eval wrote through a null pointer")
+#define LOADS(M, AT, CHECK) \
+    CASE(OP_LD8_##M)   { AT; CHECK; regs[pc->dst] = *(int8_t *) p; pc++; DISPATCH(); } \
+    CASE(OP_LD16_##M)  { AT; CHECK; int16_t  v; memcpy(&v, p, 2); regs[pc->dst] = v; pc++; DISPATCH(); } \
+    CASE(OP_LD32_##M)  { AT; CHECK; int32_t  v; memcpy(&v, p, 4); regs[pc->dst] = v; pc++; DISPATCH(); } \
+    CASE(OP_LD64_##M)  { AT; CHECK; int64_t  v; memcpy(&v, p, 8); regs[pc->dst] = v; pc++; DISPATCH(); } \
+    CASE(OP_LDF32_##M) { AT; CHECK; uint32_t v; memcpy(&v, p, 4); regs[pc->dst] = v; pc++; DISPATCH(); }
+#define STORES(M, AT, CHECK) \
+    CASE(OP_ST8_##M)   { AT; CHECK; *p = (uint8_t) regs[pc->b]; pc++; DISPATCH(); } \
+    CASE(OP_ST16_##M)  { AT; CHECK; int16_t v = (int16_t) regs[pc->b]; memcpy(p, &v, 2); pc++; DISPATCH(); } \
+    CASE(OP_ST32_##M)  { AT; CHECK; int32_t v = (int32_t) regs[pc->b]; memcpy(p, &v, 4); pc++; DISPATCH(); } \
+    CASE(OP_ST64_##M)  { AT; CHECK; memcpy(p, &regs[pc->b], 8); pc++; DISPATCH(); }
+#define A           regs[pc->a]
+#define B           regs[pc->b]
+#define UA          ((uint64_t) regs[pc->a])
+#define UB          ((uint64_t) regs[pc->b])
+#define UI          ((uint64_t) pc->imm)
 
-            case IR_FADD: value = interp_make_float(type, interp_get_float(type, a) + interp_get_float(type, b)); break;
-            case IR_FSUB: value = interp_make_float(type, interp_get_float(type, a) - interp_get_float(type, b)); break;
-            case IR_FMUL: value = interp_make_float(type, interp_get_float(type, a) * interp_get_float(type, b)); break;
-            case IR_FDIV: value = interp_make_float(type, interp_get_float(type, a) / interp_get_float(type, b)); break;
-            case IR_FNEG: value = interp_make_float(type, -interp_get_float(type, a)); break;
+    for (;;) {
+        switch (pc->code) {
+        CASE(OP_CONST)  NEXT(regs[pc->dst] = pc->imm)
+        CASE(OP_COPY)   NEXT(regs[pc->dst] = A)
+        CASE(OP_FRAME)  NEXT(regs[pc->dst] = (int64_t)(fp + pc->imm))
+        CASE(OP_FAIL_GLOBAL) FAIL("eval uses '%s', which isn't in the compiler", I->module->globals.items[pc->imm]->name);
+        CASE(OP_NO_END)      FAIL("Compiler Error: a block without an end in eval");
 
-            case IR_ICMP: {
-                uint64_t ua = interp_unsigned_bits(type, a), ub = interp_unsigned_bits(type, b);
-                int64_t  sa = interp_canonical(type, a),     sb = interp_canonical(type, b);
-                bool r = false;
-                switch (inst->cmp) {
-                case IR_CMP_EQ:  r = ua == ub; break;
-                case IR_CMP_NE:  r = ua != ub; break;
-                case IR_CMP_SLT: r = sa <  sb; break;
-                case IR_CMP_SLE: r = sa <= sb; break;
-                case IR_CMP_SGT: r = sa >  sb; break;
-                case IR_CMP_SGE: r = sa >= sb; break;
-                case IR_CMP_ULT: r = ua <  ub; break;
-                case IR_CMP_ULE: r = ua <= ub; break;
-                case IR_CMP_UGT: r = ua >  ub; break;
-                case IR_CMP_UGE: r = ua >= ub; break;
-                default: interp_fail(I, "Compiler Error: a float comparison in an icmp in eval");
-                }
-                value = r;
-                break;
+        LOADS(R, AT_R, READ_CHECK)
+        LOADS(F, AT_F, (void) 0)
+        LOADS(A, AT_A, (void) 0)
+        LOADS(X, AT_X, READ_CHECK)
+        STORES(R, AT_R, WRITE_CHECK)
+        STORES(F, AT_F, (void) 0)
+        STORES(A, AT_A, (void) 0)
+        CASE(OP_MEMCPY) {
+            uint8_t *to = (uint8_t *) A, *from = (uint8_t *) B;
+            uint64_t x, y;
+            switch (pc->imm) {
+            case 0:  break;
+            case 8:  memcpy(&x, from, 8); memcpy(to, &x, 8); break;
+            case 16: memcpy(&x, from, 8); memcpy(&y, from + 8, 8); memcpy(to, &x, 8); memcpy(to + 8, &y, 8); break;
+            default: memmove(to, from, (size_t) pc->imm); break;
             }
-            case IR_FCMP: {
-                double fa = interp_get_float(type, a), fb = interp_get_float(type, b);
-                bool unordered = isnan(fa) || isnan(fb);
-                bool r = false;
-                switch (inst->cmp) {
-                case IR_CMP_OEQ: r = !unordered && fa == fb; break;
-                case IR_CMP_UNE: r = unordered || fa != fb; break;
-                case IR_CMP_OLT: r = !unordered && fa <  fb; break;
-                case IR_CMP_OLE: r = !unordered && fa <= fb; break;
-                case IR_CMP_OGT: r = !unordered && fa >  fb; break;
-                case IR_CMP_OGE: r = !unordered && fa >= fb; break;
-                default: interp_fail(I, "Compiler Error: an integer comparison in an fcmp in eval");
-                }
-                value = r;
-                break;
-            }
+            pc++;
+            DISPATCH();
+        }
+        CASE(OP_MEMSET) NEXT(if (pc->imm) memset((void *) A, (int)(uint8_t) pc->imm2, (size_t) pc->imm))
 
-            case IR_SEXT:   value = interp_canonical(type, interp_canonical(ir_vreg_type(func, inst->a), a)); break;
-            case IR_ZEXT:   value = interp_canonical(type, (int64_t) interp_unsigned_bits(ir_vreg_type(func, inst->a), a)); break;
-            case IR_TRUNC:  value = interp_canonical(type, a); break;
-            case IR_SITOFP: value = interp_make_float(type, (double) interp_canonical(ir_vreg_type(func, inst->a), a)); break;
-            case IR_UITOFP: value = interp_make_float(type, (double) interp_unsigned_bits(ir_vreg_type(func, inst->a), a)); break;
-            case IR_FPTOSI: value = interp_canonical(type, (int64_t) interp_get_float(ir_vreg_type(func, inst->a), a)); break;
-            case IR_FPTOUI: value = interp_canonical(type, (int64_t)(uint64_t) interp_get_float(ir_vreg_type(func, inst->a), a)); break;
-            case IR_FPEXT:
-            case IR_FPTRUNC: value = interp_make_float(type, interp_get_float(ir_vreg_type(func, inst->a), a)); break;
-            case IR_BITCAST: {
-                IrType from = ir_vreg_type(func, inst->a);
-                if (ir_type_is_float(type) || ir_type_is_float(from)) value = (int64_t) interp_unsigned_bits(ir_type_size(type) == 4 ? IR_I32 : IR_I64, a);
-                else value = interp_canonical(type, a);
-                if (!ir_type_is_float(type)) value = interp_canonical(type, value);
-                break;
-            }
+        CASE(OP_ADD_64)  NEXT(regs[pc->dst] = (int64_t)(UA + UB))
+        CASE(OP_ADD_32)  NEXT(regs[pc->dst] = (int32_t)(uint32_t)(UA + UB))
+        CASE(OP_ADD_N)   NEXT(regs[pc->dst] = interp_canonical(pc->type, (int64_t)(UA + UB)))
+        CASE(OP_ADDI_64) NEXT(regs[pc->dst] = (int64_t)(UA + UI))
+        CASE(OP_ADDI_32) NEXT(regs[pc->dst] = (int32_t)(uint32_t)(UA + UI))
+        CASE(OP_ADDI_N)  NEXT(regs[pc->dst] = interp_canonical(pc->type, (int64_t)(UA + UI)))
+        CASE(OP_SUB_64)  NEXT(regs[pc->dst] = (int64_t)(UA - UB))
+        CASE(OP_SUB_32)  NEXT(regs[pc->dst] = (int32_t)(uint32_t)(UA - UB))
+        CASE(OP_SUB_N)   NEXT(regs[pc->dst] = interp_canonical(pc->type, (int64_t)(UA - UB)))
+        CASE(OP_MUL_64)  NEXT(regs[pc->dst] = (int64_t)(UA * UB))
+        CASE(OP_MUL_32)  NEXT(regs[pc->dst] = (int32_t)(uint32_t)(UA * UB))
+        CASE(OP_MUL_N)   NEXT(regs[pc->dst] = interp_canonical(pc->type, (int64_t)(UA * UB)))
+        CASE(OP_MULI_64) NEXT(regs[pc->dst] = (int64_t)(UA * UI))
+        CASE(OP_MULI_32) NEXT(regs[pc->dst] = (int32_t)(uint32_t)(UA * UI))
+        CASE(OP_MULI_N)  NEXT(regs[pc->dst] = interp_canonical(pc->type, (int64_t)(UA * UI)))
+        CASE(OP_AND)     NEXT(regs[pc->dst] = A & B)
+        CASE(OP_ANDI)    NEXT(regs[pc->dst] = A & pc->imm)
+        CASE(OP_OR)      NEXT(regs[pc->dst] = A | B)
+        CASE(OP_ORI)     NEXT(regs[pc->dst] = A | pc->imm)
+        CASE(OP_XOR)     NEXT(regs[pc->dst] = A ^ B)
+        CASE(OP_XORI)    NEXT(regs[pc->dst] = A ^ pc->imm)
+        CASE(OP_ZEXT8)   NEXT(regs[pc->dst] = (uint8_t) A)
+        CASE(OP_ZEXT16)  NEXT(regs[pc->dst] = (uint16_t) A)
+        CASE(OP_ZEXT32)  NEXT(regs[pc->dst] = (uint32_t) A)
+        CASE(OP_TRUNC8)  NEXT(regs[pc->dst] = (int8_t) A)
+        CASE(OP_TRUNC16) NEXT(regs[pc->dst] = (int16_t) A)
+        CASE(OP_TRUNC32) NEXT(regs[pc->dst] = (int32_t) A)
 
-            case IR_CALL: {
-                value = interp_call_instruction(I, func, regs, inst->call);
-                I->current = func;
-                if (inst->dst < 0) continue;
-                break;
-            }
-            default:
-                interp_fail(I, "Compiler Error: eval can't run the IR operation %d", inst->op);
-            }
-            if (inst->dst >= 0) regs[inst->dst] = value;
+        // A register is kept sign extended, which keeps the order of unsigned numbers of the same width
+        CASE(OP_EQ)   NEXT(regs[pc->dst] = A == B)
+        CASE(OP_NE)   NEXT(regs[pc->dst] = A != B)
+        CASE(OP_SLT)  NEXT(regs[pc->dst] = A <  B)
+        CASE(OP_SLE)  NEXT(regs[pc->dst] = A <= B)
+        CASE(OP_SGT)  NEXT(regs[pc->dst] = A >  B)
+        CASE(OP_SGE)  NEXT(regs[pc->dst] = A >= B)
+        CASE(OP_ULT)  NEXT(regs[pc->dst] = UA <  UB)
+        CASE(OP_ULE)  NEXT(regs[pc->dst] = UA <= UB)
+        CASE(OP_UGT)  NEXT(regs[pc->dst] = UA >  UB)
+        CASE(OP_UGE)  NEXT(regs[pc->dst] = UA >= UB)
+        CASE(OP_EQI)  NEXT(regs[pc->dst] = A == pc->imm)
+        CASE(OP_NEI)  NEXT(regs[pc->dst] = A != pc->imm)
+        CASE(OP_SLTI) NEXT(regs[pc->dst] = A <  pc->imm)
+        CASE(OP_SLEI) NEXT(regs[pc->dst] = A <= pc->imm)
+        CASE(OP_SGTI) NEXT(regs[pc->dst] = A >  pc->imm)
+        CASE(OP_SGEI) NEXT(regs[pc->dst] = A >= pc->imm)
+        CASE(OP_ULTI) NEXT(regs[pc->dst] = UA <  UI)
+        CASE(OP_ULEI) NEXT(regs[pc->dst] = UA <= UI)
+        CASE(OP_UGTI) NEXT(regs[pc->dst] = UA >  UI)
+        CASE(OP_UGEI) NEXT(regs[pc->dst] = UA >= UI)
+
+        CASE(OP_GENERIC) NEXT(interp_generic(I, pc, regs))
+        CASE(OP_CALL) {
+            I->line  = pc->line;
+            I->steps = steps;
+            int64_t value = interp_call_op(I, regs, pc->call);
+            steps = I->steps;
+            if (pc->dst >= 0) regs[pc->dst] = value;
+            pc++;
+            DISPATCH();
         }
 
-        IrTerm *term = &block->term;
-        if (term->kind == IR_TERM_JMP) { block = term->target; continue; }
-        if (term->kind == IR_TERM_BR)  { block = (regs[term->cond] & 0xff) ? term->target : term->else_target; continue; }
-        if (term->kind == IR_TERM_RET) { result = term->value >= 0 ? regs[term->value] : 0; break; }
-        interp_fail(I, "Compiler Error: a block without an end in eval");
-    }
+        CASE(OP_JMP)    GO(pc->target, pc->steps);
+        CASE(OP_BR)     BRANCH(A & 0xff);
+        CASE(OP_BEQ)    BRANCH(A == B);
+        CASE(OP_BNE)    BRANCH(A != B);
+        CASE(OP_BSLT)   BRANCH(A <  B);
+        CASE(OP_BSLE)   BRANCH(A <= B);
+        CASE(OP_BSGT)   BRANCH(A >  B);
+        CASE(OP_BSGE)   BRANCH(A >= B);
+        CASE(OP_BULT)   BRANCH(UA <  UB);
+        CASE(OP_BULE)   BRANCH(UA <= UB);
+        CASE(OP_BUGT)   BRANCH(UA >  UB);
+        CASE(OP_BUGE)   BRANCH(UA >= UB);
+        CASE(OP_BEQI)   BRANCH(A == pc->imm);
+        CASE(OP_BNEI)   BRANCH(A != pc->imm);
+        CASE(OP_BSLTI)  BRANCH(A <  pc->imm);
+        CASE(OP_BSLEI)  BRANCH(A <= pc->imm);
+        CASE(OP_BSGTI)  BRANCH(A >  pc->imm);
+        CASE(OP_BSGEI)  BRANCH(A >= pc->imm);
+        CASE(OP_BULTI)  BRANCH(UA <  UI);
+        CASE(OP_BULEI)  BRANCH(UA <= UI);
+        CASE(OP_BUGTI)  BRANCH(UA >  UI);
+        CASE(OP_BUGEI)  BRANCH(UA >= UI);
+        CASE(OP_BRANGE) BRANCH(A >= pc->imm && A <= pc->imm2);
+        CASE(OP_RET)    result = pc->a >= 0 ? A : 0; goto done;
 
-    if (regs_heap)    free(regs);
-    if (frame_heap)   free(frame);
-    if (slots_heap)   free(slots);
-    if (offsets_heap) free(offsets);
+        default:
+#if INTERP_THREADED
+        L_OP_DEAD:
+#endif
+            FAIL("Compiler Error: eval can't run the operation %d", pc->code);
+        }
+    }
+done:
+    I->steps = steps;
+#undef CASE
+#undef DISPATCH
+#undef FAIL
+#undef GO
+#undef BRANCH
+#undef NEXT
+#undef AT_R
+#undef AT_F
+#undef AT_A
+#undef AT_X
+#undef READ_CHECK
+#undef WRITE_CHECK
+#undef LOADS
+#undef STORES
+#undef A
+#undef B
+#undef UA
+#undef UB
+#undef UI
+    if (heap) free(frame);
     I->stack_top = stack_top;
     I->depth -= 1;
     I->current = saved_current;
     return result;
+}
+
+#if INTERP_THREADED
+#pragma GCC diagnostic pop
+#endif
+
+//
+// The translation
+//
+
+#define INTERP_NO_FRAME INT32_MIN
+
+typedef struct InterpUse {
+    int block;
+    int at;            // The instruction, or the count of them for the end of the block
+} InterpUse;
+
+typedef struct InterpTranslator {
+    Interp      *I;
+    IrFunction  *func;
+    int          vregs;
+    int          regs;           // The vregs, the slots that are registers, and one for values that aren't used
+    int          scratch;
+    IrInst     **def;            // The instruction of each vreg, NULL for a parameter
+    int         *def_block;
+    int         *def_at;
+    int         *use_start;      // The uses of vreg v: uses[use_start[v] .. use_start[v + 1]]
+    InterpUse   *uses;
+    int         *slot_reg;       // The register of a slot that is one, or -1
+    IrType      *slot_type;
+    int         *slot_offset;    // From the frame's slots
+    int         *moved;          // A vreg that is written right into the register of a slot it is stored to: the register, or -1
+    bool        *aliased;        // A load of a slot that is a register, whose uses read the register itself
+    uint8_t    **dropped;        // Of each block: the stores of moved vregs
+    int         *block_of_id;    // The place of a block in the layout, by its id
+
+    // While the operations are made
+    int         *rd;             // The register a vreg is read from
+    bool        *known;          // A vreg whose value is known_value
+    int64_t     *known_value;
+    int         *frame;          // A vreg that is an address in the frame: its offset from the slots, or INTERP_NO_FRAME
+    IrArray(InterpOp) ops;
+    int         *block_first;    // The first operation of each block
+    int         *block_term;     // Its last, the one of its terminator
+    int          line;
+} InterpTranslator;
+
+static bool interp_same_class(IrType x, IrType y) {
+    return x == y || ((x == IR_I64 || x == IR_PTR) && (y == IR_I64 || y == IR_PTR));
+}
+
+// The vregs an instruction reads, into out (room for 3 and its arguments): their count
+static int interp_inst_reads(IrInst *inst, int *out) {
+    int n = 0;
+    if (inst->op == IR_CALL) {
+        IrCall *call = inst->call;
+        if (call->callee_kind == IR_CALLEE_VREG) out[n++] = call->callee;
+        for (int i = 0; i < call->arg_count; i++) out[n++] = call->args[i];
+        return n;
+    }
+    if (inst->a >= 0) out[n++] = inst->a;
+    if (inst->b >= 0) out[n++] = inst->b;
+    if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->addr.kind == IR_ADDR_VREG) out[n++] = inst->addr.base;
+    return n;
+}
+
+static bool interp_def_constant(InterpTranslator *T, int vreg, int64_t value) {
+    IrInst *def = vreg >= 0 ? T->def[vreg] : NULL;
+    return def && def->op == IR_CONST && interp_canonical(def->type, def->imm) == value;
+}
+
+// The vreg whose value an instruction has, e.g of a sign extension (a register is kept sign extended) or of x * 1, or -1
+static int interp_same_value(InterpTranslator *T, IrInst *inst) {
+    switch (inst->op) {
+    case IR_COPY:
+    case IR_SEXT:
+        return inst->a;
+    case IR_BITCAST:
+        return !ir_type_is_float(inst->type) && !ir_type_is_float(ir_vreg_type(T->func, inst->a)) ? inst->a : -1;
+    case IR_TRUNC:
+        return inst->type == IR_I64 || inst->type == IR_PTR ? inst->a : -1;
+    case IR_MUL:
+        if (interp_def_constant(T, inst->b, 1)) return inst->a;
+        if (interp_def_constant(T, inst->a, 1)) return inst->b;
+        return -1;
+    case IR_ADD:
+    case IR_PTR_ADD:
+    case IR_OR:
+    case IR_XOR:
+        if (interp_def_constant(T, inst->b, 0)) return inst->a;
+        if (inst->op != IR_PTR_ADD && interp_def_constant(T, inst->a, 0)) return inst->b;
+        return -1;
+    case IR_SUB:
+        return interp_def_constant(T, inst->b, 0) ? inst->a : -1;
+    default:
+        return -1;
+    }
+}
+
+static IrInst *interp_inst_at(InterpTranslator *T, InterpUse use) {
+    IrBlock *block = T->func->blocks.items[use.block];
+    return use.at < block->insts.count ? &block->insts.items[use.at] : NULL;
+}
+
+static int interp_promoted_slot(InterpTranslator *T, IrInst *inst);
+
+// Where the register of the slot is first written in the block from 'from' on: at its store, or at the value that is put
+// right in it (moved). The end of the block, where its terminator reads, when it isn't
+static int interp_slot_written(InterpTranslator *T, int b, int slot, int from) {
+    IrBlock *block = T->func->blocks.items[b];
+    for (int q = from; q < block->insts.count; q++) {
+        IrInst *store = &block->insts.items[q];
+        if (store->op != IR_STORE || interp_promoted_slot(T, store) != slot) continue;
+        return T->dropped[b][q] ? T->def_at[store->a] : q;
+    }
+    return block->insts.count;
+}
+
+// If each read of the vreg, and of the vregs of the same value, comes before the register of the slot is written again: in
+// the block, after 'from' and at 'to' at the latest, or in a block that only the block goes to, when the block doesn't
+// write it (e.g the block after the check for an overflow)
+static bool interp_uses_within(InterpTranslator *T, int vreg, int slot, int block, int from, int to, int depth) {
+    if (depth > 16) return false;
+    IrBlock *here = T->func->blocks.items[block];
+    for (int u = T->use_start[vreg]; u < T->use_start[vreg + 1]; u++) {
+        InterpUse use = T->uses[u];
+        if (use.block == block) {
+            if (use.at <= from || use.at > to) return false;
+        } else {
+            IrBlock *there = T->func->blocks.items[use.block];
+            if (to < here->insts.count || there->preds.count != 1 || there->preds.items[0] != here) return false;
+            if (use.at > interp_slot_written(T, use.block, slot, 0)) return false;
+        }
+        IrInst *user = interp_inst_at(T, use);
+        if (user && user->dst >= 0 && T->moved[user->dst] < 0 && interp_same_value(T, user) == vreg) {
+            if (!interp_uses_within(T, user->dst, slot, block, from, to, depth + 1)) return false;
+        }
+    }
+    return true;
+}
+
+static int interp_promoted_slot(InterpTranslator *T, IrInst *inst) {
+    if ((inst->op != IR_LOAD && inst->op != IR_STORE) || inst->addr.kind != IR_ADDR_SLOT) return -1;
+    return T->slot_reg[inst->addr.base] >= 0 ? inst->addr.base : -1;
+}
+
+static void interp_analyze(InterpTranslator *T) {
+    IrFunction *func = T->func;
+    int nv = T->vregs, ns = func->slots.count, nb = func->blocks.count;
+
+    // Where each vreg is made and read
+    T->def       = calloc(nv + 1, sizeof(IrInst *));
+    T->def_block = calloc(nv + 1, sizeof(int));
+    T->def_at    = calloc(nv + 1, sizeof(int));
+    T->use_start = calloc(nv + 2, sizeof(int));
+    int max_reads = 4;
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op == IR_CALL && inst->call->arg_count + 4 > max_reads) max_reads = inst->call->arg_count + 4;
+        }
+    }
+    int *reads = malloc(max_reads * sizeof(int));
+    for (int pass = 0; pass < 2; pass++) {
+        int *fill = pass ? calloc(nv + 1, sizeof(int)) : NULL;
+        for (int b = 0; b < nb; b++) {
+            IrBlock *block = func->blocks.items[b];
+            for (int i = 0; i <= block->insts.count; i++) {
+                int n = 0;
+                if (i < block->insts.count) {
+                    IrInst *inst = &block->insts.items[i];
+                    if (pass == 0 && inst->dst >= 0 && inst->dst < nv) { T->def[inst->dst] = inst; T->def_block[inst->dst] = b; T->def_at[inst->dst] = i; }
+                    n = interp_inst_reads(inst, reads);
+                } else if (block->term.kind == IR_TERM_BR) {
+                    reads[n++] = block->term.cond;
+                } else if (block->term.kind == IR_TERM_RET && block->term.value >= 0) {
+                    reads[n++] = block->term.value;
+                }
+                for (int r = 0; r < n; r++) {
+                    int v = reads[r];
+                    if (v < 0 || v >= nv) continue;
+                    if (pass == 0) T->use_start[v + 1] += 1;
+                    else T->uses[T->use_start[v] + fill[v]++] = (InterpUse){ b, i };
+                }
+            }
+        }
+        if (pass == 0) {
+            for (int v = 0; v < nv; v++) T->use_start[v + 1] += T->use_start[v];
+            T->uses = malloc((T->use_start[nv] + 1) * sizeof(InterpUse));
+        }
+        free(fill);
+    }
+    free(reads);
+
+    // The slots that are registers: each read and write of it is of the whole slot, and its address isn't taken
+    T->slot_reg  = malloc((ns + 1) * sizeof(int));
+    T->slot_type = malloc((ns + 1) * sizeof(IrType));
+    bool *keep   = calloc(ns + 1, sizeof(bool));
+    for (int s = 0; s < ns; s++) T->slot_type[s] = IR_VOID;
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op == IR_SLOT_ADDR && inst->imm >= 0 && inst->imm < ns) keep[inst->imm] = true;
+            if ((inst->op != IR_LOAD && inst->op != IR_STORE) || inst->addr.kind != IR_ADDR_SLOT) continue;
+            int s = inst->addr.base;
+            if (inst->addr.offset != 0 || ir_type_size(inst->type) != func->slots.items[s].size) keep[s] = true;
+            else if (T->slot_type[s] == IR_VOID) T->slot_type[s] = inst->type;
+            else if (!interp_same_class(T->slot_type[s], inst->type)) keep[s] = true;
+        }
+    }
+    T->regs = nv;
+    for (int s = 0; s < ns; s++) T->slot_reg[s] = !keep[s] && T->slot_type[s] != IR_VOID ? T->regs++ : -1;
+    T->scratch = T->regs++;
+    free(keep);
+
+    // A store of a value into a slot that is a register, right after the value is made: the value is made in the register
+    T->moved   = malloc((nv + 1) * sizeof(int));
+    T->aliased = calloc(nv + 1, sizeof(bool));
+    T->dropped = calloc(nb + 1, sizeof(uint8_t *));
+    for (int v = 0; v < nv; v++) T->moved[v] = -1;
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        T->dropped[b] = calloc(block->insts.count + 1, 1);
+        for (int q = 0; q < block->insts.count; q++) {
+            IrInst *store = &block->insts.items[q];
+            if (store->op != IR_STORE) continue;
+            int s = interp_promoted_slot(T, store);
+            int v = store->a;
+            if (s < 0 || v < 0 || v >= nv || T->def[v] == NULL || T->def_block[v] != b) continue;
+            if (T->use_start[v + 1] - T->use_start[v] != 1) continue;
+            IrInst *def = T->def[v];
+            if (def->op == IR_CALL || !interp_same_class(ir_vreg_type(func, v), store->type)) continue;
+            bool clean = true;
+            for (int p = T->def_at[v] + 1; p < q && clean; p++) {
+                if (interp_promoted_slot(T, &block->insts.items[p]) == s) clean = false;
+            }
+            if (!clean) continue;
+            T->moved[v] = T->slot_reg[s];
+            T->dropped[b][q] = 1;
+        }
+    }
+
+    // A load of a slot that is a register, whose uses come before the register is written again: they read the register
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int p = 0; p < block->insts.count; p++) {
+            IrInst *load = &block->insts.items[p];
+            if (load->op != IR_LOAD || load->dst < 0 || T->moved[load->dst] >= 0) continue;
+            int s = interp_promoted_slot(T, load);
+            if (s < 0) continue;
+            int written = interp_slot_written(T, b, s, p + 1);
+            T->aliased[load->dst] = interp_uses_within(T, load->dst, s, b, p, written, 0);
+        }
+    }
+}
+
+static void interp_emit(InterpTranslator *T, InterpOp op) {
+    op.line = T->line;
+    ir_array_push(T->ops, op);
+}
+
+static int interp_width_code(IrType type, int code_64, int code_32, int code_n) {
+    if (type == IR_I64 || type == IR_PTR) return code_64;
+    if (type == IR_I32) return code_32;
+    return code_n;
+}
+
+static int64_t interp_fold(IrOp op, IrType type, int64_t a, int64_t b) {
+    uint64_t ua = (uint64_t) a, ub = (uint64_t) b;
+    switch (op) {
+    case IR_ADD: case IR_PTR_ADD: return interp_canonical(type, (int64_t)(ua + ub));
+    case IR_SUB: return interp_canonical(type, (int64_t)(ua - ub));
+    case IR_MUL: return interp_canonical(type, (int64_t)(ua * ub));
+    case IR_AND: return a & b;
+    case IR_OR:  return a | b;
+    case IR_XOR: return interp_canonical(type, a ^ b);
+    default:     return 0;
+    }
+}
+
+static bool interp_compare(int index, int64_t a, int64_t b) {
+    uint64_t ua = (uint64_t) a, ub = (uint64_t) b;
+    switch (index) {
+    case 0: return a == b;   case 1: return a != b;
+    case 2: return a <  b;   case 3: return a <= b;
+    case 4: return a >  b;   case 5: return a >= b;
+    case 6: return ua <  ub; case 7: return ua <= ub;
+    case 8: return ua >  ub; default: return ua >= ub;
+    }
+}
+
+// Where an address is: the mode of the operation (0 a register, 1 the frame, 2 no base), and its base and immediate.
+// False when it is a global that isn't in the compiler
+static bool interp_address(InterpTranslator *T, IrAddr addr, int *mode, int *base, int64_t *imm) {
+    *base = -1;
+    switch (addr.kind) {
+    case IR_ADDR_SLOT:
+        *mode = 1; *imm = (int64_t) T->slot_offset[addr.base] + addr.offset;
+        return true;
+    case IR_ADDR_GLOBAL: {
+        uint8_t *address = T->I->addresses[addr.base];
+        if (address == NULL) return false;
+        *mode = 2; *imm = (int64_t)(intptr_t)(address + addr.offset);
+        return true;
+    }
+    default: {
+        int v = addr.base;
+        if (T->frame[v] != INTERP_NO_FRAME) { *mode = 1; *imm = (int64_t) T->frame[v] + addr.offset; return true; }
+        if (T->known[v] && (uint64_t) T->known_value[v] >= 4096) { *mode = 2; *imm = T->known_value[v] + addr.offset; return true; }
+        *mode = 0; *base = T->rd[v]; *imm = addr.offset;
+        return true;
+    }
+    }
+}
+
+static int interp_load_code(IrType type, int mode) {
+    int code;
+    switch (type) {
+    case IR_I8:  code = OP_LD8_R;   break;
+    case IR_I16: code = OP_LD16_R;  break;
+    case IR_I32: code = OP_LD32_R;  break;
+    case IR_F32: code = OP_LDF32_R; break;
+    default:     code = OP_LD64_R;  break;
+    }
+    return code + mode * (OP_LD8_F - OP_LD8_R);
+}
+
+static int interp_store_code(IrType type, int mode) {
+    int code;
+    switch (ir_type_size(type)) {
+    case 1:  code = OP_ST8_R;  break;
+    case 2:  code = OP_ST16_R; break;
+    case 4:  code = OP_ST32_R; break;
+    default: code = OP_ST64_R; break;
+    }
+    return code + mode * (OP_ST8_F - OP_ST8_R);
+}
+
+// The value of the vreg is the one of another: it is read where that one is, or copied into the register it is moved to
+static void interp_same(InterpTranslator *T, int dst, int src) {
+    if (T->moved[dst] >= 0) {
+        InterpOp op = { .dst = T->moved[dst], .a = -1, .b = -1 };
+        if (T->known[src]) { op.code = OP_CONST; op.imm = T->known_value[src]; }
+        else               { op.code = OP_COPY;  op.a = T->rd[src]; }
+        interp_emit(T, op);
+        return;
+    }
+    T->rd[dst]          = T->rd[src];
+    T->known[dst]       = T->known[src];
+    T->known_value[dst] = T->known_value[src];
+    T->frame[dst]       = T->frame[src];
+}
+
+// The vreg's value is known: it is made by a constant, unless it isn't read
+static void interp_known(InterpTranslator *T, int dst, int64_t value) {
+    InterpOp op = { .code = OP_CONST, .dst = dst, .a = -1, .b = -1, .imm = value };
+    if (T->moved[dst] >= 0) op.dst = T->moved[dst];
+    else { T->known[dst] = true; T->known_value[dst] = value; }
+    interp_emit(T, op);
+}
+
+static void interp_emit_inst(InterpTranslator *T, int b, int at, IrInst *inst) {
+    IrFunction *func = T->func;
+    int dst = inst->dst;
+    InterpOp op = { .dst = dst >= 0 ? (T->moved[dst] >= 0 ? T->moved[dst] : dst) : T->scratch, .a = -1, .b = -1, .type = (uint8_t) inst->type };
+
+    if (dst < 0) {
+        // A value that isn't kept: only what can fail or has an effect is made
+        switch (inst->op) {
+        case IR_LOAD: case IR_STORE: case IR_MEMCPY: case IR_MEMSET: case IR_CALL:
+        case IR_SDIV: case IR_UDIV: case IR_SREM: case IR_UREM:
+            break;
+        default:
+            return;
+        }
+    }
+
+    switch (inst->op) {
+    case IR_NOP:
+        return;
+    case IR_CONST:
+        interp_known(T, dst, interp_canonical(inst->type, inst->imm));
+        return;
+    case IR_CONST_FLOAT:
+        interp_known(T, dst, interp_make_float(inst->type, inst->fimm));
+        return;
+    case IR_SLOT_ADDR:
+        op.code = OP_FRAME;
+        op.imm  = T->slot_offset[inst->imm];
+        if (T->moved[dst] < 0) T->frame[dst] = T->slot_offset[inst->imm];
+        interp_emit(T, op);
+        return;
+    case IR_GLOBAL_ADDR: {
+        uint8_t *address = T->I->addresses[inst->imm];
+        if (address == NULL) { op.code = OP_FAIL_GLOBAL; op.imm = inst->imm; interp_emit(T, op); return; }
+        interp_known(T, dst, (int64_t)(intptr_t) address);
+        return;
+    }
+
+    case IR_LOAD: {
+        int s = interp_promoted_slot(T, inst);
+        if (s >= 0) {
+            if (T->aliased[dst]) { T->rd[dst] = T->slot_reg[s]; return; }
+            op.code = OP_COPY;
+            op.a    = T->slot_reg[s];
+            interp_emit(T, op);
+            return;
+        }
+        int mode, base; int64_t imm;
+        if (!interp_address(T, inst->addr, &mode, &base, &imm)) { op.code = OP_FAIL_GLOBAL; op.imm = inst->addr.base; interp_emit(T, op); return; }
+        op.code = interp_load_code(inst->type, mode);
+        op.a    = base;
+        op.imm  = imm;
+        interp_emit(T, op);
+        return;
+    }
+    case IR_STORE: {
+        int value = inst->a;
+        int s = interp_promoted_slot(T, inst);
+        if (s >= 0) {
+            if (T->dropped[b][at]) return;
+            op.dst = T->slot_reg[s];
+            IrType from = ir_vreg_type(func, value);
+            if (T->known[value]) {
+                op.code = OP_CONST;
+                op.imm  = interp_canonical(inst->type, T->known_value[value]);
+            } else if (!interp_same_class(from, inst->type) && inst->type == IR_I8)  { op.code = OP_TRUNC8;  op.a = T->rd[value]; }
+            else if (!interp_same_class(from, inst->type) && inst->type == IR_I16) { op.code = OP_TRUNC16; op.a = T->rd[value]; }
+            else if (!interp_same_class(from, inst->type) && inst->type == IR_I32) { op.code = OP_TRUNC32; op.a = T->rd[value]; }
+            else { op.code = OP_COPY; op.a = T->rd[value]; }
+            interp_emit(T, op);
+            return;
+        }
+        int mode, base; int64_t imm;
+        if (!interp_address(T, inst->addr, &mode, &base, &imm)) { op.code = OP_FAIL_GLOBAL; op.imm = inst->addr.base; op.dst = -1; interp_emit(T, op); return; }
+        op.code = interp_store_code(inst->type, mode);
+        op.dst  = -1;
+        op.a    = base;
+        op.b    = T->rd[value];
+        op.imm  = imm;
+        interp_emit(T, op);
+        return;
+    }
+    case IR_MEMCPY:
+    case IR_MEMSET:
+        op.code = inst->op == IR_MEMCPY ? OP_MEMCPY : OP_MEMSET;
+        op.dst  = -1;
+        op.a    = T->rd[inst->a];
+        op.b    = inst->op == IR_MEMCPY ? T->rd[inst->b] : -1;
+        op.imm  = inst->imm;
+        op.imm2 = inst->imm2;
+        interp_emit(T, op);
+        return;
+
+    case IR_COPY:
+    case IR_SEXT:
+    case IR_BITCAST:
+    case IR_TRUNC:
+    case IR_PTR_ADD:
+    case IR_ADD:
+    case IR_SUB:
+    case IR_MUL:
+    case IR_AND:
+    case IR_OR:
+    case IR_XOR: {
+        int same = interp_same_value(T, inst);
+        if (same >= 0) { interp_same(T, dst, same); return; }
+        if (inst->op == IR_BITCAST) break;   // Of a float
+        if (inst->op == IR_TRUNC) {
+            if (T->known[inst->a]) { interp_known(T, dst, interp_canonical(inst->type, T->known_value[inst->a])); return; }
+            op.code = inst->type == IR_I8 ? OP_TRUNC8 : inst->type == IR_I16 ? OP_TRUNC16 : OP_TRUNC32;
+            op.a    = T->rd[inst->a];
+            interp_emit(T, op);
+            return;
+        }
+        int a = inst->a, c = inst->b;
+        IrType type = inst->op == IR_PTR_ADD ? IR_I64 : inst->type;
+        if (T->known[a] && T->known[c]) { interp_known(T, dst, interp_fold(inst->op, type, T->known_value[a], T->known_value[c])); return; }
+        bool commutes = inst->op != IR_SUB;
+        if (commutes && T->known[a]) { int t = a; a = c; c = t; }
+        if ((inst->op == IR_PTR_ADD || inst->op == IR_ADD) && T->known[c] && T->frame[a] != INTERP_NO_FRAME && T->moved[dst] < 0) {
+            int64_t offset = T->frame[a] + T->known_value[c];
+            if (offset > INT32_MIN && offset < INT32_MAX) {
+                op.code = OP_FRAME;
+                op.imm  = offset;
+                T->frame[dst] = (int) offset;
+                interp_emit(T, op);
+                return;
+            }
+        }
+        op.a = T->rd[a];
+        if (T->known[c]) {
+            int64_t k = T->known_value[c];
+            switch (inst->op) {
+            case IR_SUB:     op.code = interp_width_code(type, OP_ADDI_64, OP_ADDI_32, OP_ADDI_N); k = (int64_t)(0 - (uint64_t) k); break;
+            case IR_PTR_ADD:
+            case IR_ADD:     op.code = interp_width_code(type, OP_ADDI_64, OP_ADDI_32, OP_ADDI_N); break;
+            case IR_MUL:     op.code = interp_width_code(type, OP_MULI_64, OP_MULI_32, OP_MULI_N); break;
+            case IR_AND:     op.code = OP_ANDI; break;
+            case IR_OR:      op.code = OP_ORI;  break;
+            default:         op.code = OP_XORI; break;
+            }
+            op.imm = k;
+        } else {
+            op.b = T->rd[c];
+            switch (inst->op) {
+            case IR_SUB:     op.code = interp_width_code(type, OP_SUB_64, OP_SUB_32, OP_SUB_N); break;
+            case IR_PTR_ADD:
+            case IR_ADD:     op.code = interp_width_code(type, OP_ADD_64, OP_ADD_32, OP_ADD_N); break;
+            case IR_MUL:     op.code = interp_width_code(type, OP_MUL_64, OP_MUL_32, OP_MUL_N); break;
+            case IR_AND:     op.code = OP_AND; break;
+            case IR_OR:      op.code = OP_OR;  break;
+            default:         op.code = OP_XOR; break;
+            }
+        }
+        op.type = (uint8_t) type;
+        interp_emit(T, op);
+        return;
+    }
+    case IR_ZEXT: {
+        IrType from = ir_vreg_type(func, inst->a);
+        if (from == IR_I64 || from == IR_PTR) { interp_same(T, dst, inst->a); return; }
+        if (T->known[inst->a]) { interp_known(T, dst, interp_canonical(inst->type, (int64_t) interp_unsigned_bits(from, T->known_value[inst->a]))); return; }
+        op.code = from == IR_I8 ? OP_ZEXT8 : from == IR_I16 ? OP_ZEXT16 : OP_ZEXT32;
+        op.a    = T->rd[inst->a];
+        interp_emit(T, op);
+        return;
+    }
+    case IR_ICMP: {
+        int index = (int) inst->cmp - IR_CMP_EQ;
+        if (index < 0 || index > 9) break;
+        static const int swapped[10] = { 0, 1, 4, 5, 2, 3, 8, 9, 6, 7 };
+        int a = inst->a, c = inst->b;
+        if (T->known[a] && T->known[c]) { interp_known(T, dst, interp_compare(index, T->known_value[a], T->known_value[c])); return; }
+        if (T->known[a]) { int t = a; a = c; c = t; index = swapped[index]; }
+        op.a = T->rd[a];
+        if (T->known[c]) { op.code = OP_EQI + index; op.imm = T->known_value[c]; }
+        else             { op.code = OP_EQ + index;  op.b = T->rd[c]; }
+        interp_emit(T, op);
+        return;
+    }
+    case IR_CALL: {
+        IrCall *call = inst->call;
+        InterpCall *c = calloc(1, sizeof(InterpCall));
+        c->call      = call;
+        c->arg_count = call->arg_count;
+        c->args      = malloc((call->arg_count + 1) * sizeof(int));
+        c->values    = calloc(call->arg_count + 1, sizeof(int64_t));
+        c->types     = malloc((call->arg_count + 1) * sizeof(IrType));
+        for (int i = 0; i < call->arg_count; i++) {
+            int v = call->args[i];
+            c->args[i]  = T->known[v] ? -1 : T->rd[v];
+            c->values[i] = T->known[v] ? T->known_value[v] : 0;
+            c->types[i] = ir_vreg_type(func, v);
+        }
+        if (call->arg_count > 64) {
+            c->kind = CALL_TOO_MANY;
+        } else if (call->callee_kind == IR_CALLEE_VREG) {
+            c->kind   = CALL_POINTER;
+            c->callee = T->rd[call->callee];
+        } else {
+            IrGlobal *global = T->I->module->globals.items[call->callee];
+            c->global = call->callee;
+            if (global->kind == IR_GLOBAL_FUNCTION) c->kind = interp_is_compiler_report(T->I, global->function) && call->arg_count == 4 ? CALL_REPORT : CALL_FUNCTION;
+            else                                    c->kind = interp_c_kind(global->name);
+        }
+        op.code = OP_CALL;
+        op.call = c;
+        op.dst  = dst >= 0 ? op.dst : -1;
+        interp_emit(T, op);
+        return;
+    }
+    default:
+        break;
+    }
+
+    // The rest
+    op.code     = OP_GENERIC;
+    op.irop     = (uint8_t) inst->op;
+    op.cmp      = (uint8_t) inst->cmp;
+    op.src_type = (uint8_t) ir_vreg_type(func, inst->a);
+    op.a        = inst->a >= 0 ? T->rd[inst->a] : -1;
+    op.b        = inst->b >= 0 ? T->rd[inst->b] : -1;
+    op.imm      = inst->imm;
+    interp_emit(T, op);
+}
+
+static void interp_emit_term(InterpTranslator *T, IrBlock *block) {
+    IrTerm *term = &block->term;
+    InterpOp op = { .dst = -1, .a = -1, .b = -1 };
+    switch (term->kind) {
+    case IR_TERM_JMP:
+        op.code   = OP_JMP;
+        op.target = T->block_of_id[term->target->id];
+        break;
+    case IR_TERM_BR:
+        if (T->known[term->cond]) {
+            op.code   = OP_JMP;
+            op.target = T->block_of_id[((T->known_value[term->cond] & 0xff) ? term->target : term->else_target)->id];
+            break;
+        }
+        op.code    = OP_BR;
+        op.a       = T->rd[term->cond];
+        op.target  = T->block_of_id[term->target->id];
+        op.target2 = T->block_of_id[term->else_target->id];
+        break;
+    case IR_TERM_RET:
+        op.code = OP_RET;
+        op.a    = term->value >= 0 ? T->rd[term->value] : -1;
+        break;
+    default:
+        op.code = OP_NO_END;
+        break;
+    }
+    interp_emit(T, op);
+}
+
+// The registers an operation reads, into out (room for 2 and the arguments of a call): their count
+static int interp_op_reads(const InterpOp *op, int *out) {
+    int n = 0;
+    if (op->code == OP_CALL) {
+        if (op->call->kind == CALL_POINTER) out[n++] = op->call->callee;
+        for (int i = 0; i < op->call->arg_count; i++) if (op->call->args[i] >= 0) out[n++] = op->call->args[i];
+        return n;
+    }
+    if (op->a >= 0) out[n++] = op->a;
+    if (op->b >= 0) out[n++] = op->b;
+    return n;
+}
+
+// An operation that only makes its value, which can be left out when the value isn't read
+static bool interp_op_pure(const InterpOp *op) {
+    if (op->code == OP_CONST || op->code == OP_COPY || op->code == OP_FRAME) return true;
+    if (op->code >= OP_ADD_64 && op->code <= OP_UGEI) return true;
+    if (op->code == OP_GENERIC) {
+        switch (op->irop) {
+        case IR_SDIV: case IR_UDIV: case IR_SREM: case IR_UREM: case IR_ICMP: case IR_FCMP: return false;
+        default: return true;
+        }
+    }
+    return false;
+}
+
+static int interp_previous(InterpTranslator *T, int block, int index) {
+    for (int i = index - 1; i >= T->block_first[block]; i--) {
+        if (T->ops.items[i].code != OP_DEAD) return i;
+    }
+    return -1;
+}
+
+static InterpCode *interp_translate(Interp *I, IrFunction *func) {
+    InterpTranslator *T = calloc(1, sizeof(InterpTranslator));
+    T->I     = I;
+    T->func  = func;
+    T->vregs = func->vreg_types.count;
+    int nv = T->vregs, ns = func->slots.count, nb = func->blocks.count;
+    interp_analyze(T);
+
+    // The frame: the registers, then the slots that aren't registers, each at its alignment
+    T->slot_offset = calloc(ns + 1, sizeof(int));
+    int slot_bytes = 0;
+    for (int s = 0; s < ns; s++) {
+        if (T->slot_reg[s] >= 0) continue;
+        int align = func->slots.items[s].align > 0 ? func->slots.items[s].align : 1;
+        slot_bytes = (slot_bytes + align - 1) / align * align;
+        T->slot_offset[s] = slot_bytes;
+        slot_bytes += func->slots.items[s].size;
+    }
+    int slot_base = (T->regs * 8 + 15) & ~15;
+
+    int max_id = func->next_block_id;
+    for (int b = 0; b < nb; b++) if (func->blocks.items[b]->id >= max_id) max_id = func->blocks.items[b]->id + 1;
+    T->block_of_id = calloc(max_id + 1, sizeof(int));
+    for (int b = 0; b < nb; b++) T->block_of_id[func->blocks.items[b]->id] = b;
+
+    T->rd          = malloc((nv + 1) * sizeof(int));
+    T->known       = calloc(nv + 1, sizeof(bool));
+    T->known_value = calloc(nv + 1, sizeof(int64_t));
+    T->frame       = malloc((nv + 1) * sizeof(int));
+    for (int v = 0; v < nv; v++) { T->rd[v] = v; T->frame[v] = INTERP_NO_FRAME; }
+    T->block_first = calloc(nb + 1, sizeof(int));
+    T->block_term  = calloc(nb + 1, sizeof(int));
+
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        T->block_first[b] = T->ops.count;
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->line) T->line = inst->line & ~IR_LINE_GENERATED;
+            interp_emit_inst(T, b, i, inst);
+        }
+        T->block_term[b] = T->ops.count;
+        interp_emit_term(T, block);
+    }
+    T->block_first[nb] = T->ops.count;
+
+    // What isn't read is left out. A register of a slot is state, so what writes it stays
+    int n = T->ops.count;
+    InterpOp *ops = T->ops.items;
+    int *reads = calloc(T->regs + 1, sizeof(int));
+    int max_reads = 2;
+    for (int i = 0; i < n; i++) if (ops[i].code == OP_CALL && ops[i].call->arg_count + 2 > max_reads) max_reads = ops[i].call->arg_count + 2;
+    int *list = malloc(max_reads * sizeof(int));
+    for (int i = 0; i < n; i++) {
+        int count = interp_op_reads(&ops[i], list);
+        for (int r = 0; r < count; r++) reads[list[r]] += 1;
+    }
+    for (bool changed = true; changed; ) {
+        changed = false;
+        for (int i = n - 1; i >= 0; i--) {
+            InterpOp *op = &ops[i];
+            if (op->code == OP_DEAD || !interp_op_pure(op) || op->dst < 0 || op->dst >= nv || reads[op->dst] > 0) continue;
+            int count = interp_op_reads(op, list);
+            for (int r = 0; r < count; r++) reads[list[r]] -= 1;
+            op->code = OP_DEAD;
+            changed = true;
+        }
+    }
+
+    // A branch on a comparison right before it, which nothing else reads, does the comparison
+    for (int b = 0; b < nb; b++) {
+        InterpOp *br = &ops[T->block_term[b]];
+        if (br->code != OP_BR || br->a < 0 || br->a >= nv || reads[br->a] != 1) continue;
+        int p = interp_previous(T, b, T->block_term[b]);
+        if (p < 0 || ops[p].dst != br->a) continue;
+        InterpOp *cmp = &ops[p];
+        if (cmp->code >= OP_EQ && cmp->code <= OP_UGEI) {
+            br->code = (uint16_t)(OP_BEQ + (cmp->code - OP_EQ));
+            br->a    = cmp->a;
+            br->b    = cmp->b;
+            br->imm  = cmp->imm;
+            cmp->code = OP_DEAD;
+            continue;
+        }
+        // min <= x && x <= max: the check that a value fits its width
+        if (cmp->code != OP_AND || cmp->a < 0 || cmp->b < 0 || cmp->a >= nv || cmp->b >= nv || reads[cmp->a] != 1 || reads[cmp->b] != 1) continue;
+        int p2 = interp_previous(T, b, p);
+        int p3 = p2 >= 0 ? interp_previous(T, b, p2) : -1;
+        if (p3 < 0) continue;
+        InterpOp *x = &ops[p3], *y = &ops[p2];
+        if (!((x->dst == cmp->a && y->dst == cmp->b) || (x->dst == cmp->b && y->dst == cmp->a))) continue;
+        if (x->code == OP_SLEI && y->code == OP_SGEI) { InterpOp *t = x; x = y; y = t; }
+        if (x->code != OP_SGEI || y->code != OP_SLEI || x->a != y->a) continue;
+        br->code = OP_BRANGE;
+        br->a    = x->a;
+        br->imm  = x->imm;
+        br->imm2 = y->imm;
+        ops[p].code = ops[p2].code = ops[p3].code = OP_DEAD;
+    }
+
+    // An address made right before a load or store, which nothing else reads, is made by it: x + k is in its immediate,
+    // and the load of x + y adds them itself
+    for (int b = 0; b < nb; b++) {
+        for (int i = T->block_first[b]; i < T->block_term[b]; i++) {
+            InterpOp *op = &ops[i];
+            bool load  = op->code >= OP_LD8_R && op->code <= OP_LDF32_R;
+            bool store = op->code >= OP_ST8_R && op->code <= OP_ST64_R;
+            if (!(load || store) || op->a < 0 || op->a >= nv || reads[op->a] != 1) continue;
+            int p = interp_previous(T, b, i);
+            if (p < 0 || ops[p].dst != op->a) continue;
+            InterpOp *add = &ops[p];
+            if (add->code == OP_ADDI_64 && add->a != op->a) {
+                op->a    = add->a;
+                op->imm += add->imm;
+                add->code = OP_DEAD;
+            } else if (add->code == OP_ADD_64 && load && add->a != op->a && add->b != op->a) {
+                op->code = (uint16_t)(op->code - OP_LD8_R + OP_LD8_X);
+                op->a    = add->a;
+                op->b    = add->b;
+                add->code = OP_DEAD;
+            }
+        }
+    }
+
+    // A block of only a jump is gone through. A jump to the block right after is left out
+    int *to = malloc((nb + 1) * sizeof(int));
+    for (int b = 0; b < nb; b++) {
+        int at = b;
+        for (int hops = 0; hops < nb; hops++) {
+            int first = T->block_first[at];
+            while (first < T->block_term[at] && ops[first].code == OP_DEAD) first++;
+            if (first != T->block_term[at] || ops[first].code != OP_JMP || ops[first].target == at) break;
+            at = ops[first].target;
+        }
+        to[b] = at;
+    }
+    for (int b = 0; b < nb; b++) {
+        InterpOp *term = &ops[T->block_term[b]];
+        if (term->code == OP_JMP || term->code == OP_BR || (term->code >= OP_BEQ && term->code <= OP_BRANGE)) {
+            term->target = to[term->target];
+            if (term->code != OP_JMP) term->target2 = to[term->target2];
+        }
+        if (term->code == OP_JMP && term->target == b + 1) term->code = OP_DEAD;
+    }
+
+    // Compact
+    int *index = malloc((n + 1) * sizeof(int));
+    int live = 0;
+    for (int i = 0; i < n; i++) { index[i] = live; if (ops[i].code != OP_DEAD) live++; }
+    index[n] = live;
+    InterpCode *code = calloc(1, sizeof(InterpCode));
+    code->func       = func;
+    code->ops        = malloc((live + 1) * sizeof(InterpOp));
+    code->op_count   = live;
+    code->slot_base  = slot_base;
+    code->zero_from  = nv * 8;
+    code->frame_size = slot_base + slot_bytes + 16;
+    for (int i = 0, k = 0; i < n; i++) {
+        if (ops[i].code == OP_DEAD) continue;
+        InterpOp op = ops[i];
+        if (op.code == OP_JMP || op.code == OP_BR || (op.code >= OP_BEQ && op.code <= OP_BRANGE)) {
+            int t1 = op.target, t2 = op.target2;
+            op.target = index[T->block_first[t1]];
+            op.steps  = index[T->block_first[t1 + 1]] - index[T->block_first[t1]];
+            if (op.code != OP_JMP) {
+                op.target2 = index[T->block_first[t2]];
+                op.steps2  = index[T->block_first[t2 + 1]] - index[T->block_first[t2]];
+            }
+            if (op.steps  < 1) op.steps  = 1;
+            if (op.steps2 < 1) op.steps2 = 1;
+        }
+        code->ops[k++] = op;
+    }
+    if (live == 0) { code->ops[0] = (InterpOp){ .code = OP_RET, .dst = -1, .a = -1, .b = -1 }; code->op_count = 1; }
+
+    free(index); free(to); free(list); free(reads);
+    for (int b = 0; b < nb; b++) free(T->dropped[b]);
+    free(T->dropped); free(T->def); free(T->def_block); free(T->def_at); free(T->use_start); free(T->uses);
+    free(T->slot_reg); free(T->slot_type); free(T->slot_offset); free(T->moved); free(T->aliased); free(T->block_of_id);
+    free(T->rd); free(T->known); free(T->known_value); free(T->frame); free(T->block_first); free(T->block_term);
+    free(T->ops.items);
+    free(T);
+    return code;
 }
 
 // The memory of the globals: a copy of the data of each, with its pointers to the others, a byte for each function as
@@ -680,8 +1806,10 @@ static void interp_place_globals_from(Interp *I, int from) {
             I->addresses[i] = aligned;
         } else if (global->kind == IR_GLOBAL_FUNCTION) {
             I->addresses[i] = malloc(1);
+            interp_function_add(I, I->addresses[i], i);
         } else {
             I->addresses[i] = interp_find_c_function(global->name, global->library);   // NULL if not found: an error when it is called
+            interp_function_add(I, I->addresses[i], i);
         }
     }
     for (int i = from; i < module->globals.count; i++) {
@@ -1098,30 +2226,39 @@ static bool run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_chec
     }
     free(I->thread_block);
     free(I->stack);
+    interp_free_codes(I);
     return true;
 }
 
 
 //
 // The checks of OnCall attributes (std/prelude/compiler.sd) run in a session of the interpreter that lasts as long as the
-// compiler: a check is lowered once, with what it uses, and each tree it is given is a value lowered into the same
-// module. Its globals stay from one call to the next
+// compiler: a check is lowered once, with what it uses, and its globals stay from one call to the next. The tree of each
+// call is copied into memory of the session, with its pointers set
 //
 
 void     *lower_session_new(Parser *parser, AstFunctionDefn *runner, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context, int *runner_global, int *thrown_offset, int *run_data_allocator_global);
 IrModule *lower_session_module(void *session);
 int       lower_session_function(void *session, AstFunctionDefn *func);
-int       lower_session_value(void *session, RunValue *value);
+int       lower_session_type_info(void *session, Type *type);
 
 typedef struct InterpSession {
-    Parser  *parser;
-    void    *lowering;
-    Interp  *I;
-    int      placed;         // The globals of the module that are placed
-    int      runner_global;
-    int      thrown_offset;
-    uint8_t  run_data_allocator[16];
-    bool     has_run_data_allocator;
+    Parser   *parser;
+    void     *lowering;
+    Interp   *I;
+    int       placed;         // The globals of the module that are placed
+    int       runner_global;
+    int       thrown_offset;
+    uint8_t   run_data_allocator[16];
+    bool      has_run_data_allocator;
+
+    IrArray(struct { AstFunctionDefn *check; int global; }) checks;   // The global of each check, once it is lowered
+    void    **type_keys;      // The address of the descriptor of each type: a hash table, linear probing
+    uint8_t **type_addresses;
+    int       type_capacity;
+    int       type_count;
+    uint8_t  *memory;         // Of the trees, which the checks may keep: it isn't given back
+    int64_t   memory_left;
 } InterpSession;
 
 static InterpSession *interp_session = NULL;
@@ -1159,26 +2296,116 @@ static InterpSession *interp_session_get(Parser *parser, AstFunctionDefn *runner
     return S;
 }
 
-// Runs the check of the OnCall attribute of a function for a call: runner(check, tree), with the tree baked into the
-// session as one blob. allocators are the offsets of the Allocators of the lists of the tree, and node_offsets those of its
-// nodes, which reports point at (node_asts). False when the check reports an error or fails, which is reported
+// The global of the check in the session, lowered the first time. -1 when it can't be lowered, which is reported
+static int interp_session_check(InterpSession *S, AstFunctionDefn *check) {
+    for (int i = 0; i < S->checks.count; i++) {
+        if (S->checks.items[i].check == check) return S->checks.items[i].global;
+    }
+    int global = lower_session_function(S->lowering, check);
+    if (global < 0) return -1;
+    interp_session_place(S);
+    typeof(*S->checks.items) entry = { check, global };
+    ir_array_push(S->checks, entry);
+    return global;
+}
+
+// The address of the descriptor of the type in the session, lowered the first time. NULL when it can't be lowered
+static uint8_t *interp_session_type_info(InterpSession *S, Type *type) {
+    if (S->type_count * 2 + 2 > S->type_capacity) {
+        int     old_capacity = S->type_capacity;
+        void  **old_keys = S->type_keys;
+        uint8_t **old_addresses = S->type_addresses;
+        S->type_capacity  = old_capacity ? old_capacity * 2 : 256;
+        S->type_keys      = calloc(S->type_capacity, sizeof(void *));
+        S->type_addresses = calloc(S->type_capacity, sizeof(uint8_t *));
+        uintptr_t mask = S->type_capacity - 1;
+        for (int i = 0; i < old_capacity; i++) {
+            if (!old_keys[i]) continue;
+            uintptr_t at = interp_block_hash((uintptr_t) old_keys[i]) & mask;
+            while (S->type_keys[at]) at = (at + 1) & mask;
+            S->type_keys[at] = old_keys[i];
+            S->type_addresses[at] = old_addresses[i];
+        }
+        free(old_keys);
+        free(old_addresses);
+    }
+    uintptr_t mask = S->type_capacity - 1;
+    uintptr_t at = interp_block_hash((uintptr_t) type) & mask;
+    while (S->type_keys[at]) {
+        if (S->type_keys[at] == type) return S->type_addresses[at];
+        at = (at + 1) & mask;
+    }
+    int global = lower_session_type_info(S->lowering, type);
+    if (global < 0) return NULL;
+    interp_session_place(S);
+    S->type_keys[at] = type;
+    S->type_addresses[at] = S->I->addresses[global];
+    S->type_count += 1;
+    return S->I->addresses[global];
+}
+
+// Memory of the session for a tree, 16 aligned
+static uint8_t *interp_session_memory(InterpSession *S, int64_t size) {
+    size = (size + 15) & ~(int64_t) 15;
+    if (size > 64 * 1024) return calloc(1, size);
+    if (size > S->memory_left) {
+        S->memory = calloc(1, 1 << 20);
+        S->memory_left = 1 << 20;
+    }
+    uint8_t *memory = S->memory;
+    S->memory      += size;
+    S->memory_left -= size;
+    return memory;
+}
+
+// Runs the check of the OnCall attribute of a function for a call: runner(check, tree). The tree is one blob, whose
+// pointers are its relocations: into the blob, or to the descriptor of a type. allocators are the offsets of the
+// Allocators of the lists of the tree, and node_offsets those of its nodes, which reports point at (node_asts). False when
+// the check reports an error or fails, which is reported
+// The checks that couldn't be lowered, e.g as they have errors: reported at their first call, and not again at the next
+static struct { Parser *parser; IrArray(AstFunctionDefn *) checks; } interp_failed_checks;
+
 bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context,
-                 RunValue *tree, int *allocators, int allocator_count, int *node_offsets, Ast **node_asts, int node_count, Ast *at, const char *function_name) {
+                 uint8_t *tree, int64_t tree_size, RunReloc *relocs, int reloc_count, int *allocators, int allocator_count,
+                 int *node_offsets, Ast **node_asts, int node_count, Ast *at, const char *function_name) {
+    if (interp_failed_checks.parser != parser) {
+        interp_failed_checks.parser = parser;
+        interp_failed_checks.checks.count = 0;
+    }
+    for (int i = 0; i < interp_failed_checks.checks.count; i++) {
+        if (interp_failed_checks.checks.items[i] == check) return false;
+    }
     InterpSession *S = interp_session_get(parser, runner, ensure_checked, context, at);
     if (S == NULL) return false;
     Interp *I = S->I;
 
-    int check_global = lower_session_function(S->lowering, check);
-    if (check_global < 0) { interp_session = NULL; return false; }   // Reported. The module may be half lowered, so a new session is made
-    int global = lower_session_value(S->lowering, tree);
-    if (global < 0) { interp_session = NULL; return false; }
-    interp_session_place(S);
+    int check_global = interp_session_check(S, check);
+    if (check_global < 0) {
+        // Reported. The module may be half lowered, so a new session is made
+        ir_array_push(interp_failed_checks.checks, check);
+        interp_session = NULL;
+        return false;
+    }
 
-    uint8_t *base = I->addresses[global] + tree->blobs.items[0].prefix;
+    uint8_t *base = interp_session_memory(S, tree_size);
+    memcpy(base, tree, tree_size);
+    for (int i = 0; i < reloc_count; i++) {
+        RunReloc reloc = relocs[i];
+        uint8_t *target = NULL;
+        if (reloc.blob == 0) {
+            target = base + reloc.addend;
+        } else if (reloc.kind == IR_SOURCE_TYPE_INFO) {
+            target = interp_session_type_info(S, reloc.source);
+            if (target == NULL) { interp_session = NULL; return false; }
+            target += reloc.addend;
+        }
+        memcpy(base + reloc.offset, &target, 8);
+    }
     for (int i = 0; i < allocator_count; i++) {
         if (S->has_run_data_allocator) memcpy(base + allocators[i], S->run_data_allocator, 16);
     }
-    uint8_t **node_addresses = malloc((node_count + 1) * sizeof(uint8_t *));
+    uint8_t *small[64];
+    uint8_t **node_addresses = node_count <= 64 ? small : malloc(node_count * sizeof(uint8_t *));
     for (int i = 0; i < node_count; i++) node_addresses[i] = base + node_offsets[i];
 
     I->steps          = 0;
@@ -1200,7 +2427,7 @@ bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check
         }
         ok = false;
     } else {
-        int64_t args[2] = { (int64_t) I->addresses[check_global], (int64_t) node_addresses[0] };
+        int64_t args[2] = { (int64_t) I->addresses[check_global], (int64_t) base };
         int64_t thrown = interp_call(I, func, args, 2);
         if (thrown != 0) {
             const char *text = NULL;
@@ -1218,6 +2445,6 @@ bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check
     I->node_addresses = NULL;
     I->node_asts      = NULL;
     I->node_count     = 0;
-    free(node_addresses);
+    if (node_addresses != small) free(node_addresses);
     return ok;
 }

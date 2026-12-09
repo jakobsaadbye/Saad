@@ -1,0 +1,9 @@
+// The check of an OnCall is a function with a name, not a lambda
+// expect-error: The check of an OnCall is a function declared with ::
+
+@compiler.OnCall((call: *ast.FunctionCall) {})
+f :: (a: int) {}
+
+main :: () {
+    f(1);
+}
