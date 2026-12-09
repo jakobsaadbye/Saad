@@ -8166,11 +8166,10 @@ static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled)
     return type;
 }
 
-// compiler.error, warning, info or hint of std/prelude/compiler.sd
+// compiler.report of std/prelude/compiler.sd
 static bool is_compiler_report(Typer *typer, AstFunctionDefn *func_defn) {
     if (typer->parser->compiler_file == NULL || func_defn->identifier == NULL || func_defn->head.head.file != typer->parser->compiler_file) return false;
-    char *name = func_defn->identifier->name;
-    return strcmp(name, "error") == 0 || strcmp(name, "warning") == 0 || strcmp(name, "info") == 0 || strcmp(name, "hint") == 0;
+    return strcmp(func_defn->identifier->name, "report") == 0;
 }
 
 // If the check is of the body of a copy of a function with Code parameters, not of a lambda in it
@@ -8202,30 +8201,43 @@ static char *known_report_value(Typer *typer, AstExpr *value) {
     }
 }
 
-// compiler.error(at, format, values...) in a copy of a function with Code parameters: reported while compiling, at the
+// compiler.report(kind, at, format, values...) in a copy of a function with Code parameters: reported while compiling, at the
 // part of the code given, or at the call of the function. The call isn't a part of the program
-static Type *check_compiler_report(Typer *typer, AstFunctionCall *call, AstFunctionDefn *func_defn) {
+static Type *check_compiler_report(Typer *typer, AstFunctionCall *call) {
     Parser *parser = typer->parser;
-    char *name = func_defn->identifier->name;
     if (typer->runtime_branch_depth > 0) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "compiler.%s is reported while compiling, but this one is in an if, a loop or a switch that runs in the program", name);
+        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "compiler.report is reported while compiling, but this one is in an if, a loop or a switch that runs in the program");
         report_error_ast(parser, LABEL_HINT, NULL, "Put it in an if of what is known of a Code, e.g if b.op == \"/\" { ... }");
         return NULL;
     }
     int count = call->arguments.count;
-    if (count < 2) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "compiler.%s takes where, a format and its values", name);
+    if (count < 3) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)call, "compiler.report takes the kind, where, a format and its values");
         return NULL;
     }
     AstExpr **values = malloc(count * sizeof(AstExpr *));
     for (int i = 0; i < count; i++) {
         AstArgument *arg = ((AstArgument **)call->arguments.items)[i];
         if (arg->ident || arg->is_vararg) {
-            report_error_ast(parser, LABEL_ERROR, (Ast *)arg, "The values of compiler.%s are given in their order, without spreading", name);
+            report_error_ast(parser, LABEL_ERROR, (Ast *)arg, "The values of compiler.report are given in their order, without spreading");
             return NULL;
         }
         values[i] = arg->value;
     }
+
+    // The kind: a value of ReportKind, e.g .error
+    Type *kind_type = NULL;
+    AstIdentifier *kind_ident = find_identifier_in_scope(parser->compiler_file->scope, "ReportKind");
+    if (kind_ident) kind_type = kind_ident->type;
+    if (!check_expression(typer, values[0], kind_type)) return NULL;
+    AstExpr *kind = values[0]->replacement ? values[0]->replacement : values[0];
+    if (kind->head.kind != AST_ENUM_LITERAL || !((AstEnumLiteral *)kind)->identifier) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)values[0], "The kind of compiler.report is known while compiling, e.g .error");
+        return NULL;
+    }
+    char *name = ((AstEnumLiteral *)kind)->identifier->name;
+    values++;
+    count--;
 
     // Where: a part of a Code, or null for the call of the function
     Ast *at = (Ast *)typer->code_call;
@@ -8233,7 +8245,7 @@ static Type *check_compiler_report(Typer *typer, AstFunctionCall *call, AstFunct
     AstExpr *part = known_code(typer, values[0], &from);
     if (part) at = (Ast *)part;
     else if (!(values[0]->head.kind == AST_LITERAL && ((AstLiteral *)values[0])->kind == LITERAL_NULL)) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)values[0], "This is where compiler.%s reports: a part of a Code, e.g b.left, or null for the call", name);
+        report_error_ast(parser, LABEL_ERROR, (Ast *)values[0], "This is where compiler.report reports: a part of a Code, e.g b.left, or null for the call");
         return NULL;
     }
 
@@ -8244,7 +8256,7 @@ static Type *check_compiler_report(Typer *typer, AstFunctionCall *call, AstFunct
     }
     char *format = known_report_value(typer, values[1]);
     if (format == NULL || values[1]->type == NULL || values[1]->type->kind != TYPE_STRING) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)values[1], "The format of compiler.%s is known while compiling: a string literal, or e.g b.op", name);
+        report_error_ast(parser, LABEL_ERROR, (Ast *)values[1], "The format of compiler.report is known while compiling: a string literal, or e.g b.op");
         return NULL;
     }
     StringBuilder text = sb_init(64);
@@ -8255,7 +8267,7 @@ static Type *check_compiler_report(Typer *typer, AstFunctionCall *call, AstFunct
         if (*c != '%' || next >= count) { sb_append(&text, "%c", *c); continue; }
         char *value = known_report_value(typer, values[next]);
         if (!value) {
-            report_error_ast(parser, LABEL_ERROR, (Ast *)values[next], "The values of compiler.%s are known while compiling: literals, or what is known of a Code, e.g b.op or b.left", name);
+            report_error_ast(parser, LABEL_ERROR, (Ast *)values[next], "The values of compiler.report are known while compiling: literals, or what is known of a Code, e.g b.op or b.left");
             return NULL;
         }
         sb_append(&text, "%s", value);
@@ -9009,7 +9021,7 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
     if (func_defn->has_code_params && func_defn->generic_function == NULL) return check_code_call(typer, call, func_defn);
 
     // compiler.error, warning, info and hint in a copy of a function with Code parameters are reported while compiling
-    if (is_compiler_report(typer, func_defn) && is_in_code_copy(typer)) return check_compiler_report(typer, call, func_defn);
+    if (is_compiler_report(typer, func_defn) && is_in_code_copy(typer)) return check_compiler_report(typer, call);
 
     if (call->type_args.count > 0 && !is_generic_function(func_defn)) {
         const char *name = func_defn->identifier ? func_defn->identifier->name : "The function";

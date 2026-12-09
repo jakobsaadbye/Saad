@@ -159,10 +159,10 @@ where :: (c: Code<(T) -> bool>) -> Query<T> {
 }
 ```
 
-### compiler.error
+### compiler.report
 
-`compiler.error(node, message)` in an `eval` reports a compile error at the code of the node, e.g where the lambda was
-written, and the build fails. `compiler.warning(node, message)` is the same for a warning. This is how a library checks
+`compiler.report(.error, node, message)` in an `eval` reports a compile error at the code of the node, e.g where the lambda was
+written, and the build fails. `compiler.report(.warning, node, message)` is the same for a warning. This is how a library checks
 the code it is given, like the compiler checks its own.
 
 ## What gets simpler
@@ -196,7 +196,7 @@ the code it is given, like the compiler checks its own.
    condition leaving out the other branch.
 4. **Done** dbms on `Code<F>`, making its SQL of the tree when the query runs, and the expression trees are deleted.
    Making the SQL while compiling was left out, to keep compile times small.
-5. `compiler.error` and `compiler.warning` in an `eval`.
+5. `compiler.report` in an `eval`.
 
 ## Open
 
