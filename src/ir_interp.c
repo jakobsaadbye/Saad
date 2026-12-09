@@ -407,6 +407,7 @@ typedef struct InterpCall {
     IrType     *types;
     IrCall     *call;
     InterpCode *code;       // Of the function, once it is translated
+    uint8_t    *last;       // A call through a pointer: the last function it called, whose code is in code
 } InterpCall;
 
 // The operations, as an X macro, so the loop can have a label of each (interp_run):
@@ -417,6 +418,9 @@ typedef struct InterpCall {
 //   * The comparisons are in the order of IrCmp from IR_CMP_EQ.
 //   * OP_GENERIC is the rest, by irop: division, shifts, floats and their conversions.
 //   * A branch goes to target, or to target2 when its condition doesn't hold. OP_BRANGE: imm <= a <= imm2.
+//   * OP_LOOP is a jump back, which counts the steps of an eval that runs too long. A branch back goes through one.
+//   * _CK adds with the check that the sum fits its width (32 or 64 bits): it goes to target2 when it doesn't.
+//   * OP_STREQ: if the strings at a and b (imm and imm2 when -1) are the same, the == of strings.
 #define INTERP_OPCODES(X) \
     X(OP_DEAD) X(OP_CONST) X(OP_COPY) X(OP_FRAME) X(OP_FAIL_GLOBAL) X(OP_NO_END) \
     X(OP_LD8_R) X(OP_LD16_R) X(OP_LD32_R) X(OP_LD64_R) X(OP_LDF32_R) \
@@ -438,7 +442,8 @@ typedef struct InterpCall {
     X(OP_JMP) X(OP_BR) \
     X(OP_BEQ) X(OP_BNE) X(OP_BSLT) X(OP_BSLE) X(OP_BSGT) X(OP_BSGE) X(OP_BULT) X(OP_BULE) X(OP_BUGT) X(OP_BUGE) \
     X(OP_BEQI) X(OP_BNEI) X(OP_BSLTI) X(OP_BSLEI) X(OP_BSGTI) X(OP_BSGEI) X(OP_BULTI) X(OP_BULEI) X(OP_BUGTI) X(OP_BUGEI) \
-    X(OP_BRANGE) X(OP_RET)
+    X(OP_BRANGE) X(OP_RET) \
+    X(OP_LOOP) X(OP_ADDI_CK32) X(OP_ADD_CK32) X(OP_ADDI_CK64) X(OP_ADD_CK64) X(OP_STREQ)
 
 typedef enum InterpOpCode {
 #define INTERP_OPCODE_ENUM(name) name,
@@ -467,7 +472,6 @@ struct InterpCode {
     int         op_count;
     int         frame_size;   // Bytes: the registers, then the slots from slot_base
     int         slot_base;
-    int         zero_from;    // The registers of slots and the slots are zeroed: a vreg is written before it is read
 };
 
 static int64_t interp_run(Interp *I, InterpCode *code, int64_t *args, int arg_count);
@@ -630,11 +634,14 @@ static int64_t interp_call_op(Interp *I, int64_t *regs, InterpCall *c) {
     case CALL_REPORT_AT:
         return interp_report_at(I, args);
     case CALL_POINTER: {
+        if (c->last && (uint8_t *) regs[c->callee] == c->last) return interp_run(I, c->code, args, c->arg_count);
         IrGlobal *global = interp_function_at(I, (uint8_t *) regs[c->callee]);
         if (global == NULL) interp_fail(I, "eval called a pointer that isn't a function");
         if (global->kind == IR_GLOBAL_FUNCTION) {
             if (interp_is_compiler_report(I, global->function) && c->arg_count == 4) return interp_report(I, args);
-            return interp_run(I, interp_code_of(I, global->index), args, c->arg_count);
+            c->code = interp_code_of(I, global->index);
+            c->last = (uint8_t *) regs[c->callee];
+            return interp_run(I, c->code, args, c->arg_count);
         }
         return interp_call_c(I, interp_c_kind(global->name), global, c, args);
     }
@@ -643,9 +650,9 @@ static int64_t interp_call_op(Interp *I, int64_t *regs, InterpCall *c) {
     }
 }
 
-// Memory for the frame of a call, on the stack of the interpreter, which is given back when the call returns, zeroed from
-// the offset on. On the heap when the stack is full
-static void *interp_frame_allocate(Interp *I, int64_t size, int64_t zero_from, bool *heap) {
+// Memory for the frame of a call, on the stack of the interpreter, which is given back when the call returns. It isn't
+// zeroed: the IR writes each value before it reads it, as in a native frame. On the heap when the stack is full
+static void *interp_frame_allocate(Interp *I, int64_t size, bool *heap) {
     size = (size + 15) & ~(int64_t) 15;
     if (I->stack == NULL) {
         I->stack_capacity = 8 << 20;
@@ -654,7 +661,6 @@ static void *interp_frame_allocate(Interp *I, int64_t size, int64_t zero_from, b
     if (I->stack && I->stack_top + size <= I->stack_capacity) {
         uint8_t *memory = I->stack + I->stack_top;
         I->stack_top += size;
-        memset(memory + zero_from, 0, size - zero_from);
         *heap = false;
         return memory;
     }
@@ -769,7 +775,7 @@ static int64_t interp_run(Interp *I, InterpCode *code, int64_t *args, int arg_co
 
     int64_t  stack_top = I->stack_top;
     bool     heap;
-    uint8_t *frame = interp_frame_allocate(I, code->frame_size, code->zero_from, &heap);
+    uint8_t *frame = interp_frame_allocate(I, code->frame_size, &heap);
     int64_t *regs  = (int64_t *) frame;
     uint8_t *fp    = frame + code->slot_base;
     for (int i = 0; i < arg_count; i++) regs[func->params.items[i]] = args[i];
@@ -794,7 +800,7 @@ static int64_t interp_run(Interp *I, InterpCode *code, int64_t *args, int arg_co
 #endif
 
 #define FAIL(...)   do { I->line = pc->line; interp_fail(I, __VA_ARGS__); } while (0)
-#define GO(t, n)    do { if ((steps += (n)) > INTERP_MAX_STEPS) { I->steps = steps; FAIL("eval ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS); } pc = ops + (t); DISPATCH(); } while (0)
+#define GO(t, n)    do { pc = ops + (t); DISPATCH(); } while (0)
 #define BRANCH(c)   do { if (c) GO(pc->target, pc->steps); else GO(pc->target2, pc->steps2); } while (0)
 #define NEXT(stmt)  { stmt; pc++; DISPATCH(); }
 #define AT_R        uint8_t *p = (uint8_t *) regs[pc->a] + pc->imm
@@ -934,6 +940,16 @@ static int64_t interp_run(Interp *I, InterpCode *code, int64_t *args, int arg_co
         CASE(OP_BUGEI)  BRANCH(UA >= UI);
         CASE(OP_BRANGE) BRANCH(A >= pc->imm && A <= pc->imm2);
         CASE(OP_RET)    result = pc->a >= 0 ? A : 0; goto done;
+        CASE(OP_LOOP) {
+            if ((steps += pc->steps) > INTERP_MAX_STEPS) { I->steps = steps; FAIL("eval ran too long (more than %lld instructions)", (long long) INTERP_MAX_STEPS); }
+            pc = ops + pc->target;
+            DISPATCH();
+        }
+        CASE(OP_ADDI_CK32) { int64_t v = (int64_t)(UA + UI); if (v != (int32_t) v) GO(pc->target2, 0); regs[pc->dst] = v; pc++; DISPATCH(); }
+        CASE(OP_ADD_CK32)  { int64_t v = (int64_t)(UA + UB); if (v != (int32_t) v) GO(pc->target2, 0); regs[pc->dst] = v; pc++; DISPATCH(); }
+        CASE(OP_ADDI_CK64) { uint64_t v = UA + UI; if ((int64_t)((UA ^ v) & (UI ^ v)) < 0) GO(pc->target2, 0); regs[pc->dst] = (int64_t) v; pc++; DISPATCH(); }
+        CASE(OP_STREQ) NEXT(regs[pc->dst] = interp_compare_strings((uint8_t *)(pc->a >= 0 ? A : pc->imm), (uint8_t *)(pc->b >= 0 ? B : pc->imm2)))
+        CASE(OP_ADD_CK64)  { uint64_t v = UA + UB; if ((int64_t)((UA ^ v) & (UB ^ v)) < 0) GO(pc->target2, 0); regs[pc->dst] = (int64_t) v; pc++; DISPATCH(); }
 
         default:
 #if INTERP_THREADED
@@ -1098,7 +1114,8 @@ static bool interp_uses_within(InterpTranslator *T, int vreg, int slot, int bloc
             if (use.at <= from || use.at > to) return false;
         } else {
             IrBlock *there = T->func->blocks.items[use.block];
-            if (to < here->insts.count || there->preds.count != 1 || there->preds.items[0] != here) return false;
+            // It is translated after the block, so the register is known there
+            if (to < here->insts.count || use.block < block || there->preds.count != 1 || there->preds.items[0] != here) return false;
             if (use.at > interp_slot_written(T, use.block, slot, 0)) return false;
         }
         IrInst *user = interp_inst_at(T, use);
@@ -1539,6 +1556,16 @@ static void interp_emit_inst(InterpTranslator *T, int b, int at, IrInst *inst) {
             }
             else                                    c->kind = interp_c_kind(global->name);
         }
+        if (c->kind == CALL_COMPARE_STRINGS && c->arg_count == 2 && dst >= 0) {
+            op.code = OP_STREQ;
+            op.a    = c->args[0];
+            op.b    = c->args[1];
+            op.imm  = c->args[0] < 0 ? c->values[0] : 0;
+            op.imm2 = c->args[1] < 0 ? c->values[1] : 0;
+            free(c->args); free(c->values); free(c->types); free(c);
+            interp_emit(T, op);
+            return;
+        }
         op.code = OP_CALL;
         op.call = c;
         op.dst  = dst >= 0 ? op.dst : -1;
@@ -1623,7 +1650,458 @@ static int interp_previous(InterpTranslator *T, int block, int index) {
     return -1;
 }
 
+//
+// Inlining: a call of a small function is replaced by a copy of its body, before the function is translated. A call
+// costs much more than an operation (the arguments, a frame, and back), and the functions of the library that checks
+// call are mostly small, e.g List.indexRef and List.elements. The copy is made for the interpreter only: the IR of the
+// module stays as it is. The parameters of the copy are the arguments, its vregs and slots are new ones of the function,
+// and its returns store their value in a slot and go on after the call, where the slot is read (a register once the
+// slot is promoted)
+//
+
+#define INTERP_INLINE_SIZE   48   // The instructions of a function that is put in where it is called
+#define INTERP_INLINE_BUDGET 600  // And of all the copies in a function
+#define INTERP_INLINE_DEPTH  4
+
+static int interp_function_size(IrFunction *func) {
+    int size = 0;
+    for (int b = 0; b < func->blocks.count; b++) size += func->blocks.items[b]->insts.count + 1;
+    return size;
+}
+
+// The function a call can be replaced by, or NULL
+static IrFunction *interp_inline_callee(Interp *I, IrFunction *caller, IrInst *inst) {
+    IrCall *call = inst->call;
+    if (call->callee_kind != IR_CALLEE_DIRECT || call->callee < 0 || call->callee >= I->module->globals.count) return NULL;
+    IrGlobal *global = I->module->globals.items[call->callee];
+    if (global->kind != IR_GLOBAL_FUNCTION || global->function == NULL) return NULL;
+    IrFunction *callee = global->function;
+    if (callee == caller || callee->blocks.count == 0 || callee->params.count != call->arg_count) return NULL;
+    if (interp_is_compiler_report(I, callee) || interp_is_compiler_function(I, callee, "reportAt")) return NULL;   // Taken by the compiler
+    if (interp_function_size(callee) > INTERP_INLINE_SIZE) return NULL;
+    for (int b = 0; b < callee->blocks.count; b++) {
+        IrBlock *block = callee->blocks.items[b];
+        if (block->term.kind == IR_TERM_NONE) return NULL;
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *in = &block->insts.items[i];
+            if (in->op == IR_CALL && in->call->callee_kind == IR_CALLEE_DIRECT && in->call->callee == callee->global) return NULL;   // Recursive
+        }
+    }
+    return callee;
+}
+
+static IrInst interp_inline_copy(IrInst *from, int *vreg_of, int slot_base, int line) {
+    IrInst inst = *from;
+    if (inst.dst >= 0) inst.dst = vreg_of[inst.dst];
+    if (inst.a >= 0)   inst.a   = vreg_of[inst.a];
+    if (inst.b >= 0)   inst.b   = vreg_of[inst.b];
+    if (inst.addr.kind == IR_ADDR_VREG) inst.addr.base = vreg_of[inst.addr.base];
+    if (inst.addr.kind == IR_ADDR_SLOT) inst.addr.base += slot_base;
+    if (inst.op == IR_SLOT_ADDR) inst.imm += slot_base;
+    if (inst.op == IR_CALL) {
+        IrCall *call = malloc(sizeof(IrCall));
+        *call = *from->call;
+        call->args = malloc((call->arg_count + 1) * sizeof(int));
+        for (int i = 0; i < call->arg_count; i++) call->args[i] = vreg_of[from->call->args[i]];
+        if (call->callee_kind == IR_CALLEE_VREG) call->callee = vreg_of[call->callee];
+        inst.call = call;
+    }
+    inst.line  = line;   // Where the call is: the lines of the copy are of another file
+    inst.scope = 0;
+    return inst;
+}
+
+// A copy of the function, with its calls of small functions replaced by their bodies
+static IrFunction *interp_inline(Interp *I, IrFunction *func) {
+    // The copy: its own blocks, instructions, vregs and slots, as they grow
+    IrFunction *copy = malloc(sizeof(IrFunction));
+    *copy = *func;
+    copy->liveness = NULL;
+    copy->vreg_types.items = NULL; copy->vreg_types.count = copy->vreg_types.capacity = 0;
+    for (int v = 0; v < func->vreg_types.count; v++) ir_array_push(copy->vreg_types, func->vreg_types.items[v]);
+    copy->slots.items = NULL; copy->slots.count = copy->slots.capacity = 0;
+    for (int v = 0; v < func->slots.count; v++) ir_array_push(copy->slots, func->slots.items[v]);
+    copy->blocks.items = NULL; copy->blocks.count = copy->blocks.capacity = 0;
+    IrBlock **blocks_of = malloc(func->blocks.count * sizeof(IrBlock *));
+    for (int b = 0; b < func->blocks.count; b++) {
+        IrBlock *block = malloc(sizeof(IrBlock));
+        *block = *func->blocks.items[b];
+        block->insts.items = NULL; block->insts.count = block->insts.capacity = 0;
+        for (int i = 0; i < func->blocks.items[b]->insts.count; i++) ir_array_push(block->insts, func->blocks.items[b]->insts.items[i]);
+        block->preds.items = NULL; block->preds.count = block->preds.capacity = 0;
+        blocks_of[b] = block;
+        ir_array_push(copy->blocks, block);
+    }
+    for (int b = 0; b < copy->blocks.count; b++) {
+        IrTerm *term = &copy->blocks.items[b]->term;
+        for (int k = 0; k < func->blocks.count; k++) {
+            if (term->target == func->blocks.items[k])      term->target = blocks_of[k];
+            if (term->else_target == func->blocks.items[k]) term->else_target = blocks_of[k];
+        }
+    }
+    free(blocks_of);
+
+    IrArray(int) depth_of = {0};   // The depth of inlining of each block of the copy
+    for (int b = 0; b < copy->blocks.count; b++) ir_array_push(depth_of, 0);
+    int budget = INTERP_INLINE_BUDGET;
+
+    for (int b = 0; b < copy->blocks.count; b++) {
+        if (depth_of.items[b] >= INTERP_INLINE_DEPTH) continue;
+        for (int i = 0; i < copy->blocks.items[b]->insts.count; i++) {
+            IrBlock *block = copy->blocks.items[b];
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op != IR_CALL) continue;
+            IrFunction *callee = interp_inline_callee(I, copy, inst);
+            if (!callee) continue;
+            int size = interp_function_size(callee);
+            if (size > budget) continue;
+            budget -= size;
+            IrInst call_inst = *inst;
+            int depth = depth_of.items[b] + 1;
+
+            // After the call: the rest of the block, which starts with the value of the call
+            IrBlock *after = ir_block_new(copy, "inline.after");
+            after->term = block->term;
+            int ret_slot = -1;
+            if (call_inst.dst >= 0 && callee->return_type != IR_VOID) {
+                ret_slot = ir_new_slot(copy, ir_type_size(callee->return_type), ir_type_size(callee->return_type), "inline.result");
+                IrInst load = {0};
+                load.op = IR_LOAD; load.type = callee->return_type; load.dst = call_inst.dst; load.a = IR_NO_VREG; load.b = IR_NO_VREG;
+                load.addr.kind = IR_ADDR_SLOT; load.addr.base = ret_slot; load.addr.offset = 0; load.line = call_inst.line;
+                ir_array_push(after->insts, load);
+            }
+            for (int k = i + 1; k < block->insts.count; k++) ir_array_push(after->insts, block->insts.items[k]);
+            block->insts.count = i;
+
+            // The body: new vregs for its own, the arguments for its parameters, and new slots
+            int *vreg_of = malloc((callee->vreg_types.count + 1) * sizeof(int));
+            for (int v = 0; v < callee->vreg_types.count; v++) vreg_of[v] = -1;
+            for (int p = 0; p < callee->params.count; p++) vreg_of[callee->params.items[p]] = call_inst.call->args[p];
+            for (int v = 0; v < callee->vreg_types.count; v++) {
+                if (vreg_of[v] < 0) vreg_of[v] = callee->vreg_types.items[v] == IR_VOID ? -1 : ir_new_vreg(copy, callee->vreg_types.items[v]);
+            }
+            int slot_base = copy->slots.count;
+            for (int s = 0; s < callee->slots.count; s++) ir_new_slot(copy, callee->slots.items[s].size, callee->slots.items[s].align, callee->slots.items[s].name);
+
+            IrBlock **body = malloc(callee->blocks.count * sizeof(IrBlock *));
+            for (int k = 0; k < callee->blocks.count; k++) body[k] = ir_block_new(copy, callee->blocks.items[k]->name);
+            for (int k = 0; k < callee->blocks.count; k++) {
+                IrBlock *from = callee->blocks.items[k], *to = body[k];
+                for (int q = 0; q < from->insts.count; q++) ir_array_push(to->insts, interp_inline_copy(&from->insts.items[q], vreg_of, slot_base, call_inst.line));
+                to->term = from->term;
+                if (from->term.cond >= 0) to->term.cond = vreg_of[from->term.cond];
+                for (int t = 0; t < callee->blocks.count; t++) {
+                    if (from->term.target == callee->blocks.items[t])      to->term.target = body[t];
+                    if (from->term.else_target == callee->blocks.items[t]) to->term.else_target = body[t];
+                }
+                if (from->term.kind == IR_TERM_RET) {
+                    if (ret_slot >= 0 && from->term.value >= 0) {
+                        IrInst store = {0};
+                        store.op = IR_STORE; store.type = callee->return_type; store.dst = IR_NO_VREG; store.a = vreg_of[from->term.value]; store.b = IR_NO_VREG;
+                        store.addr.kind = IR_ADDR_SLOT; store.addr.base = ret_slot; store.addr.offset = 0; store.line = call_inst.line;
+                        ir_array_push(to->insts, store);
+                    }
+                    to->term.kind = IR_TERM_JMP;
+                    to->term.value = IR_NO_VREG;
+                    to->term.cond = IR_NO_VREG;
+                    to->term.target = after;
+                    to->term.else_target = NULL;
+                }
+            }
+            block->term.kind = IR_TERM_JMP;
+            block->term.cond = IR_NO_VREG;
+            block->term.value = IR_NO_VREG;
+            block->term.target = body[0];
+            block->term.else_target = NULL;
+
+            // In the layout: the body after the block, then the rest
+            int at = b + 1;
+            int added = callee->blocks.count + 1;
+            for (int k = 0; k < added; k++) { ir_array_push(copy->blocks, NULL); ir_array_push(depth_of, 0); }
+            memmove(&copy->blocks.items[at + added], &copy->blocks.items[at], (copy->blocks.count - added - at) * sizeof(IrBlock *));
+            memmove(&depth_of.items[at + added], &depth_of.items[at], (depth_of.count - added - at) * sizeof(int));
+            for (int k = 0; k < callee->blocks.count; k++) { copy->blocks.items[at + k] = body[k]; depth_of.items[at + k] = depth; }
+            copy->blocks.items[at + callee->blocks.count] = after;
+            depth_of.items[at + callee->blocks.count] = depth_of.items[b];
+            free(body);
+            free(vreg_of);
+            break;   // The rest of the block is in 'after', which comes later
+        }
+    }
+    free(depth_of.items);
+
+    // The layout is in reverse postorder, so a block is translated after the blocks that come before it in each path,
+    // where its values are made (the translator knows a register by the instruction that makes it)
+    int nb = copy->blocks.count;
+    for (int b = 0; b < nb; b++) copy->blocks.items[b]->index = b;
+    bool *seen = calloc(nb + 1, sizeof(bool));
+    int *order = malloc((nb + 1) * sizeof(int)), placed = nb;
+    int *stack = malloc((nb + 1) * sizeof(int)), *next = calloc(nb + 1, sizeof(int)), top = 0;
+    stack[top++] = 0; seen[0] = true;
+    while (top > 0) {
+        IrBlock *block = copy->blocks.items[stack[top - 1]];
+        int count = ir_block_successor_count(block);
+        // The else of a branch first, so the then comes right after the block
+        if (next[block->index] < count) {
+            int j = count - 1 - next[block->index]++;
+            IrBlock *succ = ir_block_successor(block, j);
+            if (succ && !seen[succ->index]) { seen[succ->index] = true; stack[top++] = succ->index; }
+            continue;
+        }
+        order[--placed] = block->index;
+        top--;
+    }
+    IrBlock **old = malloc((nb + 1) * sizeof(IrBlock *));
+    memcpy(old, copy->blocks.items, nb * sizeof(IrBlock *));
+    copy->blocks.count = 0;
+    for (int k = placed; k < nb; k++) copy->blocks.items[copy->blocks.count++] = old[order[k]];
+    free(old); free(seen); free(order); free(stack); free(next);
+
+    for (int b = 0; b < copy->blocks.count; b++) copy->blocks.items[b]->index = b;
+    for (int b = 0; b < copy->blocks.count; b++) {
+        IrBlock *block = copy->blocks.items[b];
+        for (int j = 0; j < ir_block_successor_count(block); j++) {
+            IrBlock *succ = ir_block_successor(block, j);
+            if (succ) ir_array_push(succ->preds, block);
+        }
+    }
+    return copy;
+}
+
+
+//
+// Slots that are values: what the translator keeps in registers is a slot of 8 bytes or less whose address isn't taken.
+// Two changes of the copy make more of them:
+//   * A slot that is written once, before each read of it, is the value written: each read is a copy of it, e.g of a
+//     parameter, or of the pointer to the result of a function put in where it is called.
+//   * A slot of 16 bytes that is only read and written as its two halves, or copied whole with memcpy, e.g a string or a
+//     slice, is two slots of 8 bytes. A memcpy of it is copies of the two halves.
+//
+
+static void interp_count_reads(IrFunction *func, int *reads) {
+    int nv = func->vreg_types.count;
+    memset(reads, 0, (nv + 1) * sizeof(int));
+    for (int b = 0; b < func->blocks.count; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->a >= 0 && inst->a < nv) reads[inst->a]++;
+            if (inst->b >= 0 && inst->b < nv) reads[inst->b]++;
+            if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->addr.kind == IR_ADDR_VREG && inst->addr.base >= 0) reads[inst->addr.base]++;
+            if (inst->op == IR_CALL) {
+                if (inst->call->callee_kind == IR_CALLEE_VREG && inst->call->callee >= 0) reads[inst->call->callee]++;
+                for (int k = 0; k < inst->call->arg_count; k++) if (inst->call->args[k] >= 0) reads[inst->call->args[k]]++;
+            }
+        }
+        if (block->term.kind == IR_TERM_BR && block->term.cond >= 0) reads[block->term.cond]++;
+        if (block->term.kind == IR_TERM_RET && block->term.value >= 0) reads[block->term.value]++;
+    }
+}
+
+// The immediate dominator of each block (by its index), -1 of the entry and of blocks that aren't reached
+static int *interp_dominators(IrFunction *func) {
+    int nb = func->blocks.count;
+    int *idom = malloc((nb + 1) * sizeof(int));
+    for (int b = 0; b < nb; b++) idom[b] = -2;
+    idom[0] = 0;
+    for (bool changed = true; changed; ) {
+        changed = false;
+        for (int b = 1; b < nb; b++) {
+            IrBlock *block = func->blocks.items[b];
+            int dom = -2;
+            for (int p = 0; p < block->preds.count; p++) {
+                int q = block->preds.items[p]->index;
+                if (idom[q] == -2) continue;
+                if (dom == -2) { dom = q; continue; }
+                int x = q, y = dom;
+                while (x != y) {
+                    while (x > y) x = idom[x];
+                    while (y > x) y = idom[y];
+                }
+                dom = x;
+            }
+            if (dom != idom[b]) { idom[b] = dom; changed = true; }
+        }
+    }
+    idom[0] = -1;
+    return idom;
+}
+
+static bool interp_dominates(int *idom, int a, int b) {
+    for (int steps = 0; b >= 0 && steps < 100000; steps++) {
+        if (a == b) return true;
+        if (idom[b] < 0) return false;
+        b = idom[b];
+    }
+    return false;
+}
+
+static bool interp_forward_slots(IrFunction *func) {
+    int ns = func->slots.count, nb = func->blocks.count;
+    int *stores = calloc(ns + 1, sizeof(int));
+    int *store_block = malloc((ns + 1) * sizeof(int));
+    int *store_at = malloc((ns + 1) * sizeof(int));
+    bool *keep = calloc(ns + 1, sizeof(bool));
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op == IR_SLOT_ADDR && inst->imm >= 0 && inst->imm < ns) keep[inst->imm] = true;
+            if ((inst->op != IR_LOAD && inst->op != IR_STORE) || inst->addr.kind != IR_ADDR_SLOT) continue;
+            int sl = inst->addr.base;
+            if (inst->addr.offset != 0 || ir_type_size(inst->type) != func->slots.items[sl].size || ir_type_is_float(inst->type)) keep[sl] = true;
+            if (inst->op == IR_STORE) { stores[sl]++; store_block[sl] = b; store_at[sl] = i; }
+        }
+    }
+    int *idom = NULL;
+    bool changed = false;
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op != IR_LOAD || inst->addr.kind != IR_ADDR_SLOT) continue;
+            int sl = inst->addr.base;
+            if (keep[sl] || stores[sl] != 1) continue;
+            IrInst *store = &func->blocks.items[store_block[sl]]->insts.items[store_at[sl]];
+            if (store->a < 0 || ir_type_size(store->type) != ir_type_size(inst->type)) continue;
+            bool before = store_block[sl] == b ? store_at[sl] < i : false;
+            if (store_block[sl] != b) {
+                if (!idom) idom = interp_dominators(func);
+                before = interp_dominates(idom, store_block[sl], b);
+            }
+            if (!before) continue;
+            int dst = inst->dst, line = inst->line;
+            IrType type = inst->type;
+            *inst = (IrInst){ .op = IR_COPY, .type = type, .dst = dst, .a = store->a, .b = IR_NO_VREG, .line = line };
+            changed = true;
+        }
+    }
+    free(idom); free(stores); free(store_block); free(store_at); free(keep);
+    return changed;
+}
+
+static bool interp_split_slots(IrFunction *func) {
+    int ns = func->slots.count, nb = func->blocks.count, nv = func->vreg_types.count;
+    bool *ok = malloc((ns + 1) * sizeof(bool));
+    for (int sl = 0; sl < ns; sl++) ok[sl] = func->slots.items[sl].size == 16;
+    int *addr_of = malloc((nv + 1) * sizeof(int));   // The slot whose address a vreg is, or -1
+    for (int v = 0; v < nv; v++) addr_of[v] = -1;
+    int *reads = malloc((nv + 1) * sizeof(int));
+    interp_count_reads(func, reads);
+    int *memcpy_reads = calloc(nv + 1, sizeof(int));
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op == IR_SLOT_ADDR && inst->imm >= 0 && inst->imm < ns && inst->dst >= 0) addr_of[inst->dst] = (int) inst->imm;
+            if (inst->op == IR_MEMCPY && inst->imm == 16) {
+                if (inst->a >= 0) memcpy_reads[inst->a]++;
+                if (inst->b >= 0) memcpy_reads[inst->b]++;
+            }
+            if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->addr.kind == IR_ADDR_SLOT) {
+                int sl = inst->addr.base;
+                if (!((inst->addr.offset == 0 || inst->addr.offset == 8) && ir_type_size(inst->type) == 8 && !ir_type_is_float(inst->type))) ok[sl] = false;
+            }
+        }
+    }
+    // Its address is only given to memcpy, of the whole slot
+    for (int v = 0; v < nv; v++) if (addr_of[v] >= 0 && memcpy_reads[v] != reads[v]) ok[addr_of[v]] = false;
+    bool any = false;
+    for (int sl = 0; sl < ns; sl++) any |= ok[sl];
+    if (!any) { free(ok); free(addr_of); free(reads); free(memcpy_reads); return false; }
+
+    int *half = malloc((ns + 1) * sizeof(int));   // The first of the two slots of a slot that is split
+    for (int sl = 0; sl < ns; sl++) {
+        half[sl] = -1;
+        if (!ok[sl]) continue;
+        half[sl] = ir_new_slot(func, 8, 8, func->slots.items[sl].name);
+        ir_new_slot(func, 8, 8, func->slots.items[sl].name);
+    }
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        IrArray(IrInst) out = {0};
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst inst = block->insts.items[i];
+            if ((inst.op == IR_LOAD || inst.op == IR_STORE) && inst.addr.kind == IR_ADDR_SLOT && half[inst.addr.base] >= 0) {
+                inst.addr.base = half[inst.addr.base] + inst.addr.offset / 8;
+                inst.addr.offset = 0;
+                ir_array_push(out, inst);
+                continue;
+            }
+            if (inst.op == IR_SLOT_ADDR && inst.imm >= 0 && inst.imm < ns && half[inst.imm] >= 0) continue;   // Read only by the memcpys
+            bool to_split   = inst.op == IR_MEMCPY && inst.imm == 16 && inst.a >= 0 && addr_of[inst.a] >= 0 && half[addr_of[inst.a]] >= 0;
+            bool from_split = inst.op == IR_MEMCPY && inst.imm == 16 && inst.b >= 0 && addr_of[inst.b] >= 0 && half[addr_of[inst.b]] >= 0;
+            if (to_split || from_split) {
+                for (int h = 0; h < 2; h++) {
+                    int value = ir_new_vreg(func, IR_I64);
+                    IrInst load = { .op = IR_LOAD, .type = IR_I64, .dst = value, .a = IR_NO_VREG, .b = IR_NO_VREG, .line = inst.line, .scope = inst.scope };
+                    if (from_split) load.addr = (IrAddr){ IR_ADDR_SLOT, half[addr_of[inst.b]] + h, 0 };
+                    else            load.addr = (IrAddr){ IR_ADDR_VREG, inst.b, 8 * h };
+                    IrInst store = { .op = IR_STORE, .type = IR_I64, .dst = IR_NO_VREG, .a = value, .b = IR_NO_VREG, .line = inst.line, .scope = inst.scope };
+                    if (to_split) store.addr = (IrAddr){ IR_ADDR_SLOT, half[addr_of[inst.a]] + h, 0 };
+                    else          store.addr = (IrAddr){ IR_ADDR_VREG, inst.a, 8 * h };
+                    ir_array_push(out, load);
+                    ir_array_push(out, store);
+                }
+                continue;
+            }
+            ir_array_push(out, inst);
+        }
+        free(block->insts.items);
+        block->insts.items = out.items;
+        block->insts.count = out.count;
+        block->insts.capacity = out.capacity;
+    }
+    free(ok); free(addr_of); free(reads); free(memcpy_reads); free(half);
+    return true;
+}
+
+// Stores that nothing reads: of a slot that isn't read and whose address isn't taken, and a store that is written over in
+// its block before it is read
+static bool interp_dead_stores(IrFunction *func) {
+    int ns = func->slots.count;
+    bool *read = calloc(ns + 1, sizeof(bool));
+    int *last = malloc((ns + 1) * sizeof(int));
+    bool changed = false;
+    for (int b = 0; b < func->blocks.count; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op == IR_SLOT_ADDR && inst->imm >= 0 && inst->imm < ns) read[inst->imm] = true;
+            if (inst->op == IR_LOAD && inst->addr.kind == IR_ADDR_SLOT) read[inst->addr.base] = true;
+        }
+    }
+    for (int b = 0; b < func->blocks.count; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int sl = 0; sl < ns; sl++) last[sl] = -1;
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op == IR_SLOT_ADDR && inst->imm >= 0 && inst->imm < ns) last[inst->imm] = -1;
+            if ((inst->op != IR_LOAD && inst->op != IR_STORE) || inst->addr.kind != IR_ADDR_SLOT) continue;
+            int sl = inst->addr.base;
+            bool whole = inst->addr.offset == 0 && ir_type_size(inst->type) == func->slots.items[sl].size;
+            if (inst->op == IR_LOAD) { last[sl] = -1; continue; }
+            if (!read[sl]) { inst->op = IR_NOP; changed = true; continue; }
+            if (whole && last[sl] >= 0) { block->insts.items[last[sl]].op = IR_NOP; changed = true; }
+            last[sl] = whole ? i : -1;
+        }
+    }
+    free(read); free(last);
+    return changed;
+}
+
+static void interp_simplify(IrFunction *func) {
+    for (int round = 0; round < 4; round++) {
+        bool changed = interp_forward_slots(func);
+        changed |= interp_dead_stores(func);
+        changed |= interp_split_slots(func);
+        if (!changed) break;
+    }
+}
+
 static InterpCode *interp_translate(Interp *I, IrFunction *func) {
+    func = interp_inline(I, func);
+    interp_simplify(func);
     InterpTranslator *T = calloc(1, sizeof(InterpTranslator));
     T->I     = I;
     T->func  = func;
@@ -1633,9 +2111,18 @@ static InterpCode *interp_translate(Interp *I, IrFunction *func) {
 
     // The frame: the registers, then the slots that aren't registers, each at its alignment
     T->slot_offset = calloc(ns + 1, sizeof(int));
+    bool *used = calloc(ns + 1, sizeof(bool));   // A slot that the copy doesn't use, e.g one that was split, has no place
+    for (int b = 0; b < nb; b++) {
+        IrBlock *block = func->blocks.items[b];
+        for (int i = 0; i < block->insts.count; i++) {
+            IrInst *inst = &block->insts.items[i];
+            if (inst->op == IR_SLOT_ADDR && inst->imm >= 0 && inst->imm < ns) used[inst->imm] = true;
+            if ((inst->op == IR_LOAD || inst->op == IR_STORE) && inst->addr.kind == IR_ADDR_SLOT) used[inst->addr.base] = true;
+        }
+    }
     int slot_bytes = 0;
     for (int s = 0; s < ns; s++) {
-        if (T->slot_reg[s] >= 0) continue;
+        if (T->slot_reg[s] >= 0 || !used[s]) continue;
         int align = func->slots.items[s].align > 0 ? func->slots.items[s].align : 1;
         slot_bytes = (slot_bytes + align - 1) / align * align;
         T->slot_offset[s] = slot_bytes;
@@ -1723,6 +2210,56 @@ static InterpCode *interp_translate(Interp *I, IrFunction *func) {
         ops[p].code = ops[p2].code = ops[p3].code = OP_DEAD;
     }
 
+    // An add with the check that it fits, e.g of i += 1: the add, the check and the truncation are one operation. Of i32:
+    // x + y, min <= sum <= max, and the truncation at the start of the block it goes to when it fits. Of i64: the sign
+    // of (x ^ sum) & (y ^ sum)
+    memset(reads, 0, (T->regs + 1) * sizeof(int));
+    for (int i = 0; i < n; i++) {
+        if (ops[i].code == OP_DEAD) continue;
+        int count = interp_op_reads(&ops[i], list);
+        for (int r = 0; r < count; r++) reads[list[r]] += 1;
+    }
+    for (int b = 0; b < nb; b++) {
+        InterpOp *br = &ops[T->block_term[b]];
+        if (br->code == OP_BRANGE && br->imm == INT32_MIN && br->imm2 == INT32_MAX && br->a >= 0 && br->a < nv && reads[br->a] == 2) {
+            int p = interp_previous(T, b, T->block_term[b]);
+            if (p < 0 || ops[p].dst != br->a || (ops[p].code != OP_ADDI_64 && ops[p].code != OP_ADD_64)) continue;
+            int t = br->target, f = T->block_first[t];
+            if (t == b || func->blocks.items[t]->preds.count != 1) continue;
+            while (f < T->block_term[t] && ops[f].code == OP_DEAD) f++;
+            if (f >= T->block_term[t] || ops[f].code != OP_TRUNC32 || ops[f].a != br->a) continue;
+            ops[p].code    = ops[p].code == OP_ADDI_64 ? OP_ADDI_CK32 : OP_ADD_CK32;
+            ops[p].dst     = ops[f].dst;
+            ops[p].target2 = br->target2;
+            ops[f].code    = OP_DEAD;
+            br->code = OP_JMP;
+            continue;
+        }
+        if (br->code != OP_BSGEI || br->imm != 0 || br->a < 0 || br->a >= nv || reads[br->a] != 1) continue;
+        int pa = interp_previous(T, b, T->block_term[b]);
+        if (pa < 0 || ops[pa].code != OP_AND || ops[pa].dst != br->a) continue;
+        int p1 = interp_previous(T, b, pa), p2 = p1 >= 0 ? interp_previous(T, b, p1) : -1, pd = p2 >= 0 ? interp_previous(T, b, p2) : -1;
+        if (pd < 0 || (ops[pd].code != OP_ADDI_64 && ops[pd].code != OP_ADD_64)) continue;
+        InterpOp *add = &ops[pd], *x = &ops[p1], *y = &ops[p2];
+        int d = add->dst;
+        if (d < 0 || x->dst < 0 || y->dst < 0 || x->dst >= nv || y->dst >= nv || reads[x->dst] != 1 || reads[y->dst] != 1) continue;
+        if (!((ops[pa].a == x->dst && ops[pa].b == y->dst) || (ops[pa].a == y->dst && ops[pa].b == x->dst))) continue;
+        // One is x ^ sum and the other y ^ sum (y the immediate of an ADDI)
+        bool ok = false;
+        for (int k = 0; k < 2 && !ok; k++) {
+            InterpOp *u = k ? y : x, *w = k ? x : y;
+            bool u_left  = u->code == OP_XOR && ((u->a == add->a && u->b == d) || (u->a == d && u->b == add->a));
+            bool w_right = add->code == OP_ADDI_64 ? (w->code == OP_XORI && w->a == d && w->imm == add->imm)
+                                                   : (w->code == OP_XOR && ((w->a == add->b && w->b == d) || (w->a == d && w->b == add->b)));
+            ok = u_left && w_right;
+        }
+        if (!ok || add->a == d || (add->code == OP_ADD_64 && add->b == d)) continue;
+        add->code    = add->code == OP_ADDI_64 ? OP_ADDI_CK64 : OP_ADD_CK64;
+        add->target2 = br->target2;
+        x->code = y->code = ops[pa].code = OP_DEAD;
+        br->code = OP_JMP;
+    }
+
     // An address made right before a load or store, which nothing else reads, is made by it: x + k is in its immediate,
     // and the load of x + y adds them itself
     for (int b = 0; b < nb; b++) {
@@ -1759,13 +2296,18 @@ static InterpCode *interp_translate(Interp *I, IrFunction *func) {
         }
         to[b] = at;
     }
+    for (int i = 0; i < n; i++) if (ops[i].code >= OP_ADDI_CK32 && ops[i].code <= OP_ADD_CK64) ops[i].target2 = to[ops[i].target2];
     for (int b = 0; b < nb; b++) {
         InterpOp *term = &ops[T->block_term[b]];
         if (term->code == OP_JMP || term->code == OP_BR || (term->code >= OP_BEQ && term->code <= OP_BRANGE)) {
             term->target = to[term->target];
             if (term->code != OP_JMP) term->target2 = to[term->target2];
         }
-        if (term->code == OP_JMP && term->target == b + 1) term->code = OP_DEAD;
+        if (term->code == OP_JMP && term->target > b) {
+            bool next = true;   // Only left out operations between it and where it goes
+            for (int k = T->block_term[b] + 1; k < T->block_first[term->target] && next; k++) if (ops[k].code != OP_DEAD) next = false;
+            if (next) term->code = OP_DEAD;
+        }
     }
 
     // Compact
@@ -1775,10 +2317,9 @@ static InterpCode *interp_translate(Interp *I, IrFunction *func) {
     index[n] = live;
     InterpCode *code = calloc(1, sizeof(InterpCode));
     code->func       = func;
-    code->ops        = malloc((live + 1) * sizeof(InterpOp));
+    code->ops        = malloc((2 * live + 1) * sizeof(InterpOp));   // With room for the jumps back of branches
     code->op_count   = live;
     code->slot_base  = slot_base;
-    code->zero_from  = nv * 8;
     code->frame_size = slot_base + slot_bytes + 16;
     for (int i = 0, k = 0; i < n; i++) {
         if (ops[i].code == OP_DEAD) continue;
@@ -1794,14 +2335,36 @@ static InterpCode *interp_translate(Interp *I, IrFunction *func) {
             if (op.steps  < 1) op.steps  = 1;
             if (op.steps2 < 1) op.steps2 = 1;
         }
+        if (op.code >= OP_ADDI_CK32 && op.code <= OP_ADD_CK64) op.target2 = index[T->block_first[op.target2]];
         code->ops[k++] = op;
     }
+
+    // A jump back counts the steps (OP_LOOP), and a branch back goes through one, after the operations
+    int extra = live;
+    for (int k = 0; k < live; k++) {
+        InterpOp *op = &code->ops[k];
+        bool branch = op->code == OP_BR || (op->code >= OP_BEQ && op->code <= OP_BRANGE);
+        if (op->code == OP_JMP) {
+            if (op->target <= k) { op->code = OP_LOOP; op->steps = k - op->target + 1; }
+            continue;
+        }
+        if (!branch && !(op->code >= OP_ADDI_CK32 && op->code <= OP_ADD_CK64)) continue;
+        if (branch && op->target <= k) {
+            code->ops[extra] = (InterpOp){ .code = OP_LOOP, .dst = -1, .a = -1, .b = -1, .line = op->line, .target = op->target, .steps = k - op->target + 1 };
+            op->target = extra++;
+        }
+        if (op->target2 <= k) {
+            code->ops[extra] = (InterpOp){ .code = OP_LOOP, .dst = -1, .a = -1, .b = -1, .line = op->line, .target = op->target2, .steps = k - op->target2 + 1 };
+            op->target2 = extra++;
+        }
+    }
+    code->op_count = extra;
     if (live == 0) { code->ops[0] = (InterpOp){ .code = OP_RET, .dst = -1, .a = -1, .b = -1 }; code->op_count = 1; }
 
     free(index); free(to); free(list); free(reads);
     for (int b = 0; b < nb; b++) free(T->dropped[b]);
     free(T->dropped); free(T->def); free(T->def_block); free(T->def_at); free(T->use_start); free(T->uses);
-    free(T->slot_reg); free(T->slot_type); free(T->slot_offset); free(T->moved); free(T->aliased); free(T->block_of_id);
+    free(used); free(T->slot_reg); free(T->slot_type); free(T->slot_offset); free(T->moved); free(T->aliased); free(T->block_of_id);
     free(T->rd); free(T->known); free(T->known_value); free(T->frame); free(T->block_first); free(T->block_term);
     free(T->ops.items);
     free(T);

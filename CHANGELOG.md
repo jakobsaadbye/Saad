@@ -66,6 +66,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 * The interpreter of `eval` translates each function once into operations of its own: typed, with their registers and
   constants worked out, locals in registers, and a jump of their own to the next operation. A check of a call of
   `print` takes about 15,000 instructions, of which 10,000 are the interpreter (it took 76,000 before)
+* The interpreter puts small functions in where they are called, keeps a string local in two registers, and does an
+  add with its overflow check and a compare of strings as one operation each. A check of a call of `print` takes about
+  11,800 instructions now
 * The sides of a comparison don't take the type wanted of it, so `ok: bool = p == {1, 2}` works, and a struct literal
   without its type on one side takes the type of the other
 
