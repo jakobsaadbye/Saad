@@ -62,7 +62,7 @@ UnaryExpr :: struct {
 // callee(args...), e.g f(1) or xs.add(2), whose callee is the member xs.add. The args are the arguments as they are
 // written, in the order of the parameters, without the default values. names has the parameter of each, e.g "format",
 // and variadic is the variadic parameter of the function, e.g "args" of print(format: string, args: ...any), or empty.
-// attributes are the values of the attributes of the function that is called, e.g its compiler.OnCall, while compiling
+// attributes are the values of the attributes of the function that is called, e.g its compiler.CheckCalls, while compiling
 FunctionCall :: struct {
     @embed head: Code;
     callee:     *Code;

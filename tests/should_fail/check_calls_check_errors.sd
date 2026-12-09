@@ -5,7 +5,7 @@ broken :: (call: *ast.FunctionCall) {
     n: int = call.text;
 }
 
-@compiler.OnCall(broken)
+@compiler.CheckCalls(broken)
 f :: (a: int) {}
 
 main :: () {

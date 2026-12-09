@@ -5,7 +5,7 @@ giveUp :: (call: *ast.FunctionCall) {
     if call.args.count > 0 { panic("the check gave up"); }
 }
 
-@compiler.OnCall(giveUp)
+@compiler.CheckCalls(giveUp)
 f :: (a: int) {}
 
 main :: () {

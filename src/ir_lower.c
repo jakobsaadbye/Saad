@@ -894,7 +894,7 @@ static void write_constant(Lowerer *L, IrGlobal *global, int offset, AstExpr *ex
         break;
     }
 
-    // A function by its name, e.g the check of compiler.OnCall(compiler.checkFormat)
+    // A function by its name, e.g the check of compiler.CheckCalls(compiler.checkFormat)
     if (expr->type && expr->type->kind == TYPE_FUNCTION && ((TypeFunction *) expr->type)->node &&
         (is_literal_identifier(expr) || expr->head.kind == AST_MEMBER_ACCESS)) {
         AstFunctionDefn *func_defn = ((TypeFunction *) expr->type)->node;
@@ -2597,7 +2597,7 @@ static void write_function_values(Lowerer *L, IrGlobal *array, int at, AstFuncti
 
 // The slice of attributedFunctionList: an AttributedFunction for each function with attribute values. The functions are
 // compiled, as the program calls them through the list
-// An attribute of std/prelude/compiler.sd, e.g compiler.OnCall, is used while compiling, so it isn't one of the
+// An attribute of std/prelude/compiler.sd, e.g compiler.CheckCalls, is used while compiling, so it isn't one of the
 // attributes of the program
 static bool is_compile_time_attribute_value(Lowerer *L, AstStructLiteral *value) {
     Type *type = value->head.type;
@@ -4472,7 +4472,7 @@ IrModule *lower_run_thunk(Parser *parser, AstFunctionDefn *thunk, bool (*ensure_
 
 //
 // A session of the interpreter that lasts as long as the compiler: functions and values are lowered into one module, one
-// after the other, and what was lowered stays. The checks of OnCall attributes run in it (ir_interp.c), with the trees of
+// after the other, and what was lowered stays. The checks of CheckCalls attributes run in it (ir_interp.c), with the trees of
 // the calls they are given as values
 //
 
@@ -4564,7 +4564,7 @@ int lower_session_function(void *session, AstFunctionDefn *func) {
     return session_lower(session, func, NULL, NULL, NULL);
 }
 
-// The global of the attribute values of the function in the session, an array of any, e.g the compiler.OnCall of print
+// The global of the attribute values of the function in the session, an array of any, e.g the compiler.CheckCalls of print
 // for the tree of a call of it. -1 when it can't be lowered, which is reported
 int lower_session_attributes(void *session, AstIdentifier *ident) {
     return session_lower(session, NULL, NULL, NULL, ident);

@@ -1,4 +1,4 @@
-// @compiler.OnCall: a check that runs while compiling, at each call of the function, with the tree of the call. The checks
+// @compiler.CheckCalls: a check that runs while compiling, at each call of the function, with the tree of the call. The checks
 // here report an error when the tree isn't what they expect, so the test doesn't compile then
 import fmt;
 
@@ -22,7 +22,7 @@ expectLog :: (call: *ast.FunctionCall) {
     }
 }
 
-@compiler.OnCall(expectLog)
+@compiler.CheckCalls(expectLog)
 log :: (level: int, format: string, args: ...any, newline := true) {}
 
 // The globals of a check are kept from one call to the next: each call of counted is given its number
@@ -35,7 +35,7 @@ expectNumber :: (call: *ast.FunctionCall) {
     if call.args.count != 2 { compiler.error(call, "the call has % arguments", call.args.count); }
 }
 
-@compiler.OnCall(expectNumber)
+@compiler.CheckCalls(expectNumber)
 counted :: (n: int) -> int { return n; }
 
 main :: () {
