@@ -1,6 +1,7 @@
 #include "const_expr.c"
 #include "index.h"
 #include "lib/string_builder.h"
+#include "ir.h"
 
 #define DEBUG_THERE_WERE_ERRORS 0
 
@@ -139,6 +140,10 @@ static bool fold_condition(Typer *typer, AstExpr *condition, bool *value);
 static AstExpr *code_unwrap(AstExpr *expr);
 static const char *code_kind(AstExpr *expr);
 static int code_first_argument(AstFunctionCall *call);
+static int code_argument_count(AstFunctionCall *call);
+static AstArgument *code_argument(AstFunctionCall *call, int index);
+static char *code_argument_name(AstFunctionCall *call, AstArgument *arg);
+static char *code_variadic_name(AstFunctionCall *call);
 static AstExpr *known_code(Typer *typer, AstExpr *expr, AstIdentifier **from);
 static Type *ast_type(Typer *typer, char *name, Ast *at);
 static void mark_runs_only_as_tree(Typer *typer);
@@ -152,6 +157,7 @@ void reserve_temporary_storage(AstFunctionDefn *func_defn, int size);
 void reset_temporary_storage(AstFunctionDefn *func_defn);
 AstIdentifier *get_struct_member(AstStruct *struct_defn, char *name);
 bool check_attribute_value(Typer *typer, AstStructLiteral *value);
+static bool is_on_call_type(Typer *typer, Type *type);
 bool is_constant_value(AstExpr *expr);
 AstIdentifier *union_variant(TypeStruct *union_type, char *name);
 AstExpr *union_kind_value(Typer *typer, AstIdentifier *variant, Ast *at);
@@ -4072,13 +4078,14 @@ bool check_declaration(Typer *typer, AstDeclaration *decl) {
             AstIdentifier *ident = ((AstIdentifier **)decl->idents.items)[i];
             if (ident->attributes.count == 0) continue;
             AstExpr *value = ((AstExpr **)decl->values.items)[i];
-            if (value->head.kind == AST_FUNCTION_DEFN && is_generic_function((AstFunctionDefn *)value)) {
-                AstStructLiteral *first = ((AstStructLiteral **)ident->attributes.items)[0];
-                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)first, "A generic function can't have attribute values, as it is a function for each set of types");
-                return false;
-            }
             for (int j = 0; j < ident->attributes.count; j++) {
-                if (!check_attribute_value(typer, ((AstStructLiteral **)ident->attributes.items)[j])) return false;
+                AstStructLiteral *attribute = ((AstStructLiteral **)ident->attributes.items)[j];
+                if (!attribute->head.type && !check_attribute_value(typer, attribute)) return false;
+                // compiler.OnCall runs at each call, so a generic function can have it
+                if (value->head.kind == AST_FUNCTION_DEFN && is_generic_function((AstFunctionDefn *)value) && !is_on_call_type(typer, attribute->head.type)) {
+                    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)attribute, "A generic function can't have attribute values, as it is a function for each set of types");
+                    return false;
+                }
             }
         }
     }
@@ -5032,6 +5039,13 @@ bool check_attribute_value(Typer *typer, AstStructLiteral *value) {
 
     for (int i = 0; i < value->initializers.count; i++) {
         AstStructInitializer *init = ((AstStructInitializer **)value->initializers.items)[i];
+        // The check of compiler.OnCall is a function, which runs while compiling
+        if (is_on_call_type(typer, type) && init->value->type && init->value->type->kind == TYPE_FUNCTION) {
+            AstFunctionDefn *check = ((TypeFunction *)init->value->type)->node;
+            if (check && !check->is_lambda && !is_generic_function(check)) continue;
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)init->value, "The check of an OnCall is a function declared with ::, e.g checkFormat");
+            return false;
+        }
         if (!is_constant_value(init->value)) {
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)init->value, "The arguments of an attribute must be known when compiling");
             report_error_ast(typer->parser, LABEL_HINT, NULL, "Use literals, enum values and constants");
@@ -5183,11 +5197,11 @@ static bool check_unrolled_for(Typer *typer, AstFor *ast_for, bool *handled) {
     unrolled->enclosing_function = typer->current_scope->enclosing_function;
 
     AstFunctionCall *call = (AstFunctionCall *)code_unwrap(part);
-    for (int i = code_first_argument(call); i < call->arguments.count; i++) {
+    for (int i = 0; i < code_argument_count(call); i++) {
         AstIdentifier *arg = ast_allocate(parser, sizeof(AstIdentifier));
         memcpy(arg, ast_for->iterator, sizeof(AstIdentifier));
         arg->type       = code_pointer;
-        arg->known_code = ((AstArgument **)call->arguments.items)[i]->value;
+        arg->known_code = code_argument(call, i)->value;
         arg->known_from = from;
         arg->flags     |= IDENTIFIER_IS_CONSTANT;
         AstBlock *body = reparse_loop_body(parser, ast_for, unrolled, typer->enclosing_function, arg);
@@ -7157,68 +7171,6 @@ static bool rewrite_enum_static_call(Typer *typer, AstFunctionCall *call) {
     return true;
 }
 
-// The number of places of values in a format, e.g 2 of "% has % moons". \% is a % of the text, not a place
-static int format_places(AstLiteral *format) {
-    char *text = format->as.value.string.data;
-    int   len  = format->as.value.string.length;
-    int places = 0;
-    for (int i = 0; i < len; i++) {
-        if (text[i] == '\\' && i + 1 < len && text[i + 1] == '%') { i += 1; continue; }
-        if (text[i] == '%') places += 1;
-    }
-    return places;
-}
-
-// The string literal that a format is while compiling: a literal, or a constant of one, e.g FORMAT :: "% of %". Or NULL
-static AstLiteral *constant_format(Typer *typer, AstExpr *format) {
-    for (int depth = 0; format && depth < 16; depth++) {
-        if (format->replacement) { format = format->replacement; continue; }
-        if (format->head.kind != AST_LITERAL) return NULL;
-        AstLiteral *literal = (AstLiteral *)format;
-        if (literal->kind == LITERAL_STRING) return literal;
-        if (!is_literal_identifier(format)) return NULL;
-        AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, literal->as.value.identifier.name);
-        if (!ident || !(ident->flags & IDENTIFIER_IS_CONSTANT) || !ident->decl || !(ident->decl->flags & DECLARATION_CONSTANT) || ident->decl->values.count != 1) return NULL;
-        format = ((AstExpr **)ident->decl->values.items)[0];
-    }
-    return NULL;
-}
-
-// A function with a parameter 'format: string' followed by '...any', e.g print, sprint, StringBuilder.add or errors.make, puts
-// its arguments in the places of the format, each %. When the format is written in the program and values are given, the
-// number of places must be the number of values: a value without a place isn't written, and a place without a value is
-// written as a %, which is a mistake when there are values. Without values, the text is as it is written, e.g
-// print("100%"). Spread values, e.g print(format, ...values), aren't counted
-static bool check_format_arguments(Typer *typer, AstFunctionCall *call, AstFunctionDefn *func_defn) {
-    if (!func_defn->is_variadic || func_defn->variadic_parameter_index < 1) return true;
-    int variadic = func_defn->variadic_parameter_index;
-    AstIdentifier *format_param = ((AstIdentifier **)func_defn->parameters.items)[variadic - 1];
-    if (strcmp(format_param->name, "format") != 0 || format_param->type == NULL || format_param->type->kind != TYPE_STRING) return true;
-
-    AstExpr *format = NULL;
-    int values = 0;
-    for (int i = 0; i < call->arguments.count; i++) {
-        AstArgument *arg = ((AstArgument **)call->arguments.items)[i];
-        if (arg->param_index == variadic - 1 && !arg->is_vararg) format = arg->value;
-        if (!arg->is_vararg) continue;
-        AstExpr *value = arg->value;
-        if (value->head.kind == AST_CAST && (value->head.flags & AST_FLAG_COMPILER_GENERATED)) value = ((AstCast *)value)->expr;
-        if ((arg->value->head.flags & AST_FLAG_EXPR_IS_SPREADED) || (value->head.flags & AST_FLAG_EXPR_IS_SPREADED)) return true;
-        values += 1;
-    }
-    if (format == NULL || values == 0) return true;
-    AstLiteral *text = constant_format(typer, format);
-    if (text == NULL) return true;
-
-    int places = format_places(text);
-    if (places == values) return true;
-    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)format, "The format has %d %s for values, but %d %s given",
-        places, places == 1 ? "place" : "places", values, values == 1 ? "value is" : "values are");
-    if (places < values) report_error_ast(typer->parser, LABEL_HINT, NULL, "Each %% is the place of the next value. A value without a place isn't written");
-    else                 report_error_ast(typer->parser, LABEL_HINT, NULL, "Each %% is the place of the next value. Write \\%% for a %% of the text");
-    return false;
-}
-
 // Warns about the variables of the function whose value is never used, declared since 'start' in typer->function_locals. A
 // variable that is only given values, e.g 'x = 5;', isn't used either. An error that is taken and never looked at gets a
 // warning of its own, as it is a failure that goes unnoticed. '_' and the variables of a generic are warned about once
@@ -7344,6 +7296,7 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
         arg->head.end    = call->head.head.end;
         arg->value       = fallback;
         arg->param_index = k;
+        arg->is_default  = true;
         ordered[k] = arg;
     }
     call->arguments.count = 0;
@@ -7666,15 +7619,16 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         AstFunctionCall *call = (AstFunctionCall *)expr;
         AstExpr *callee = code_node_of(typer, call->expression, at);
         if (!callee) return NULL;
-        AstExpr *args[2] = { text, callee };
-        node = code_call(typer, "astCall", args, 2, at);
-        // A method call that was checked has its receiver as its first argument, which is the left of the callee
-        int first = call->is_method_call && call->expression->head.kind == AST_MEMBER_ACCESS && call->arguments.count > 0 ? 1 : 0;
-        for (int i = first; node && i < call->arguments.count; i++) {
-            AstExpr *arg = code_node_of(typer, ((AstArgument **)call->arguments.items)[i]->value, at);
+        AstExpr *args[3] = { text, callee, tree_string(typer, code_variadic_name(call), at) };
+        node = code_call(typer, "astCall", args, 3, at);
+        // The arguments as written: a method call that was checked has its receiver as its first argument, which is the
+        // left of the callee
+        for (int i = 0; node && i < code_argument_count(call); i++) {
+            AstArgument *written = code_argument(call, i);
+            AstExpr *arg = code_node_of(typer, written->value, at);
             if (!arg) return NULL;
-            AstExpr *add[2] = { node, arg };
-            node = code_call(typer, "astArgument", add, 2, at);
+            AstExpr *add[3] = { node, arg, tree_string(typer, code_argument_name(call, written), at) };
+            node = code_call(typer, "astArgument", add, 3, at);
         }
         break;
     }
@@ -7740,6 +7694,41 @@ static int code_first_argument(AstFunctionCall *call) {
     return call->is_method_call && call->expression->head.kind == AST_MEMBER_ACCESS && call->arguments.count > 0 ? 1 : 0;
 }
 
+// The arguments of a call as they are written, in the order of the parameters: not the receiver of a method call (the
+// left of its callee), nor the default values that the typer added
+static int code_argument_count(AstFunctionCall *call) {
+    int count = 0;
+    for (int i = code_first_argument(call); i < call->arguments.count; i++) {
+        if (!((AstArgument **)call->arguments.items)[i]->is_default) count++;
+    }
+    return count;
+}
+
+static AstArgument *code_argument(AstFunctionCall *call, int index) {
+    for (int i = code_first_argument(call); i < call->arguments.count; i++) {
+        AstArgument *arg = ((AstArgument **)call->arguments.items)[i];
+        if (arg->is_default) continue;
+        if (index-- == 0) return arg;
+    }
+    return NULL;
+}
+
+// The name of the parameter that the argument is given to, e.g "format", or ""
+static char *code_argument_name(AstFunctionCall *call, AstArgument *arg) {
+    AstFunctionDefn *func = call->func_defn;
+    if (!func) return "";
+    int index = arg->is_vararg && func->is_variadic ? func->variadic_parameter_index : arg->param_index;
+    if (index < 0 || index >= func->parameters.count) return "";
+    return ((AstIdentifier **)func->parameters.items)[index]->name;
+}
+
+// The variadic parameter of the function that is called, e.g "args" of print, or ""
+static char *code_variadic_name(AstFunctionCall *call) {
+    AstFunctionDefn *func = call->func_defn;
+    if (!func || !func->is_variadic || func->variadic_parameter_index < 0 || func->variadic_parameter_index >= func->parameters.count) return "";
+    return ((AstIdentifier **)func->parameters.items)[func->variadic_parameter_index]->name;
+}
+
 static bool is_code_node_member(char *name) {
     return strcmp(name, "left") == 0 || strcmp(name, "right") == 0 || strcmp(name, "operand") == 0 || strcmp(name, "callee") == 0;
 }
@@ -7794,9 +7783,9 @@ static AstExpr *known_code(Typer *typer, AstExpr *expr, AstIdentifier **from) {
         AstExpr *parent = known_code(typer, ma->left, from);
         if (!parent || strcmp(code_kind(parent), "call") != 0) return NULL;
         AstFunctionCall *call = (AstFunctionCall *)code_unwrap(parent);
-        long long i = ((AstLiteral *)index)->as.value.integer + code_first_argument(call);
-        if (i < code_first_argument(call) || i >= call->arguments.count) return NULL;
-        return ((AstArgument **)call->arguments.items)[i]->value;
+        long long i = ((AstLiteral *)index)->as.value.integer;
+        AstArgument *arg = i >= 0 && i < code_argument_count(call) ? code_argument(call, (int)i) : NULL;
+        return arg ? arg->value : NULL;
     }
     default: return NULL;
     }
@@ -8072,7 +8061,7 @@ static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled)
         AstExpr *call = is_literal_identifier(args->right) && strcmp(((AstLiteral *)args->right)->as.value.identifier.name, "args") == 0 ? known_code(typer, args->left, &from) : NULL;
         if (!call || strcmp(code_kind(call), "call") != 0) return NULL;
         AstFunctionCall *checked = (AstFunctionCall *)code_unwrap(call);
-        AstExpr *count = tree_integer(typer, checked->arguments.count - code_first_argument(checked), (Ast *)ma);
+        AstExpr *count = tree_integer(typer, code_argument_count(checked), (Ast *)ma);
         *handled = true;
         Type *type = check_expression(typer, count, NULL);
         if (!type) return NULL;
@@ -8235,6 +8224,313 @@ static Type *check_compiler_report(Typer *typer, AstFunctionCall *call, AstFunct
     call->head.head.flags |= AST_FLAG_IS_TYPE_CHECKED;
     call->head.type = primitive_type(PRIMITIVE_VOID);
     return call->head.type;
+}
+
+//
+// @compiler.OnCall(check) of a function: the check runs while compiling at each call of it, once the call is checked, in
+// a session of the interpreter (run_on_call in ir_interp.c). It is given the tree of the call, ast.FunctionCall, which is
+// baked here into a value of the interpreter, like the value of an eval the other way
+//
+
+static bool ensure_checked_for_run(void *context, AstFunctionDefn *func);
+
+bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context,
+                 RunValue *tree, int *allocators, int allocator_count, int *node_offsets, Ast **node_asts, int node_count, Ast *at, const char *function_name);
+
+// If the struct is compiler.OnCall of std/prelude/compiler.sd
+static bool is_on_call_type(Typer *typer, Type *type) {
+    if (!type || type->kind != TYPE_STRUCT || typer->parser->compiler_file == NULL) return false;
+    AstStruct *node = ((TypeStruct *)type)->node;
+    return node && node->head.file == typer->parser->compiler_file && node->identifier && strcmp(node->identifier->name, "OnCall") == 0;
+}
+
+// The check of the OnCall attribute of the function, e.g compiler.checkFormat of print, or NULL
+static AstFunctionDefn *on_call_check(Typer *typer, AstFunctionDefn *func_defn) {
+    if (func_defn->generic_function) func_defn = func_defn->generic_function;   // An instance has the attributes of its generic function
+    AstIdentifier *ident = func_defn->identifier;
+    if (!ident || ident->attributes.count == 0) return NULL;
+    for (int i = 0; i < ident->attributes.count; i++) {
+        AstStructLiteral *value = ((AstStructLiteral **)ident->attributes.items)[i];
+        if (!value->head.type) {
+            // Checked with the declaration, which isn't yet when the function is called in its own file before it
+            AstBlock *scope = typer->current_scope;
+            AstFile  *file  = typer->current_file;
+            typer->current_scope = ident->head.file ? ident->head.file->scope : scope;
+            typer->current_file  = ident->head.file ? ident->head.file : file;
+            bool ok = check_attribute_value(typer, value);
+            typer->current_scope = scope;
+            typer->current_file  = file;
+            if (!ok) return NULL;
+        }
+        if (!is_on_call_type(typer, value->head.type) || value->initializers.count != 1) continue;
+        AstExpr *check = ((AstStructInitializer **)value->initializers.items)[0]->value;
+        if (check->replacement) check = check->replacement;
+        if (!check->type || check->type->kind != TYPE_FUNCTION) return NULL;
+        return ((TypeFunction *)check->type)->node;
+    }
+    return NULL;
+}
+
+typedef struct TreeBaker {
+    Typer       *typer;
+    uint8_t     *data;         // The tree is one blob: its nodes, strings and lists, which point at each other by offsets
+    int64_t      size;
+    int64_t      capacity;
+    IrArray(RunReloc) relocs;
+    DynamicArray allocators;   // of int: the offset of the Allocator of each list
+    DynamicArray node_offsets; // of int
+    DynamicArray node_asts;    // of Ast *
+    TypeStruct  *types[9];     // Of each AstKind, e.g Identifier of .identifier
+    TypeEnum    *kinds;
+    int          list_data, list_count, list_capacity, list_allocator;
+} TreeBaker;
+
+// Zeroed bytes of the tree at its alignment: their offset
+static int baker_allocate(TreeBaker *B, int64_t size, int align) {
+    int64_t at = (B->size + align - 1) / align * align;
+    if (at + size > B->capacity) {
+        int64_t capacity = B->capacity ? B->capacity * 2 : 512;
+        while (capacity < at + size) capacity *= 2;
+        B->data = realloc(B->data, capacity);
+        memset(B->data + B->capacity, 0, capacity - B->capacity);
+        B->capacity = capacity;
+    }
+    B->size = at + size;
+    return (int)at;
+}
+
+// A pointer at the offset to the offset 'target' of the tree, or to a global of the program (target < 0)
+static void baker_reloc(TreeBaker *B, int offset, int target, IrGlobalSource kind, void *source) {
+    RunReloc reloc = { offset, target >= 0 ? 0 : -1, kind, source, NULL, target >= 0 ? target : 0 };
+    ir_array_push(B->relocs, reloc);
+}
+
+static int member_offset_of(TypeStruct *type, const char *name) {
+    DynamicArray members = type->node->members->identifiers;
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
+        if (strcmp(member->name, name) == 0) return member->member_offset;
+    }
+    return -1;
+}
+
+static void baker_string(TreeBaker *B, int offset, const char *text) {
+    int64_t len = text ? (int64_t)strlen(text) : 0;
+    if (len > 0) {
+        int bytes = baker_allocate(B, len, 1);
+        memcpy(B->data + bytes, text, len);
+        baker_reloc(B, offset, bytes, IR_SOURCE_NONE, NULL);
+    }
+    memcpy(B->data + offset + 8, &len, 8);
+}
+
+// Room for the elements of a list: 16 zero bytes before them tell RunData of allocator.sd that they are data, not one of
+// its blocks of the heap
+static int baker_list_elements(TreeBaker *B, int64_t size) {
+    baker_allocate(B, 16, 8);
+    return baker_allocate(B, size, 8);
+}
+
+// A list [..]T at the offset, of the elements (or -1 when it is empty). Its Allocator is RunData, which the session puts
+// in, so it copies the elements to the heap when it grows
+static void baker_list(TreeBaker *B, int offset, int elements, int64_t count) {
+    memcpy(B->data + offset + B->list_count, &count, 8);
+    memcpy(B->data + offset + B->list_capacity, &count, 8);
+    if (elements >= 0) baker_reloc(B, offset + B->list_data, elements, IR_SOURCE_NONE, NULL);
+    da_append(&B->allocators, (int){ offset + B->list_allocator });
+}
+
+static int ast_kind_value(TreeBaker *B, const char *name) {
+    for (int i = 0; i < B->kinds->node->enumerators.count; i++) {
+        AstEnumerator *e = ((AstEnumerator **)B->kinds->node->enumerators.items)[i];
+        if (strcmp(e->name, name) == 0) return e->value;
+    }
+    return 0;
+}
+
+static int baker_kind_index(const char *kind) {
+    const char *kinds[] = { "identifier", "literal", "binary", "unary", "call", "expr", "value", "function", "struct_literal" };
+    for (int i = 0; i < 9; i++) if (strcmp(kinds[i], kind) == 0) return i;
+    return 5;
+}
+
+// The constant that an identifier names, e.g the "% of %" of LINE :: "% of %", when it is a number, a bool, a string or an
+// enum value, or NULL
+static AstExpr *baker_constant_of(TreeBaker *B, AstLiteral *literal) {
+    AstIdentifier *ident = literal->as.value.identifier.resolved_identifier;
+    if (!ident) ident = lookup_from_scope(B->typer->parser, B->typer->current_scope, literal->as.value.identifier.name);
+    if (!ident || !(ident->flags & IDENTIFIER_IS_CONSTANT) || !ident->decl || !(ident->decl->flags & DECLARATION_CONSTANT) || ident->decl->values.count != 1) return NULL;
+    if (!ident->type) return NULL;
+    TypeKind kind = ident->type->kind;
+    if (kind != TYPE_INTEGER && kind != TYPE_FLOAT && kind != TYPE_BOOL && kind != TYPE_STRING && kind != TYPE_ENUM) return NULL;
+    return ((AstExpr **)ident->decl->values.items)[0];
+}
+
+static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread);
+
+static int member_size_of(TypeStruct *type, const char *name) {
+    DynamicArray members = type->node->members->identifiers;
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
+        if (strcmp(member->name, name) == 0 && member->type) return member->type->size;
+    }
+    return 8;
+}
+
+static void baker_int(TreeBaker *B, int node, TypeStruct *type, const char *member, int64_t value) {
+    int size = member_size_of(type, member);
+    memcpy(B->data + node + member_offset_of(type, member), &value, size > 8 ? 8 : size);   // Little endian
+}
+
+// The node of a part of the code, e.g of an argument: its offset. A spread argument, e.g ...values, is a UnaryExpr with the
+// op "...", whose operand is the expression (in_spread)
+static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
+    bool spread = !in_spread && ((expr->head.flags & AST_FLAG_EXPR_IS_SPREADED) || (code_unwrap(expr)->head.flags & AST_FLAG_EXPR_IS_SPREADED));
+    expr = code_unwrap(expr);
+    const char *kind = spread ? "unary" : depth > 64 ? "expr" : code_kind(expr);
+    TypeStruct *type = B->types[baker_kind_index(kind)];
+    int node = baker_allocate(B, type->head.size, 8);
+    da_append(&B->node_offsets, node);
+    da_append(&B->node_asts, expr);
+
+    baker_int(B, node, type, "kind", ast_kind_value(B, kind));
+    Type *expr_type = spread ? NULL : expr->type;
+    if (expr_type && is_untyped_type(expr_type)) expr_type = solidify_untyped_type(expr_type);
+    if (expr_type && expr_type->kind != TYPE_TUPLE && expr_type->kind != TYPE_CODE && expr_type->kind != TYPE_NAME) {
+        baker_reloc(B, node + member_offset_of(type, "type"), -1, IR_SOURCE_TYPE_INFO, expr_type);
+    }
+    char *text = code_text(expr);
+    if (spread && strncmp(text, "...", 3) != 0) {
+        char *dots = malloc(strlen(text) + 4);
+        sprintf(dots, "...%s", text);
+        text = dots;
+    }
+    if (in_spread && strncmp(text, "...", 3) == 0) text += 3;   // The operand of ...values is values
+    baker_string(B, node + member_offset_of(type, "text"), text);
+
+    if (spread) {
+        baker_string(B, node + member_offset_of(type, "op"), "...");
+        int operand = baker_node(B, expr, depth + 1, true);
+        baker_reloc(B, node + member_offset_of(type, "operand"), operand, IR_SOURCE_NONE, NULL);
+        return node;
+    }
+    if (strcmp(kind, "expr") == 0 || depth > 64) return node;
+
+    if (strcmp(kind, "identifier") == 0) {
+        AstLiteral *literal = (AstLiteral *)expr;
+        baker_string(B, node + member_offset_of(type, "name"), literal->as.value.identifier.name);
+        baker_int(B, node, type, "parameter", -1);
+        AstExpr *constant = baker_constant_of(B, literal);
+        if (constant) {
+            int value = baker_node(B, constant, depth + 1, false);
+            baker_reloc(B, node + member_offset_of(type, "constant"), value, IR_SOURCE_NONE, NULL);
+        }
+    } else if (strcmp(kind, "binary") == 0 || strcmp(kind, "unary") == 0) {
+        const char *op = "";
+        if (expr->head.kind == AST_MEMBER_ACCESS)     op = ".";
+        else if (expr->head.kind == AST_ARRAY_ACCESS) op = "[";
+        else if (expr->head.kind == AST_BINARY)       op = tree_operator(((AstBinary *)expr)->operator);
+        else if (expr->head.kind == AST_UNARY)        op = ((AstUnary *)expr)->operator == OP_NOT ? "!" : "-";
+        baker_string(B, node + member_offset_of(type, "op"), op);
+        bool binary = strcmp(kind, "binary") == 0;
+        const char *members[2] = { binary ? "left" : "operand", binary ? "right" : NULL };
+        for (int i = 0; i < 2 && members[i]; i++) {
+            AstExpr *child = code_child(expr, (char *)members[i]);
+            if (!child) continue;
+            int part = baker_node(B, child, depth + 1, false);
+            baker_reloc(B, node + member_offset_of(type, members[i]), part, IR_SOURCE_NONE, NULL);
+        }
+    } else if (strcmp(kind, "call") == 0) {
+        AstFunctionCall *call = (AstFunctionCall *)expr;
+        int callee = baker_node(B, call->expression, depth + 1, false);
+        baker_reloc(B, node + member_offset_of(type, "callee"), callee, IR_SOURCE_NONE, NULL);
+        baker_string(B, node + member_offset_of(type, "variadic"), code_variadic_name(call));
+        int count = code_argument_count(call);
+        int args  = count > 0 ? baker_list_elements(B, count * 8) : -1;
+        int names = count > 0 ? baker_list_elements(B, count * 16) : -1;
+        for (int i = 0; i < count; i++) {
+            AstArgument *arg = code_argument(call, i);
+            int value = baker_node(B, arg->value, depth + 1, false);
+            baker_reloc(B, args + i * 8, value, IR_SOURCE_NONE, NULL);
+            baker_string(B, names + i * 16, code_argument_name(call, arg));
+        }
+        baker_list(B, node + member_offset_of(type, "args"), args, count);
+        baker_list(B, node + member_offset_of(type, "names"), names, count);
+    } else if (strcmp(kind, "function") == 0) {
+        AstFunctionDefn *lambda = (AstFunctionDefn *)expr;
+        baker_string(B, node + member_offset_of(type, "name"), "");
+        baker_int(B, node, type, "isLambda", 1);
+        int count  = lambda->parameters.count;
+        int params = count > 0 ? baker_list_elements(B, count * 16) : -1;
+        for (int i = 0; i < count; i++) baker_string(B, params + i * 16, ((AstIdentifier **)lambda->parameters.items)[i]->name);
+        baker_list(B, node + member_offset_of(type, "params"), params, count);
+        AstReturn *ret = (AstReturn *)((Ast **)lambda->body->statements.items)[0];
+        int body = baker_node(B, ((AstExpr **)ret->values.items)[0], depth + 1, false);
+        baker_reloc(B, node + member_offset_of(type, "body"), body, IR_SOURCE_NONE, NULL);
+    }
+    return node;
+}
+
+// Runs the check of the OnCall attribute of the function that is called, if it has one. False when the check reports an
+// error, or fails, which is reported
+static bool check_on_call(Typer *typer, AstFunctionCall *call, AstFunctionDefn *func_defn) {
+    Parser *parser = typer->parser;
+    if (!parser->compiler_file || !parser->ast_file) return true;
+    AstFunctionDefn *check = on_call_check(typer, func_defn);
+    if (!check) return true;
+    // A call in the check itself, e.g of compiler.error in compiler.checkFormat, while the check is checked: it can't run yet
+    if (check == typer->enclosing_function) return true;
+    for (int i = 0; i < typer->enclosing_function_stack.count; i++) {
+        if (((AstFunctionDefn **)typer->enclosing_function_stack.items)[i] == check) return true;
+    }
+    AstIdentifier *runner_ident = find_identifier_in_scope(parser->compiler_file->scope, "runOnCall");
+    if (!runner_ident || !runner_ident->type || runner_ident->type->kind != TYPE_FUNCTION) return true;
+    AstFunctionDefn *runner = ((TypeFunction *)runner_ident->type)->node;
+
+    TreeBaker B = {0};
+    B.typer = typer;
+    B.allocators   = da_init(8, sizeof(int));
+    B.node_offsets = da_init(8, sizeof(int));
+    B.node_asts    = da_init(8, sizeof(Ast *));
+    const char *names[9] = { "Identifier", "Literal", "BinaryExpr", "UnaryExpr", "FunctionCall", "Expr", "Value", "Function", "StructLiteral" };
+    for (int i = 0; i < 9; i++) {
+        Type *type = ast_type(typer, (char *)names[i], (Ast *)call);
+        if (!type || type->kind != TYPE_STRUCT) return true;
+        B.types[i] = (TypeStruct *)type;
+    }
+    Type *kinds = ast_type(typer, "AstKind", (Ast *)call);
+    if (!kinds || kinds->kind != TYPE_ENUM) return true;
+    B.kinds = (TypeEnum *)kinds;
+    // The layout of a list, [..]T, from the member args: data, count, capacity and allocator
+    AstIdentifier *args_member = NULL;
+    DynamicArray members = B.types[4]->node->members->identifiers;
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
+        if (strcmp(member->name, "args") == 0) args_member = member;
+    }
+    Type *list_type = args_member ? args_member->type : NULL;
+    if (list_type && list_type->kind == TYPE_ARRAY) list_type = (Type *)((TypeArray *)list_type)->struct_defn;
+    if (!list_type || list_type->kind != TYPE_STRUCT) return true;
+    TypeStruct *list = (TypeStruct *)list_type;
+    B.list_data      = member_offset_of(list, "data");
+    B.list_count     = member_offset_of(list, "count");
+    B.list_capacity  = member_offset_of(list, "capacity");
+    B.list_allocator = member_offset_of(list, "allocator");
+    if (B.list_data < 0 || B.list_count < 0 || B.list_capacity < 0 || B.list_allocator < 0) return true;
+
+    baker_node(&B, (AstExpr *)call, 0, false);   // At the offset 0
+    RunValue *tree = calloc(1, sizeof(RunValue));
+    RunBlob blob = { B.data, B.size, 16, 0, {0} };
+    blob.relocs.items    = B.relocs.items;
+    blob.relocs.count    = B.relocs.count;
+    blob.relocs.capacity = B.relocs.capacity;
+    ir_array_push(tree->blobs, blob);
+    const char *name = func_defn->identifier ? func_defn->identifier->name : "function";
+    bool ok = run_on_call(parser, runner, check, ensure_checked_for_run, typer, tree, (int *)B.allocators.items, B.allocators.count,
+                          (int *)B.node_offsets.items, (Ast **)B.node_asts.items, B.node_offsets.count, (Ast *)call, name);
+    da_free(&B.allocators);
+    da_free(&B.node_offsets);
+    return ok;
 }
 
 Type *check_function_call(Typer *typer, AstFunctionCall *call) {
@@ -8578,6 +8874,7 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
                 default_arg->head.end    = call->head.head.end;
                 default_arg->value       = param->value;
                 default_arg->param_index = param_index;
+                default_arg->is_default  = true;
                 
                 da_append(&call->arguments, default_arg);
             }
@@ -8814,7 +9111,7 @@ Type *check_function_call(Typer *typer, AstFunctionCall *call) {
     }
     
 
-    if (!check_format_arguments(typer, call, func_defn)) return NULL;
+    if (!check_on_call(typer, call, func_defn)) return NULL;
 
     // A read-only self cannot be passed where a pointer is wanted, as it could be used to change self
     for (int i = call->is_method_call ? 1 : 0; i < call->arguments.count; i++) {

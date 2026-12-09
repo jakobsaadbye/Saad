@@ -25,6 +25,7 @@ import fmt;
 // A new error with the message in the format, like fmt.sprint, e.g errors.make("no user %", id). Without values the
 // message is as it is written, so a text from elsewhere can be the message, e.g errors.make(strerror). The message is
 // on the heap, like the error, so it outlives the arena it was made in, e.g of a request
+@compiler.OnCall(compiler.checkFormat)
 make :: (format: string, args: ...any, kind := ErrorKind{}, cause: error = null) -> error {
     return newError(message(format, ...args), kind, cause);
 }
@@ -32,6 +33,7 @@ make :: (format: string, args: ...any, kind := ErrorKind{}, cause: error = null)
 // A new error of a type of its own, a struct with '@embed base: Error;', e.g
 // errors.typed(QueryError{sql: sql}, "the query failed: %", reason). It is returned and thrown as an error. Its kind is
 // its type, so err.is(QueryError) tells, and 'err as *QueryError' gives it back
+@compiler.OnCall(compiler.checkFormat)
 typed :: <T> (value: T, format: string, args: ...any, cause: error = null) -> *T {
     result := new(T, heapAllocator());
     *result = value;
@@ -49,11 +51,13 @@ typed :: <T> (value: T, format: string, args: ...any, cause: error = null) -> *T
 
 // A new error that says what was being done when the error happened, with the error as its cause, e.g
 // errors.wrap(err, "loading %", path). It is of the kind of the cause, so it is reported as one
+@compiler.OnCall(compiler.checkFormat)
 wrap :: (cause: error, format: string, args: ...any) -> error {
     return newError(message(format, ...args), cause.kind, cause);
 }
 
 @private
+@compiler.OnCall(compiler.checkFormat)
 message :: (format: string, args: ...any) -> string {
     sb: fmt.StringBuilder;
     sb.allocator = heapAllocator();
