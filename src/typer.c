@@ -7200,19 +7200,29 @@ static void warn_unused_locals(Typer *typer, AstFunctionDefn *func, int start) {
 // and it runs with the names of where it was written. See TypeCode and docs/compile_time.md
 //
 
-// The text of the code as it is written, e.g "xs.count == 3"
-static char *code_text(AstExpr *code) {
+// The text of the code as it is written, e.g "xs.count == 3": where it is in its file and its length
+static const char *code_text_span(AstExpr *code, int *length) {
     AstFile *file = code->head.file;
     int start = expression_text_start(code);
     int end   = code->head.end.input_idx;
+    *length = 0;
     if (!file || !file->text || end <= start) return "";
     // The closing parens of the code, which its end leaves out, e.g of !(a > 0)
-    int depth = 0;
-    for (int i = start; i < end; i++) depth += file->text[i] == '(' ? 1 : file->text[i] == ')' ? -1 : 0;
-    while (depth > 0 && file->text[end] == ')') { end++; depth--; }
-    char *text = malloc(end - start + 1);
-    memcpy(text, file->text + start, end - start);
-    text[end - start] = '\0';
+    if (file->text[end] == ')') {
+        int depth = 0;
+        for (int i = start; i < end; i++) depth += file->text[i] == '(' ? 1 : file->text[i] == ')' ? -1 : 0;
+        while (depth > 0 && file->text[end] == ')') { end++; depth--; }
+    }
+    *length = end - start;
+    return file->text + start;
+}
+
+static char *code_text(AstExpr *code) {
+    int length;
+    const char *span = code_text_span(code, &length);
+    char *text = malloc(length + 1);
+    memcpy(text, span, length);
+    text[length] = '\0';
     return text;
 }
 
@@ -7668,25 +7678,34 @@ static AstExpr *code_unwrap(AstExpr *expr) {
 }
 
 // The ast.AstKind of the node that code_node_of() makes of the part, e.g "binary"
-static const char *code_kind(AstExpr *expr) {
+// The kinds of trees, as AstKind of std/prelude/ast.sd names them
+enum { TK_IDENTIFIER, TK_LITERAL, TK_BINARY, TK_UNARY, TK_CALL, TK_EXPR, TK_VALUE, TK_FUNCTION, TK_STRUCT_LITERAL, TK_COUNT };
+
+static const char *tree_kind_names[TK_COUNT] = { "identifier", "literal", "binary", "unary", "call", "expr", "value", "function", "struct_literal" };
+
+static int tree_kind_of(AstExpr *expr) {
     expr = code_unwrap(expr);
     switch (expr->head.kind) {
-    case AST_LITERAL:       return ((AstLiteral *)expr)->kind == LITERAL_IDENTIFIER ? "identifier" : "literal";
+    case AST_LITERAL:       return ((AstLiteral *)expr)->kind == LITERAL_IDENTIFIER ? TK_IDENTIFIER : TK_LITERAL;
     case AST_UNARY: {
         AstUnary *unary = (AstUnary *)expr;
-        return unary->operator == OP_NOT || unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS ? "unary" : "expr";
+        return unary->operator == OP_NOT || unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS ? TK_UNARY : TK_EXPR;
     }
-    case AST_BINARY:        return tree_operator(((AstBinary *)expr)->operator) ? "binary" : "expr";
-    case AST_MEMBER_ACCESS: return is_literal_identifier(((AstMemberAccess *)expr)->right) ? "binary" : "expr";
-    case AST_ARRAY_ACCESS:  return "binary";
-    case AST_FUNCTION_CALL: return "call";
+    case AST_BINARY:        return tree_operator(((AstBinary *)expr)->operator) ? TK_BINARY : TK_EXPR;
+    case AST_MEMBER_ACCESS: return is_literal_identifier(((AstMemberAccess *)expr)->right) ? TK_BINARY : TK_EXPR;
+    case AST_ARRAY_ACCESS:  return TK_BINARY;
+    case AST_FUNCTION_CALL: return TK_CALL;
     case AST_FUNCTION_DEFN: {
         AstFunctionDefn *lambda = (AstFunctionDefn *)expr;
         Ast *only = lambda->is_short_lambda && lambda->body && lambda->body->statements.count == 1 ? ((Ast **)lambda->body->statements.items)[0] : NULL;
-        return only && only->kind == AST_RETURN && ((AstReturn *)only)->values.count == 1 ? "function" : "expr";
+        return only && only->kind == AST_RETURN && ((AstReturn *)only)->values.count == 1 ? TK_FUNCTION : TK_EXPR;
     }
-    default:                return "expr";
+    default:                return TK_EXPR;
     }
+}
+
+static const char *code_kind(AstExpr *expr) {
+    return tree_kind_names[tree_kind_of(expr)];
 }
 
 // The first argument of a call that is in the code: a method call that was checked has its receiver as its first argument
@@ -8235,7 +8254,8 @@ static Type *check_compiler_report(Typer *typer, AstFunctionCall *call, AstFunct
 static bool ensure_checked_for_run(void *context, AstFunctionDefn *func);
 
 bool run_on_call(Parser *parser, AstFunctionDefn *runner, AstFunctionDefn *check, bool (*ensure_checked)(void *, AstFunctionDefn *), void *context,
-                 RunValue *tree, int *allocators, int allocator_count, int *node_offsets, Ast **node_asts, int node_count, Ast *at, const char *function_name);
+                 uint8_t *tree, int64_t tree_size, RunReloc *relocs, int reloc_count, int *allocators, int allocator_count,
+                 int *node_offsets, Ast **node_asts, int node_count, Ast *at, const char *function_name);
 
 // If the struct is compiler.OnCall of std/prelude/compiler.sd
 static bool is_on_call_type(Typer *typer, Type *type) {
@@ -8271,6 +8291,31 @@ static AstFunctionDefn *on_call_check(Typer *typer, AstFunctionDefn *func_defn) 
     return NULL;
 }
 
+// The members of trees that the baker writes
+typedef enum TreeMember {
+    TM_KIND, TM_TYPE, TM_TEXT, TM_OP, TM_OPERAND, TM_LEFT, TM_RIGHT, TM_NAME, TM_PARAMETER, TM_CONSTANT, TM_CALLEE, TM_VARIADIC,
+    TM_ARGS, TM_NAMES, TM_IS_LAMBDA, TM_PARAMS, TM_BODY, TM_COUNT
+} TreeMember;
+
+static const char *tree_member_names[TM_COUNT] = {
+    "kind", "type", "text", "op", "operand", "left", "right", "name", "parameter", "constant", "callee", "variadic",
+    "args", "names", "isLambda", "params", "body"
+};
+
+// What a tree is made of, found once: the types of std/prelude/ast.sd, the values of AstKind, where the members of each
+// kind are and the layout of a list
+typedef struct TreeLayout {
+    Parser          *parser;                       // Of the compiler it was found for
+    AstFunctionDefn *runner;                       // compiler.runOnCall
+    TypeStruct      *types[TK_COUNT];              // Of each kind, e.g Identifier of .identifier
+    int              kinds[TK_COUNT];              // The value of each AstKind
+    int              offsets[TK_COUNT][TM_COUNT];  // Of each member of each kind, or -1 when it has none
+    int              sizes[TK_COUNT][TM_COUNT];    // Of the ints, at most 8
+    int              list_data, list_count, list_capacity, list_allocator;
+} TreeLayout;
+
+static TreeLayout tree_layout;
+
 typedef struct TreeBaker {
     Typer       *typer;
     uint8_t     *data;         // The tree is one blob: its nodes, strings and lists, which point at each other by offsets
@@ -8280,21 +8325,19 @@ typedef struct TreeBaker {
     DynamicArray allocators;   // of int: the offset of the Allocator of each list
     DynamicArray node_offsets; // of int
     DynamicArray node_asts;    // of Ast *
-    TypeStruct  *types[9];     // Of each AstKind, e.g Identifier of .identifier
-    TypeEnum    *kinds;
-    int          list_data, list_count, list_capacity, list_allocator;
 } TreeBaker;
 
-// Zeroed bytes of the tree at its alignment: their offset
+// Zeroed bytes of the tree at its alignment: their offset. The buffer is used again for the next tree, so the bytes are
+// zeroed here
 static int baker_allocate(TreeBaker *B, int64_t size, int align) {
     int64_t at = (B->size + align - 1) / align * align;
     if (at + size > B->capacity) {
-        int64_t capacity = B->capacity ? B->capacity * 2 : 512;
+        int64_t capacity = B->capacity ? B->capacity * 2 : 4096;
         while (capacity < at + size) capacity *= 2;
         B->data = realloc(B->data, capacity);
-        memset(B->data + B->capacity, 0, capacity - B->capacity);
         B->capacity = capacity;
     }
+    memset(B->data + B->size, 0, at + size - B->size);
     B->size = at + size;
     return (int)at;
 }
@@ -8305,23 +8348,40 @@ static void baker_reloc(TreeBaker *B, int offset, int target, IrGlobalSource kin
     ir_array_push(B->relocs, reloc);
 }
 
-static int member_offset_of(TypeStruct *type, const char *name) {
+static AstIdentifier *tree_member(TypeStruct *type, const char *name) {
     DynamicArray members = type->node->members->identifiers;
     for (int i = 0; i < members.count; i++) {
         AstIdentifier *member = ((AstIdentifier **)members.items)[i];
-        if (strcmp(member->name, name) == 0) return member->member_offset;
+        if (strcmp(member->name, name) == 0) return member;
     }
-    return -1;
+    return NULL;
 }
 
-static void baker_string(TreeBaker *B, int offset, const char *text) {
-    int64_t len = text ? (int64_t)strlen(text) : 0;
-    if (len > 0) {
-        int bytes = baker_allocate(B, len, 1);
-        memcpy(B->data + bytes, text, len);
-        baker_reloc(B, offset, bytes, IR_SOURCE_NONE, NULL);
-    }
-    memcpy(B->data + offset + 8, &len, 8);
+// A string at the offset, of the text and its length. The text isn't copied: it is the compiler's own, e.g of the file or
+// a name, which stays as long as the compiler runs
+static void baker_string(TreeBaker *B, int offset, const char *text, int64_t length) {
+    if (length > 0) memcpy(B->data + offset, &text, 8);
+    memcpy(B->data + offset + 8, &length, 8);
+}
+
+static void baker_cstring(TreeBaker *B, int offset, const char *text) {
+    baker_string(B, offset, text, text ? (int64_t)strlen(text) : 0);
+}
+
+// The member of the node of the kind: an int, a string or another node of the tree
+static void baker_set_int(TreeBaker *B, int node, int kind, TreeMember member, int64_t value) {
+    int offset = tree_layout.offsets[kind][member];
+    if (offset >= 0) memcpy(B->data + node + offset, &value, tree_layout.sizes[kind][member]);   // Little endian
+}
+
+static void baker_set_string(TreeBaker *B, int node, int kind, TreeMember member, const char *text) {
+    int offset = tree_layout.offsets[kind][member];
+    if (offset >= 0) baker_cstring(B, node + offset, text);
+}
+
+static void baker_set_node(TreeBaker *B, int node, int kind, TreeMember member, int target) {
+    int offset = tree_layout.offsets[kind][member];
+    if (offset >= 0) baker_reloc(B, node + offset, target, IR_SOURCE_NONE, NULL);
 }
 
 // Room for the elements of a list: 16 zero bytes before them tell RunData of allocator.sd that they are data, not one of
@@ -8331,27 +8391,24 @@ static int baker_list_elements(TreeBaker *B, int64_t size) {
     return baker_allocate(B, size, 8);
 }
 
-// A list [..]T at the offset, of the elements (or -1 when it is empty). Its Allocator is RunData, which the session puts
+// The list [..]T of the member, of the elements (or -1 when it is empty). Its Allocator is RunData, which the session puts
 // in, so it copies the elements to the heap when it grows
-static void baker_list(TreeBaker *B, int offset, int elements, int64_t count) {
-    memcpy(B->data + offset + B->list_count, &count, 8);
-    memcpy(B->data + offset + B->list_capacity, &count, 8);
-    if (elements >= 0) baker_reloc(B, offset + B->list_data, elements, IR_SOURCE_NONE, NULL);
-    da_append(&B->allocators, (int){ offset + B->list_allocator });
+static void baker_list(TreeBaker *B, int node, int kind, TreeMember member, int elements, int64_t count) {
+    int offset = tree_layout.offsets[kind][member];
+    if (offset < 0) return;
+    offset += node;
+    memcpy(B->data + offset + tree_layout.list_count, &count, 8);
+    memcpy(B->data + offset + tree_layout.list_capacity, &count, 8);
+    if (elements >= 0) baker_reloc(B, offset + tree_layout.list_data, elements, IR_SOURCE_NONE, NULL);
+    da_append(&B->allocators, (int){ offset + tree_layout.list_allocator });
 }
 
-static int ast_kind_value(TreeBaker *B, const char *name) {
-    for (int i = 0; i < B->kinds->node->enumerators.count; i++) {
-        AstEnumerator *e = ((AstEnumerator **)B->kinds->node->enumerators.items)[i];
+static int ast_kind_value(TypeEnum *kinds, const char *name) {
+    for (int i = 0; i < kinds->node->enumerators.count; i++) {
+        AstEnumerator *e = ((AstEnumerator **)kinds->node->enumerators.items)[i];
         if (strcmp(e->name, name) == 0) return e->value;
     }
     return 0;
-}
-
-static int baker_kind_index(const char *kind) {
-    const char *kinds[] = { "identifier", "literal", "binary", "unary", "call", "expr", "value", "function", "struct_literal" };
-    for (int i = 0; i < 9; i++) if (strcmp(kinds[i], kind) == 0) return i;
-    return 5;
 }
 
 // The constant that an identifier names, e.g the "% of %" of LINE :: "% of %", when it is a number, a bool, a string or an
@@ -8366,85 +8423,81 @@ static AstExpr *baker_constant_of(TreeBaker *B, AstLiteral *literal) {
     return ((AstExpr **)ident->decl->values.items)[0];
 }
 
-static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread);
-
-static int member_size_of(TypeStruct *type, const char *name) {
-    DynamicArray members = type->node->members->identifiers;
-    for (int i = 0; i < members.count; i++) {
-        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
-        if (strcmp(member->name, name) == 0 && member->type) return member->type->size;
-    }
-    return 8;
-}
-
-static void baker_int(TreeBaker *B, int node, TypeStruct *type, const char *member, int64_t value) {
-    int size = member_size_of(type, member);
-    memcpy(B->data + node + member_offset_of(type, member), &value, size > 8 ? 8 : size);   // Little endian
-}
-
 // The node of a part of the code, e.g of an argument: its offset. A spread argument, e.g ...values, is a UnaryExpr with the
 // op "...", whose operand is the expression (in_spread)
 static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
     bool spread = !in_spread && ((expr->head.flags & AST_FLAG_EXPR_IS_SPREADED) || (code_unwrap(expr)->head.flags & AST_FLAG_EXPR_IS_SPREADED));
     expr = code_unwrap(expr);
-    const char *kind = spread ? "unary" : depth > 64 ? "expr" : code_kind(expr);
-    TypeStruct *type = B->types[baker_kind_index(kind)];
-    int node = baker_allocate(B, type->head.size, 8);
+    int kind = spread ? TK_UNARY : depth > 64 ? TK_EXPR : tree_kind_of(expr);
+    int node = baker_allocate(B, tree_layout.types[kind]->head.size, 8);
     da_append(&B->node_offsets, node);
     da_append(&B->node_asts, expr);
 
-    baker_int(B, node, type, "kind", ast_kind_value(B, kind));
+    baker_set_int(B, node, kind, TM_KIND, tree_layout.kinds[kind]);
     Type *expr_type = spread ? NULL : expr->type;
     if (expr_type && is_untyped_type(expr_type)) expr_type = solidify_untyped_type(expr_type);
-    if (expr_type && expr_type->kind != TYPE_TUPLE && expr_type->kind != TYPE_CODE && expr_type->kind != TYPE_NAME) {
-        baker_reloc(B, node + member_offset_of(type, "type"), -1, IR_SOURCE_TYPE_INFO, expr_type);
+    if (expr_type && expr_type->kind != TYPE_TUPLE && expr_type->kind != TYPE_CODE && expr_type->kind != TYPE_NAME && tree_layout.offsets[kind][TM_TYPE] >= 0) {
+        baker_reloc(B, node + tree_layout.offsets[kind][TM_TYPE], -1, IR_SOURCE_TYPE_INFO, expr_type);
     }
-    char *text = code_text(expr);
-    if (spread && strncmp(text, "...", 3) != 0) {
-        char *dots = malloc(strlen(text) + 4);
-        sprintf(dots, "...%s", text);
-        text = dots;
+    // Its text, straight from the file: "...values" of a spread argument, whose operand is "values"
+    int length;
+    const char *text = code_text_span(expr, &length);
+    bool dots = length >= 3 && strncmp(text, "...", 3) == 0;
+    if (in_spread && dots) { text += 3; length -= 3; }
+    int text_at = tree_layout.offsets[kind][TM_TEXT];
+    if (text_at >= 0 && spread && !dots) {
+        int64_t with_dots = length + 3;
+        int bytes = baker_allocate(B, with_dots, 1);
+        memcpy(B->data + bytes, "...", 3);
+        memcpy(B->data + bytes + 3, text, length);
+        baker_reloc(B, node + text_at, bytes, IR_SOURCE_NONE, NULL);
+        memcpy(B->data + node + text_at + 8, &with_dots, 8);
+    } else if (text_at >= 0) {
+        baker_string(B, node + text_at, text, length);
     }
-    if (in_spread && strncmp(text, "...", 3) == 0) text += 3;   // The operand of ...values is values
-    baker_string(B, node + member_offset_of(type, "text"), text);
 
     if (spread) {
-        baker_string(B, node + member_offset_of(type, "op"), "...");
+        baker_set_string(B, node, kind, TM_OP, "...");
         int operand = baker_node(B, expr, depth + 1, true);
-        baker_reloc(B, node + member_offset_of(type, "operand"), operand, IR_SOURCE_NONE, NULL);
+        baker_set_node(B, node, kind, TM_OPERAND, operand);
         return node;
     }
-    if (strcmp(kind, "expr") == 0 || depth > 64) return node;
 
-    if (strcmp(kind, "identifier") == 0) {
+    switch (kind) {
+    case TK_IDENTIFIER: {
         AstLiteral *literal = (AstLiteral *)expr;
-        baker_string(B, node + member_offset_of(type, "name"), literal->as.value.identifier.name);
-        baker_int(B, node, type, "parameter", -1);
+        baker_set_string(B, node, kind, TM_NAME, literal->as.value.identifier.name);
+        baker_set_int(B, node, kind, TM_PARAMETER, -1);
         AstExpr *constant = baker_constant_of(B, literal);
         if (constant) {
             int value = baker_node(B, constant, depth + 1, false);
-            baker_reloc(B, node + member_offset_of(type, "constant"), value, IR_SOURCE_NONE, NULL);
+            baker_set_node(B, node, kind, TM_CONSTANT, value);
         }
-    } else if (strcmp(kind, "binary") == 0 || strcmp(kind, "unary") == 0) {
+        break;
+    }
+    case TK_BINARY:
+    case TK_UNARY: {
         const char *op = "";
         if (expr->head.kind == AST_MEMBER_ACCESS)     op = ".";
         else if (expr->head.kind == AST_ARRAY_ACCESS) op = "[";
         else if (expr->head.kind == AST_BINARY)       op = tree_operator(((AstBinary *)expr)->operator);
         else if (expr->head.kind == AST_UNARY)        op = ((AstUnary *)expr)->operator == OP_NOT ? "!" : "-";
-        baker_string(B, node + member_offset_of(type, "op"), op);
-        bool binary = strcmp(kind, "binary") == 0;
-        const char *members[2] = { binary ? "left" : "operand", binary ? "right" : NULL };
-        for (int i = 0; i < 2 && members[i]; i++) {
-            AstExpr *child = code_child(expr, (char *)members[i]);
+        baker_set_string(B, node, kind, TM_OP, op);
+        const char *names[2]     = { kind == TK_BINARY ? "left" : "operand", "right" };
+        TreeMember  members[2]   = { kind == TK_BINARY ? TM_LEFT : TM_OPERAND, TM_RIGHT };
+        for (int i = 0; i < (kind == TK_BINARY ? 2 : 1); i++) {
+            AstExpr *child = code_child(expr, (char *)names[i]);
             if (!child) continue;
             int part = baker_node(B, child, depth + 1, false);
-            baker_reloc(B, node + member_offset_of(type, members[i]), part, IR_SOURCE_NONE, NULL);
+            baker_set_node(B, node, kind, members[i], part);
         }
-    } else if (strcmp(kind, "call") == 0) {
+        break;
+    }
+    case TK_CALL: {
         AstFunctionCall *call = (AstFunctionCall *)expr;
         int callee = baker_node(B, call->expression, depth + 1, false);
-        baker_reloc(B, node + member_offset_of(type, "callee"), callee, IR_SOURCE_NONE, NULL);
-        baker_string(B, node + member_offset_of(type, "variadic"), code_variadic_name(call));
+        baker_set_node(B, node, kind, TM_CALLEE, callee);
+        baker_set_string(B, node, kind, TM_VARIADIC, code_variadic_name(call));
         int count = code_argument_count(call);
         int args  = count > 0 ? baker_list_elements(B, count * 8) : -1;
         int names = count > 0 ? baker_list_elements(B, count * 16) : -1;
@@ -8452,23 +8505,69 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
             AstArgument *arg = code_argument(call, i);
             int value = baker_node(B, arg->value, depth + 1, false);
             baker_reloc(B, args + i * 8, value, IR_SOURCE_NONE, NULL);
-            baker_string(B, names + i * 16, code_argument_name(call, arg));
+            baker_cstring(B, names + i * 16, code_argument_name(call, arg));
         }
-        baker_list(B, node + member_offset_of(type, "args"), args, count);
-        baker_list(B, node + member_offset_of(type, "names"), names, count);
-    } else if (strcmp(kind, "function") == 0) {
+        baker_list(B, node, kind, TM_ARGS, args, count);
+        baker_list(B, node, kind, TM_NAMES, names, count);
+        break;
+    }
+    case TK_FUNCTION: {
         AstFunctionDefn *lambda = (AstFunctionDefn *)expr;
-        baker_string(B, node + member_offset_of(type, "name"), "");
-        baker_int(B, node, type, "isLambda", 1);
+        baker_set_string(B, node, kind, TM_NAME, "");
+        baker_set_int(B, node, kind, TM_IS_LAMBDA, 1);
         int count  = lambda->parameters.count;
         int params = count > 0 ? baker_list_elements(B, count * 16) : -1;
-        for (int i = 0; i < count; i++) baker_string(B, params + i * 16, ((AstIdentifier **)lambda->parameters.items)[i]->name);
-        baker_list(B, node + member_offset_of(type, "params"), params, count);
+        for (int i = 0; i < count; i++) baker_cstring(B, params + i * 16, ((AstIdentifier **)lambda->parameters.items)[i]->name);
+        baker_list(B, node, kind, TM_PARAMS, params, count);
         AstReturn *ret = (AstReturn *)((Ast **)lambda->body->statements.items)[0];
         int body = baker_node(B, ((AstExpr **)ret->values.items)[0], depth + 1, false);
-        baker_reloc(B, node + member_offset_of(type, "body"), body, IR_SOURCE_NONE, NULL);
+        baker_set_node(B, node, kind, TM_BODY, body);
+        break;
+    }
+    default:
+        break;
     }
     return node;
+}
+
+// Finds what trees are made of (tree_layout), once. False when it can't be found yet, e.g ast.sd isn't checked
+static bool find_tree_layout(Typer *typer, Ast *at) {
+    Parser *parser = typer->parser;
+    TreeLayout layout = {0};
+    AstIdentifier *runner = find_identifier_in_scope(parser->compiler_file->scope, "runOnCall");
+    if (!runner || !runner->type || runner->type->kind != TYPE_FUNCTION) return false;
+    layout.runner = ((TypeFunction *)runner->type)->node;
+    const char *names[TK_COUNT] = { "Identifier", "Literal", "BinaryExpr", "UnaryExpr", "FunctionCall", "Expr", "Value", "Function", "StructLiteral" };
+    for (int i = 0; i < TK_COUNT; i++) {
+        Type *type = ast_type(typer, (char *)names[i], at);
+        if (!type || type->kind != TYPE_STRUCT) return false;
+        layout.types[i] = (TypeStruct *)type;
+        for (int m = 0; m < TM_COUNT; m++) {
+            AstIdentifier *member = tree_member(layout.types[i], tree_member_names[m]);
+            int size = member && member->type ? member->type->size : 8;
+            layout.offsets[i][m] = member ? member->member_offset : -1;
+            layout.sizes[i][m]   = size > 8 ? 8 : size;
+        }
+    }
+    Type *kinds = ast_type(typer, "AstKind", at);
+    if (!kinds || kinds->kind != TYPE_ENUM) return false;
+    for (int i = 0; i < TK_COUNT; i++) layout.kinds[i] = ast_kind_value((TypeEnum *)kinds, tree_kind_names[i]);
+    // The layout of a list, [..]T, from the member args: data, count, capacity and allocator
+    AstIdentifier *args_member = tree_member(layout.types[TK_CALL], "args");
+    Type *list_type = args_member ? args_member->type : NULL;
+    if (list_type && list_type->kind == TYPE_ARRAY) list_type = (Type *)((TypeArray *)list_type)->struct_defn;
+    if (!list_type || list_type->kind != TYPE_STRUCT) return false;
+    TypeStruct *list = (TypeStruct *)list_type;
+    AstIdentifier *data = tree_member(list, "data"), *count = tree_member(list, "count");
+    AstIdentifier *capacity = tree_member(list, "capacity"), *allocator = tree_member(list, "allocator");
+    if (!data || !count || !capacity || !allocator) return false;
+    layout.list_data      = data->member_offset;
+    layout.list_count     = count->member_offset;
+    layout.list_capacity  = capacity->member_offset;
+    layout.list_allocator = allocator->member_offset;
+    layout.parser = parser;
+    tree_layout = layout;
+    return true;
 }
 
 // Runs the check of the OnCall attribute of the function that is called, if it has one. False when the check reports an
@@ -8483,53 +8582,39 @@ static bool check_on_call(Typer *typer, AstFunctionCall *call, AstFunctionDefn *
     for (int i = 0; i < typer->enclosing_function_stack.count; i++) {
         if (((AstFunctionDefn **)typer->enclosing_function_stack.items)[i] == check) return true;
     }
-    AstIdentifier *runner_ident = find_identifier_in_scope(parser->compiler_file->scope, "runOnCall");
-    if (!runner_ident || !runner_ident->type || runner_ident->type->kind != TYPE_FUNCTION) return true;
-    AstFunctionDefn *runner = ((TypeFunction *)runner_ident->type)->node;
+    if (tree_layout.parser != parser && !find_tree_layout(typer, (Ast *)call)) return true;
 
+    // The buffers of the baker are kept for the next tree. A call checked while a check runs, e.g in a function that the check
+    // calls and that is checked first, gets its own
+    static TreeBaker kept;
+    static int baking;
     TreeBaker B = {0};
+    if (baking++ == 0) B = kept;
     B.typer = typer;
-    B.allocators   = da_init(8, sizeof(int));
-    B.node_offsets = da_init(8, sizeof(int));
-    B.node_asts    = da_init(8, sizeof(Ast *));
-    const char *names[9] = { "Identifier", "Literal", "BinaryExpr", "UnaryExpr", "FunctionCall", "Expr", "Value", "Function", "StructLiteral" };
-    for (int i = 0; i < 9; i++) {
-        Type *type = ast_type(typer, (char *)names[i], (Ast *)call);
-        if (!type || type->kind != TYPE_STRUCT) return true;
-        B.types[i] = (TypeStruct *)type;
+    B.size  = 0;
+    B.relocs.count = 0;
+    if (B.allocators.items) {
+        B.allocators.count = B.node_offsets.count = B.node_asts.count = 0;
+    } else {
+        B.allocators   = da_init(8, sizeof(int));
+        B.node_offsets = da_init(8, sizeof(int));
+        B.node_asts    = da_init(8, sizeof(Ast *));
     }
-    Type *kinds = ast_type(typer, "AstKind", (Ast *)call);
-    if (!kinds || kinds->kind != TYPE_ENUM) return true;
-    B.kinds = (TypeEnum *)kinds;
-    // The layout of a list, [..]T, from the member args: data, count, capacity and allocator
-    AstIdentifier *args_member = NULL;
-    DynamicArray members = B.types[4]->node->members->identifiers;
-    for (int i = 0; i < members.count; i++) {
-        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
-        if (strcmp(member->name, "args") == 0) args_member = member;
-    }
-    Type *list_type = args_member ? args_member->type : NULL;
-    if (list_type && list_type->kind == TYPE_ARRAY) list_type = (Type *)((TypeArray *)list_type)->struct_defn;
-    if (!list_type || list_type->kind != TYPE_STRUCT) return true;
-    TypeStruct *list = (TypeStruct *)list_type;
-    B.list_data      = member_offset_of(list, "data");
-    B.list_count     = member_offset_of(list, "count");
-    B.list_capacity  = member_offset_of(list, "capacity");
-    B.list_allocator = member_offset_of(list, "allocator");
-    if (B.list_data < 0 || B.list_count < 0 || B.list_capacity < 0 || B.list_allocator < 0) return true;
 
     baker_node(&B, (AstExpr *)call, 0, false);   // At the offset 0
-    RunValue *tree = calloc(1, sizeof(RunValue));
-    RunBlob blob = { B.data, B.size, 16, 0, {0} };
-    blob.relocs.items    = B.relocs.items;
-    blob.relocs.count    = B.relocs.count;
-    blob.relocs.capacity = B.relocs.capacity;
-    ir_array_push(tree->blobs, blob);
     const char *name = func_defn->identifier ? func_defn->identifier->name : "function";
-    bool ok = run_on_call(parser, runner, check, ensure_checked_for_run, typer, tree, (int *)B.allocators.items, B.allocators.count,
-                          (int *)B.node_offsets.items, (Ast **)B.node_asts.items, B.node_offsets.count, (Ast *)call, name);
-    da_free(&B.allocators);
-    da_free(&B.node_offsets);
+    bool ok = run_on_call(parser, tree_layout.runner, check, ensure_checked_for_run, typer, B.data, B.size, B.relocs.items, B.relocs.count,
+                          (int *)B.allocators.items, B.allocators.count, (int *)B.node_offsets.items, (Ast **)B.node_asts.items,
+                          B.node_offsets.count, (Ast *)call, name);
+    if (--baking == 0) {
+        kept = B;
+    } else {
+        free(B.data);
+        free(B.relocs.items);
+        da_free(&B.allocators);
+        da_free(&B.node_offsets);
+        da_free(&B.node_asts);
+    }
     return ok;
 }
 

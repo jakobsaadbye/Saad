@@ -105,8 +105,14 @@ The IR (`src/ir.h`) was made for this: it is the input of every backend, "later 
   does the same while compiling and when the program runs.
 * Memory is one block of the interpreter, laid out like the target (sizes, alignment and pointers of x64), so the
   result can be copied into the data of the program as it is, and a cross build computes what the target would.
-* The registers of a function are an array of 64-bit values; the operations of the IR (about 80) are a `switch`.
-  Fast enough for tables and code generation; a JIT through the x64 backend is a later option, not a requirement.
+* A function is translated once, the first time it is called, into operations of the interpreter: typed (e.g an add
+  of `i64` and one of `i32`), with their registers, constants and offsets worked out, so an operation doesn't look at
+  the IR. A local whose address isn't taken is a register, a load and a store of it are none, a compare and its branch
+  are one operation, and an address plus an offset is folded into the load. Each operation jumps to the next one's code
+  (labels as values; a `switch` with MSVC). The registers of a call are on a stack of the interpreter, and only its
+  locals are zeroed.
+* Fast enough for tables, code generation and the checks of calls; a JIT through the x64 backend is a later option, not
+  a requirement.
 * A call of a C function is made by the compiler itself (no libffi): the integers and pointers go in their registers
   and the floats in theirs, which fits a function of up to 6 integers and 8 floats on Linux and macOS. More than that,
   floats on Windows and structs passed by value are an error for now.
@@ -395,8 +401,42 @@ x := divide(n, 0);   // error: n is divided by zero, at the 0
   The interpreter takes `compiler.reportInEval` in place of the program (`src/ir_interp.c`).
 * A program has no compiler to report to: a report that runs in it panics.
 
-The format of `print`, `sprint` and the others with a `format: string` and `...any` is checked against its values when
-it is a literal or a constant of one, e.g `LINE :: "% of %";`.
+### Checks of calls: `@compiler.OnCall`
+
+A function with the attribute `@compiler.OnCall(check)` has its check run while compiling, at each call of it, once
+the call is checked. The check gets the tree of the call and reports like above, e.g
+
+```
+positive :: (call: *ast.FunctionCall) {
+    for arg in call.args {
+        if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "-" { compiler.error(arg, "% isn't positive", arg.text); }
+    }
+}
+
+@compiler.OnCall(positive)
+root :: (x: int) -> int { ... }
+
+y := root(-4);   // error: -4 isn't positive, at the -4
+```
+
+* `call.args` are the arguments as they are written, in the order of the parameters, and `call.names` the parameter of
+  each, e.g `"format"`. `call.variadic` is the variadic parameter, e.g `"args"`. A spread `...values` is a
+  `UnaryExpr` with the op `...`, and an `Identifier` of a constant has its value in `constant`, e.g of
+  `LINE :: "% of %";`.
+* The function doesn't change: it is one function, compiled once. The check only reports.
+* The check runs in the interpreter of `eval`, so it can do what an `eval` can, and it keeps its globals from one call
+  to the next. The tree is new at each call, in the memory of the interpreter, so it can be changed, e.g
+  `call.args.add(...)`. An error in the check, a panic or a check that runs too long fails the call, with the message.
+* The check is a function declared with `::`, not a lambda, and not generic.
+
+`compiler.checkFormat` is the check of `print`, `sprint`, `StringBuilder.add`, `errors.make` and `cliError`: when the
+format is a literal or a constant of one, its number of places (each `%`) must be the number of values. It was a
+special case of the compiler; now it is about 40 lines of `std/prelude/compiler.sd`.
+
+What a check costs: the tree of a call of `print` is about 4,000 instructions to make, and running `checkFormat` on it
+about 10,000. 3000 calls of `print` take 5 ms more to check than with no check (0.010 s to 0.015 s of typing), where
+the compiled check of the compiler took next to nothing. The calls in a check, e.g `call.names[i]` (`List.indexRef`), are most of what is
+left, so putting small functions in where they are called is the next step if checks get slow.
 
 ## Use cases, step by step
 
@@ -546,7 +586,7 @@ reflection that `json` and `dbms` do when the program runs, which can become cod
 | The default `hash` of a struct and of an enum | `default_struct_hash` in `src/typer.c` | A method with a body of `Hashable`, made with `insertcode eval ...` |
 | ~~`E.count`, `E.names`, `E.values`, `E.from(n)` of an enum~~ | ~~`src/typer.c` and `src/ir_lower.c`~~ | Done: `extend enum E` in `std/prelude/any.sd` |
 | The text of an `assert`'s condition | `src/typer.c` (`assert` by name) | A `Code` parameter, read as an `*ast.Code` |
-| Checking `print("% %", a)` against its arguments | `src/typer.c` (a parameter named `format`) | An `eval` check of a constant argument, in `fmt` |
+| ~~Checking `print("% %", a)` against its arguments~~ | ~~`src/typer.c` (a parameter named `format`)~~ | Done: `@compiler.OnCall(compiler.checkFormat)` |
 | `a ?? b` computing `b` only when `a` is empty | `check_optional_default`, `lower_optional_default` | `operator ??` with a `Code` parameter |
 | The list of functions with an attribute | `attributedFunctionList` in `src/ir_lower.c` | An `eval` that collects them into a constant |
 | Expression trees of short lambdas | **Done:** `Expr<F>` is gone; dbms reads the tree of a `Code<F>` | `Code` values |
@@ -588,7 +628,8 @@ Some special cases are better done without compile-time code, as interfaces of t
    `extend enum E`, and with it `count`/`names`/`values`/`from` of enums are library code.
 5. **Compile-time parameters,** with `<T>` as the short way to write a `#T: Type`.
 6. **Partly done: `Code` values.** `assert` is library code (`std/prelude/assert.sd`), and dbms reads the trees of
-   `Code<F>` lambdas instead of expression trees, which are gone. Still to do: `??`.
+   `Code<F>` lambdas instead of expression trees, which are gone. `@compiler.OnCall` runs a check at each call of a
+   function, and the format check of `print` is one. Still to do: `??`.
 
 Each step is a pull request with its tests, and each step that moves something out deletes the compiler's code for it.
 

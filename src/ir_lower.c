@@ -4460,7 +4460,7 @@ typedef struct LowerSession {
 
 // Lowers the function (or the value) into the module of the session, and what it uses: its global, or -1 when it can't be
 // lowered, which is reported
-static int session_lower(LowerSession *S, AstFunctionDefn *func, RunValue *value) {
+static int session_lower(LowerSession *S, AstFunctionDefn *func, RunValue *value, Type *type_info) {
     PendingFunctions saved_functions = pending_functions;
     typeof(pending_thunks) saved_thunks = pending_thunks;
     pending_functions  = S->functions;
@@ -4472,7 +4472,7 @@ static int session_lower(LowerSession *S, AstFunctionDefn *func, RunValue *value
     Lowerer *L = S->L;
     int result = -1;
     if (setjmp(L->on_error) == 0) {
-        int global = func ? function_global(L, func) : lower_run_value(L, value, NULL);
+        int global = func ? function_global(L, func) : value ? lower_run_value(L, value, NULL) : type_info_global(L, type_info);
         int next_function = 0, next_thunk = 0;
         while (next_function < pending_functions.list.count || next_thunk < pending_thunks.count) {
             if (next_function < pending_functions.list.count) {
@@ -4516,12 +4516,12 @@ void *lower_session_new(Parser *parser, AstFunctionDefn *runner, bool (*ensure_c
     layout_thread_locals(L);
     *thrown_offset = ptr_map_get(&L->thread_offsets, errors_declaration(L, "thrownError"));
 
-    *runner_global = session_lower(S, runner, NULL);
+    *runner_global = session_lower(S, runner, NULL, NULL);
     if (*runner_global < 0) return NULL;
     *run_data_allocator_global = -1;
     AstIdentifier *run_data = parser->allocator_file ? find_identifier_in_scope(parser->allocator_file->scope, "runDataAllocator") : NULL;
     if (run_data && run_data->type && run_data->type->kind == TYPE_FUNCTION && ((TypeFunction *) run_data->type)->node) {
-        *run_data_allocator_global = session_lower(S, ((TypeFunction *) run_data->type)->node, NULL);
+        *run_data_allocator_global = session_lower(S, ((TypeFunction *) run_data->type)->node, NULL, NULL);
     }
     return S;
 }
@@ -4532,10 +4532,10 @@ IrModule *lower_session_module(void *session) {
 
 // The global of the function in the session, lowered the first time. -1 when it can't be lowered, which is reported
 int lower_session_function(void *session, AstFunctionDefn *func) {
-    return session_lower(session, func, NULL);
+    return session_lower(session, func, NULL, NULL);
 }
 
-// The globals of the value in the session, one for each of its blobs, in order: the first of them, or -1
-int lower_session_value(void *session, RunValue *value) {
-    return session_lower(session, NULL, value);
+// The global of the descriptor of the type in the session, e.g of the type of a node of a tree. -1 when it can't be lowered
+int lower_session_type_info(void *session, Type *type) {
+    return session_lower(session, NULL, NULL, type);
 }
