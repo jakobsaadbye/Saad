@@ -61,8 +61,7 @@ AstKind :: enum: Code {
     },
     statement: Statement {                      // Does something
         declaration: Declaration {              // Names something
-            variable:     VariableDecl,         // x := 1, x: int = 1, x: int or a, b := f()
-            constant:     ConstantDecl,         // Limit :: 10
+            variable:     VariableDecl,         // x := 1, x: int = 1, a, b := f(), or the constant Limit :: 10
             functionDecl: FunctionDecl,         // add :: (a: int, b: int) -> int { ... }, or operator + :: ...
             typeDecl:     TypeDecl,             // Point :: struct { ... }, Byte :: u8 or Meters :: newtype f64
             import:       Import,               // import math;, import math.sin as s; or use fmt;
@@ -416,6 +415,7 @@ Function :: struct {
     isLambda:      bool;
     isShort:       bool;                // x => expr, whose body is the expression
     isMethod:      bool;                // method (p: *Point), or method in a struct or extend with an implicit self
+    receiverType:  *TypeExpr;           // Of a method: e.g *Point of method (p: *Point), or the type of the struct or extend it is in
     selfIsMutable: bool;                // method *: self can be changed
     isExtern:      bool;                // In an extern block: it has no body
     typeParams:    [..]*TypeParameter;  // e.g T of max :: <T>(a: T, b: T) -> T
@@ -424,7 +424,8 @@ Function :: struct {
     results:       [..]*TypeExpr;       // e.g int and string of -> (int, string). Empty for none
     body:          *Code;               // The Expr of a short lambda, e.g u.age >= minAge, or the Block of a function
     calls:         [..]*FunctionCall;
-    captures:      [..]string;          // The locals of the functions around it that a lambda uses, e.g minAge
+    captures:      [..]*Identifier;     // The locals of the functions around it that a lambda uses, e.g minAge
+    attributes:    [..]*Attribute;      // Written before it, e.g @noOverflowCheck or @compiler.CheckCalls(...)
 }
 
 // Type{names[0]: values[0], ...}, e.g Point{x: 1, y: 2}, {name: u.name} or Point{1, 2}, whose names are empty
@@ -503,47 +504,47 @@ Statement :: struct {
     @embed head: Code;
 }
 
-// A statement that names something: a variable, a constant, a function, a type, ...
+// What a declaration is, in Declaration.flags
+DeclarationFlags :: enumflags {
+    constant,     // Declared with ::, e.g Limit :: 10 or add :: (a: int, b: int) -> int { ... }: it can't be changed
+    typed,        // Written with its type, e.g x: int = 1 or Limit : int : 10
+    global,       // At the top of a file
+    private,      // @private: only seen in its namespace, or its file when it has none
+    static,       // @static: a function of the type, e.g Point.origin(), in a struct or an extend
+    threadLocal,  // @threadLocal: a global that each thread has its own of
+    deprecated,   // @deprecated("use b"): using it gives a warning
+}
+
+// A statement that names something: a variable, a constant, a function, a type, ... It declares names, which are
+// given values, e.g a and b of a, b := f(), whose one value is f(). Some declarations have names without values, e.g
+// x: int, or a value of their own instead, e.g the definition of a TypeDecl
 Declaration :: struct {
     @embed head: Statement;
+    names:      [..]*Identifier;
+    values:     [..]*Expr;
+    flags:      DeclarationFlags;
     attributes: [..]*Attribute;   // e.g @private and @deprecated("use b") before it
     doc:        string;           // The comment on the lines right before it, without the //
-    isPrivate:  bool;             // @private: only seen in its namespace, or its file when it has none
-    isGlobal:   bool;             // At the top of a file
 }
 
-// names: type = values, e.g x := 1, x: int = 1, x: int (its zero value) or a, b := f()
+// names: declared = values, or with the flag constant names :: values, e.g x := 1, x: int = 1, x: int (its zero
+// value), a, b := f() or Limit :: 10
 VariableDecl :: struct {
     @embed head: Declaration;
-    names:       [..]*Identifier;
-    declared:    *TypeExpr;   // e.g int of x: int = 1, or null when it is the type of the value
-    values:      [..]*Expr;   // Empty for x: int
-    threadLocal: bool;        // @threadLocal: each thread has its own
+    declared: *TypeExpr;   // e.g int of x: int = 1, or null when it is the type of the value
 }
 
-// name :: value, or name : type : value, e.g Limit :: 10
-ConstantDecl :: struct {
-    @embed head: Declaration;
-    name:     *Identifier;
-    declared: *TypeExpr;
-    value:    *Expr;
-}
-
-// name :: function, e.g add :: (a: int, b: int) -> int { ... }, area :: method (c: *Circle) -> f64 { ... } or
-// operator + :: (a: Vector2, b: Vector2) -> Vector2 { ... }
+// name :: function, a constant whose value (values[0]) is the Function, e.g add :: (a: int, b: int) -> int { ... },
+// area :: method (c: *Circle) -> f64 { ... } or operator + :: (a: Vector2, b: Vector2) -> Vector2 { ... }
 FunctionDecl :: struct {
     @embed head: Declaration;
-    name:     *Identifier;
-    function: *Function;
     operator: string;    // e.g + of an operator +, else empty
-    isStatic: bool;      // @static: a function of the type, e.g Point.origin(), in a struct or an extend
 }
 
-// name :: definition, e.g Point :: struct { ... }, Shape :: union { ... }, Status :: enum { ... }, Byte :: u8 or
-// Meters :: newtype f64
+// name :: definition, a constant that is a type, e.g Point :: struct { ... }, Shape :: union { ... }, Byte :: u8 or
+// Meters :: newtype f64. It has the name, and no values
 TypeDecl :: struct {
     @embed head: Declaration;
-    name:       *Identifier;
     definition: *TypeExpr;
     isAlias:    bool;    // Another name of the type, e.g Byte :: u8, which is the same type
     isNewtype:  bool;    // newtype: a type of its own, made of the type
