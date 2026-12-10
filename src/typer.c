@@ -157,6 +157,7 @@ static bool check_not_capture(Typer *typer, AstExpr *place);
 static bool fold_condition(Typer *typer, AstExpr *condition, bool *value);
 static AstExpr *code_unwrap(AstExpr *expr);
 static const char *code_kind(AstExpr *expr);
+static const char *literal_kind_name(AstExpr *expr);
 static int code_first_argument(AstFunctionCall *call);
 static int code_argument_count(AstFunctionCall *call);
 static AstArgument *code_argument(AstFunctionCall *call, int index);
@@ -7753,7 +7754,8 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
             AstExpr *args[2] = { text, tree_string(typer, literal->as.value.identifier.name, at) };
             node = code_call(typer, "astIdentifier", args, 2, at);
         } else {
-            node = code_call(typer, "astLiteral", &text, 1, at);
+            AstExpr *args[2] = { text, tree_enum_value(typer, literal_kind_name(expr), at) };
+            node = code_call(typer, "astLiteral", args, 2, at);
         }
         break;
     }
@@ -7858,7 +7860,20 @@ static AstExpr *code_unwrap(AstExpr *expr) {
 // The kinds of trees, as AstKind of std/prelude/ast.sd names them
 enum { TK_IDENTIFIER, TK_LITERAL, TK_BINARY, TK_UNARY, TK_CALL, TK_EXPR, TK_VALUE, TK_FUNCTION, TK_STRUCT_LITERAL, TK_BLOCK, TK_STATEMENT, TK_COUNT };
 
-static const char *tree_kind_names[TK_COUNT] = { "identifier", "literal", "binary", "unary", "call", "expr", "value", "function", "structLiteral", "block", "statement" };
+static const char *tree_kind_names[TK_COUNT] = { "identifier", "literal", "binary", "unary", "call", "otherExpr", "value", "function", "structLiteral", "block", "otherStatement" };
+
+// The AstKind of a literal, e.g "int" of 1. "literal" is the group of them
+static const char *literal_kind_name(AstExpr *expr) {
+    if (expr->head.kind == AST_ENUM_LITERAL) return "enumValue";
+    switch (((AstLiteral *)expr)->kind) {
+    case LITERAL_INTEGER: return "int";
+    case LITERAL_FLOAT:   return "float";
+    case LITERAL_STRING:  return "string";
+    case LITERAL_BOOLEAN: return "bool";
+    case LITERAL_NULL:    return "null";
+    default:              return "otherExpr";
+    }
+}
 
 static int tree_kind_of(AstExpr *expr) {
     expr = code_unwrap(expr);
@@ -7883,7 +7898,8 @@ static int tree_kind_of(AstExpr *expr) {
 }
 
 static const char *code_kind(AstExpr *expr) {
-    return tree_kind_names[tree_kind_of(expr)];
+    int kind = tree_kind_of(expr);
+    return kind == TK_LITERAL ? literal_kind_name(code_unwrap(expr)) : tree_kind_names[kind];
 }
 
 // The first argument of a call that is in the code: a method call that was checked has its receiver as its first argument
@@ -8071,7 +8087,15 @@ static bool fold_known_condition(Typer *typer, AstExpr *expr, bool *value, bool 
         if (!is_kind && other->head.kind == AST_LITERAL && ((AstLiteral *)other)->kind == LITERAL_STRING) b = ((AstLiteral *)other)->as.value.string.data;
         if (!b) return false;
         *uses_code = true;
-        *value = (strcmp(a, b) == 0) == (op == TOKEN_DOUBLE_EQUAL);
+        bool same = strcmp(a, b) == 0;
+        // c.kind == .literal: the kind is one of the values of the group, e.g .int
+        if (!same && strcmp(known_member, "kind") == 0) {
+            Type *kinds = ast_type(typer, "AstKind", (Ast *)binary);
+            AstEnumerator *group = kinds && kinds->kind == TYPE_ENUM ? find_enum_group(((TypeEnum *)kinds)->node, b) : NULL;
+            AstEnumerator *etor  = group ? find_enum_member(((TypeEnum *)kinds)->node, a) : NULL;
+            same = etor && in_enum_group(etor, group);
+        }
+        *value = same == (op == TOKEN_DOUBLE_EQUAL);
         return true;
     }
     default: return false;
@@ -8550,6 +8574,8 @@ typedef struct TreeLayout {
     int              list_data, list_count, list_capacity, list_allocator;
     TypeEnum        *binary_operators, *unary_operators;   // ast.BinaryOperator and ast.UnaryOperator
     int              unary_ops[3];                         // The values of .not, .negate and .spread
+    TypeEnum        *kind_enum;                            // ast.AstKind
+    int              literal_size;                         // Of the biggest literal, e.g an IntLiteral
 } TreeLayout;
 
 static TreeLayout tree_layout;
@@ -8698,11 +8724,12 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
     bool spread = !in_spread && ((expr->head.flags & AST_FLAG_EXPR_IS_SPREADED) || (code_unwrap(expr)->head.flags & AST_FLAG_EXPR_IS_SPREADED));
     expr = code_unwrap(expr);
     int kind = spread ? TK_UNARY : depth > 64 ? TK_EXPR : tree_kind_of(expr);
-    int node = baker_allocate(B, tree_layout.types[kind]->head.size, 8);
+    // A literal has the room of the biggest literal, e.g an IntLiteral, whose value isn't written yet
+    int node = baker_allocate(B, kind == TK_LITERAL ? tree_layout.literal_size : tree_layout.types[kind]->head.size, 8);
     da_append(&B->node_offsets, node);
     da_append(&B->node_asts, expr);
 
-    baker_set_int(B, node, kind, TM_KIND, tree_layout.kinds[kind]);
+    baker_set_int(B, node, kind, TM_KIND, kind == TK_LITERAL ? ast_kind_value(tree_layout.kind_enum, literal_kind_name(expr)) : tree_layout.kinds[kind]);
     Type *expr_type = spread ? NULL : expr->type;
     if (expr_type && is_untyped_type(expr_type)) expr_type = solidify_untyped_type(expr_type);
     if (expr_type && expr_type->kind != TYPE_TUPLE && expr_type->kind != TYPE_CODE && expr_type->kind != TYPE_NAME && tree_layout.offsets[kind][TM_TYPE] >= 0) {
@@ -8924,7 +8951,7 @@ static bool find_tree_layout(Typer *typer, Ast *at) {
     AstIdentifier *runner = find_identifier_in_scope(parser->compiler_file->scope, "functionChecked");
     if (!runner || !runner->type || runner->type->kind != TYPE_FUNCTION) return false;
     layout.runner = ((TypeFunction *)runner->type)->node;
-    const char *names[TK_COUNT] = { "Identifier", "Literal", "BinaryExpr", "UnaryExpr", "FunctionCall", "Expr", "Value", "Function", "StructLiteral", "Block", "Statement" };
+    const char *names[TK_COUNT] = { "Identifier", "Literal", "BinaryExpr", "UnaryExpr", "FunctionCall", "Expr", "Value", "Function", "StructLiteral", "Block", "OtherStatement" };
     for (int i = 0; i < TK_COUNT; i++) {
         Type *type = ast_type(typer, (char *)names[i], at);
         if (!type || type->kind != TYPE_STRUCT) return false;
@@ -8939,6 +8966,14 @@ static bool find_tree_layout(Typer *typer, Ast *at) {
     Type *kinds = ast_type(typer, "AstKind", at);
     if (!kinds || kinds->kind != TYPE_ENUM) return false;
     for (int i = 0; i < TK_COUNT; i++) layout.kinds[i] = ast_kind_value((TypeEnum *)kinds, tree_kind_names[i]);
+    layout.kind_enum = (TypeEnum *)kinds;
+    const char *literals[5] = { "IntLiteral", "FloatLiteral", "StringLiteral", "BoolLiteral", "EnumLiteral" };
+    layout.literal_size = layout.types[TK_LITERAL]->head.size;
+    for (int i = 0; i < 5; i++) {
+        Type *literal = ast_type(typer, (char *)literals[i], at);
+        if (!literal || literal->kind != TYPE_STRUCT) return false;
+        if (literal->size > layout.literal_size) layout.literal_size = literal->size;
+    }
     Type *binary_operators = ast_type(typer, "BinaryOperator", at), *unary_operators = ast_type(typer, "UnaryOperator", at);
     if (!binary_operators || binary_operators->kind != TYPE_ENUM || !unary_operators || unary_operators->kind != TYPE_ENUM) return false;
     layout.binary_operators = (TypeEnum *)binary_operators;

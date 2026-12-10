@@ -1,4 +1,4 @@
-// expect-error: 'size' is not a member of 'ast.Code'
+// expect-error: 'size' is not a member of 'ast.Expr'
 f :: (c: Code) { x := c.size; }
 
 main :: () {
