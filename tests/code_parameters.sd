@@ -87,10 +87,16 @@ shape :: (c: *ast.Code) -> string {
             return fmt.sprint("% }", text);
         }
         case .literal { return fmt.sprint("lit(%)", c.text); }
+        case .member {
+            m := c;
+            return fmt.sprint("%.%", shape(m.object), m.name);
+        }
+        case .index {
+            i := c;
+            return fmt.sprint("%[%]", shape(i.object), shape(i.index));
+        }
         case .binary {
             b := c;
-            if b.op == .member { return fmt.sprint("%.%", shape(b.left), shape(b.right)); }
-            if b.op == .index { return fmt.sprint("%[%]", shape(b.left), shape(b.right)); }
             return fmt.sprint("(% % %)", shape(b.left), b.op.text(), shape(b.right));
         }
         case .unary {
@@ -171,6 +177,25 @@ shapeOf :: (c: Code) -> string {
     return shape(c);
 }
 
+// The fields of the nodes of the kinds of literals, casts, ranges and if expressions, and where a node is
+detailsOf :: (c: Code) -> string {
+    node: *ast.Code = c;
+    location := fmt.sprint("@%:%-%", node.location.start.column, node.location.end.column, node.parent == null);
+    switch node.kind {
+        case .int    { n := node; return fmt.sprint("int % base % %", n.value, n.base, location); }
+        case .float  { f := node; return fmt.sprint("float %", f.value); }
+        case .string { s := node; return fmt.sprint("string % long", s.value.len); }
+        case .char   { ch := node; return fmt.sprint("char %", ch.value); }
+        case .bool   { b := node; return fmt.sprint("bool %", b.value); }
+        case .member { m := node; return fmt.sprint("member % of % optional %, parent %", m.name, m.object.text, m.optional, m.object.parent == node); }
+        case .index  { i := node; return fmt.sprint("index % of %", i.index.text, i.object.text); }
+        case .cast   { k := node; return fmt.sprint("cast % withOk %", k.value.text, k.withOk); }
+        case .ifExpr { e := node; return fmt.sprint("if % then % else %", e.condition.text, e.then.text, e.else.text); }
+        case .call   { k := node; return fmt.sprint("call % named %", k.callee.text, k.named[0]); }
+        else         { return fmt.sprint("% %", node.text, location); }
+    }
+}
+
 main :: () {
     n := 3;
     assert(shown(n * 2 + 1) == "n * 2 + 1 = 7");
@@ -210,7 +235,17 @@ main :: () {
     assert(explain(!hit) == "!hit");
     assert(shapeOf(!(xs[0] > 1) && c.n == 10) == "(!(xs[lit(0)] > lit(1)) && (c.n == lit(10)))");
     assert(shapeOf(log.add(fmt.sprint("%", -n))) == "call(log.add, call(sprint, lit(\"%\"), -n))");
-    assert(shapeOf(Counter{n: 1}) == "expr(Counter{n: 1})");
+    assert(shapeOf(Counter{n: 1}) == "{ n: lit(1) }");
+    assert(detailsOf(0xFF) == "int 255 base 16 @22:26-true");
+    assert(detailsOf(2.5) == "float 2.500000");
+    assert(detailsOf("a\tb") == "string 3 long");
+    assert(detailsOf('A') == "char 65");
+    assert(detailsOf(true) == "bool true");
+    assert(detailsOf(c.n) == "member n of c optional false, parent true");
+    assert(detailsOf(xs[n]) == "index n of xs");
+    assert(detailsOf(n as f64) == "cast n withOk false");
+    assert(detailsOf(if hit then 1 else 2) == "if hit then 1 else 2");
+    assert(detailsOf(fmt.sprint("%", n)) == "call fmt.sprint named false");
     minAge := 18;
     assert(lambdaOf<Person>(p => p.age >= minAge && !p.name.startsWith("A")) == "p => (($p.age >= <18>) && !call($p.name.startsWith, <A>)) : bool");
     assert(lambdaOf<Person>(p => Named{name: p.name, n: minAge * 2}) == "p => { name: $p.name n: <36> } : Named");

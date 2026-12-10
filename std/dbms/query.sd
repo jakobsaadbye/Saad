@@ -426,8 +426,14 @@ SqlWriter :: struct {
                 self.write(node.operand);
                 self.sb.addChar(')');
             }
+            case .member {
+                self.writeMember(node);
+            }
             case .binary {
-                if isMember(node) { self.writeMember(node); } else { self.writeBinary(node); }
+                self.writeBinary(node);
+            }
+            case .index {
+                self.fail(fmt.sprint("An index, e.g %, can't be made into SQL", node.text));
             }
             case .call {
                 self.writeCall(node);
@@ -726,11 +732,6 @@ SqlWriter :: struct {
             self.sb.addChar(')');
             return;
         }
-        if node.op == .index {
-            self.fail(fmt.sprint("An index, e.g %, can't be made into SQL", node.text));
-            return;
-        }
-
         op := node.op.text();
         switch node.op {
             case .equal    { op = "="; }
@@ -849,21 +850,21 @@ nameOf :: (node: *ast.Code) -> string {
     return "";
 }
 
-// A member, e.g u.age, which is a BinaryExpr with the op .member
+// A member, e.g u.age
 @private
 isMember :: (node: *ast.Code) -> bool {
-    return node != null && node.kind == .binary && node.op == .member;
+    return node != null && node.kind == .member;
 }
 
 @private
 memberLeft :: (node: *ast.Code) -> *ast.Code {
-    if node.kind == .binary { return node.left; }
+    if node.kind == .member { return node.object; }
     return null;
 }
 
 @private
 memberName :: (node: *ast.Code) -> string {
-    if node.kind == .binary { return nameOf(node.right); }
+    if node.kind == .member { return node.name; }
     return "";
 }
 

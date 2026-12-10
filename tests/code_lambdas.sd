@@ -25,9 +25,12 @@ show :: (node: *ast.Code) -> string {
             u := node;
             return sprint("%(%)", u.op.text(), show(u.operand));
         }
+        case .member {
+            m := node;
+            return sprint("%.%", show(m.object), m.name);
+        }
         case .binary {
             b := node;
-            if b.op == .member { return sprint("%.%", show(b.left), show(b.right)); }
             return sprint("(% % %)", show(b.left), b.op.text(), show(b.right));
         }
         case .call {
