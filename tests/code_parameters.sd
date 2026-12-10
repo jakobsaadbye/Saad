@@ -78,7 +78,7 @@ shape :: (c: *ast.Code) -> string {
         case .value { return fmt.sprint("<%>", c.value()); }
         case .function {
             l := c;
-            return fmt.sprint("% => %", l.params[0], shape(l.body));
+            return fmt.sprint("% => %", l.paramNames[0], shape(l.body));
         }
         case .structLiteral {
             literal := c;
@@ -106,6 +106,8 @@ shape :: (c: *ast.Code) -> string {
         case .expr { return fmt.sprint("expr(%)", c.text); }
         case .block { return c.text; }       // Of the body of a function, which a Code isn't
         case .statement { return c.text; }
+        case .typeExpr  { return c.text; }   // A Code is an expression, so not these
+        case .part      { return c.text; }
     }
     return "";
 }

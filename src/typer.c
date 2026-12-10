@@ -8559,7 +8559,7 @@ typedef enum TreeMember {
 
 static const char *tree_member_names[TM_COUNT] = {
     "kind", "type", "text", "op", "operand", "left", "right", "name", "parameter", "constant", "callee", "variadic",
-    "args", "names", "isLambda", "params", "body", "attributes", "calls", "statements", "parts"
+    "args", "names", "isLambda", "paramNames", "body", "attributes", "calls", "statements", "parts"
 };
 
 // What a tree is made of, found once: the types of std/prelude/ast.sd, the values of AstKind, where the members of each
