@@ -1,0 +1,6 @@
+// expect-error: 'expr' is a value and an embedded enum of 'NodeKind'
+
+ExprKind :: enum { name, binary }
+NodeKind :: enum { expr, @embed expr: ExprKind }
+
+main :: () { k: NodeKind = .name; }

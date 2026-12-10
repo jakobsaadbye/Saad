@@ -1,0 +1,93 @@
+use fmt;
+
+// A kind enum: each value names the struct that a node of that kind is. An embedded enum spreads its values in
+NodeKind :: enum {
+    @embed expr:      ExprKind,
+    @embed statement: StmtKind,
+    comment,
+}
+
+ExprKind :: enum {
+    name:   Name,
+    binary: Binary,
+}
+
+StmtKind :: enum {
+    return:   Return,
+    exprStmt: ExprStmt,
+}
+
+Node :: struct { kind: NodeKind; text: string; }
+Expr :: struct { @embed head: Node; type: string; }
+Stmt :: struct { @embed head: Node; }
+
+Name     :: struct { @embed head: Expr; name: string; }
+Binary   :: struct { @embed head: Expr; op: string; left: *Expr; right: *Expr; }
+Return   :: struct { @embed head: Stmt; value: *Expr; }
+ExprStmt :: struct { @embed head: Stmt; expr: *Expr; }
+
+describe :: (n: *Node) -> string {
+    switch n.kind {
+        case .binary    { return fmt.sprint("(% % %)", describe(n.left), n.op, describe(n.right)); }
+        case .return    { return fmt.sprint("return %", describe(n.value)); }
+        case .expr      { return fmt.sprint("%: %", n.text, n.type); }  // the other expressions
+        case .statement { return "statement"; }
+        case .comment   { return "comment"; }
+    }
+}
+
+typeOf :: (n: *Node) -> string {
+    if n.kind == .expr && n.type != "" { return n.type; }
+    if n.kind != .expr { return "none"; }
+    return "untyped";
+}
+
+count :: (e: *Expr) -> int {   // e.kind is e.head.kind
+    switch e.kind {
+        case .name   { return 1; }
+        case .binary { return count(e.left) + count(e.right); }
+        else         { return 0; }
+    }
+}
+
+nameOf :: (n: *Node) -> string {
+    if n.kind != .name { return ""; }
+    else { return n.name; }
+}
+
+isPlus :: (n: *Node) -> bool {
+    return n.kind == .binary && n.op == "+";
+}
+
+leftmost :: (n: *Node) -> *Node {
+    if n.kind == .binary {
+        left := n.left;
+        n = &left.head;   // n is a *Node again from here
+        return leftmost(n);
+    }
+    return n;
+}
+
+main :: () {
+    // The values are numbered where the enums are embedded, and the group is the range
+    assert(NodeKind.name == 0 && NodeKind.binary == 1 && NodeKind.return == 2 && NodeKind.exprStmt == 3 && NodeKind.comment == 4);
+    k: NodeKind = ExprKind.binary;
+    assert(k == .binary && k == .expr && k != .statement);
+    assert(fmt.sprint("%", k) == ".binary");
+
+    a   := Name{head: {head: {kind: .name, text: "a"}, type: "int"}, name: "a"};
+    b   := Name{head: {head: {kind: .name, text: "b"}, type: "int"}, name: "b"};
+    sum := Binary{head: {head: {kind: .binary, text: "a + b"}, type: "int"}, op: "+", left: &a.head, right: &b.head};
+    ret := Return{head: {head: {kind: .return, text: "return a + b"}}, value: &sum.head};
+    s   := ExprStmt{head: {head: {kind: .exprStmt, text: "f()"}}, expr: &a.head};
+    c   := Node{kind: .comment, text: "// hi"};
+
+    assert(describe(&ret.head.head) == "return (a: int + b: int)");
+    assert(describe(&s.head.head) == "statement");
+    assert(describe(&c) == "comment");
+    assert(typeOf(&a.head.head) == "int" && typeOf(&ret.head.head) == "none");
+    assert(count(&sum.head) == 2);
+    assert(nameOf(&b.head.head) == "b" && nameOf(&c) == "");
+    assert(isPlus(&sum.head.head) && !isPlus(&a.head.head));
+    assert(leftmost(&sum.head.head) == &a.head.head);
+}

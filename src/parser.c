@@ -2969,6 +2969,7 @@ bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
     eat_token(parser);
 
     ast_enum->enumerators = da_init(2, sizeof(AstEnumerator *));
+    ast_enum->scope       = parser->current_scope;
 
     next = peek_next_token(parser);
     int enum_index = 0;
@@ -2981,48 +2982,78 @@ bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
             next.as_value.value.identifier.length = (int) strlen(keyword);
         }
 
-        if (next.type == TOKEN_LITERAL_IDENTIFIER && peek_token(parser, 1).type == '=') {
-            // Explicit value
+        // '@embed name: OtherEnum': the values of another enum are values of this one too
+        bool is_group = false;
+        if (next.type == '@') {
+            Token attribute = peek_token(parser, 1);
+            if (attribute.type != TOKEN_LITERAL_IDENTIFIER || strcmp(attribute.as_value.value.identifier.name, "embed") != 0) {
+                report_error_token(parser, LABEL_ERROR, attribute, "The values of an enum only take @embed, e.g @embed expr: ExprKind");
+                stop_parsing(parser);
+                return false;
+            }
             eat_token(parser);
             eat_token(parser);
+            is_group = true;
+            next = peek_next_token(parser);
+            keyword = keyword_as_name(parser, next);
+            if (keyword) {
+                next.type = TOKEN_LITERAL_IDENTIFIER;
+                next.as_value.value.identifier.name   = keyword;
+                next.as_value.value.identifier.length = (int) strlen(keyword);
+            }
+        }
 
-            AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
-            if (!expr) return NULL;
-
-            AstEnumerator *etor = (AstEnumerator *)(ast_allocate(parser, sizeof(AstEnumerator)));
-            etor->head.kind  = AST_ENUMERATOR;
-            etor->head.file  = parser->current_file;
-            etor->head.start = next.start;
-            etor->head.end   = next.end;
-            etor->parent     = ast_enum;
-            etor->name       = next.as_value.value.identifier.name; // @Robustness - Should probably do a copy here so that we are not tied to the token array
-            etor->expr       = expr;
-            etor->index      = enum_index;
-
-            da_append(&ast_enum->enumerators, etor);
-
-            enum_index++;
-        } else if (next.type == TOKEN_LITERAL_IDENTIFIER) {
-            // Auto-increment
-            eat_token(parser);
-
-            AstEnumerator *etor = (AstEnumerator *)(ast_allocate(parser, sizeof(AstEnumerator)));
-            etor->head.kind  = AST_ENUMERATOR;
-            etor->head.file  = parser->current_file;
-            etor->head.start = next.start;
-            etor->head.end   = next.end;
-            etor->parent     = ast_enum;
-            etor->name       = next.as_value.value.identifier.name; // @Robustness - Should probably do a copy here so that we are not tied to the token array
-            etor->expr       = NULL;
-            etor->index      = enum_index;
-
-            da_append(&ast_enum->enumerators, etor);
-
-            enum_index++;
-        } else {
+        if (next.type != TOKEN_LITERAL_IDENTIFIER) {
             report_error_token(parser, LABEL_ERROR, next, "Expected name of the enumerator");
             stop_parsing(parser);
+            return false;
         }
+        eat_token(parser);
+
+        AstEnumerator *etor = (AstEnumerator *)(ast_allocate(parser, sizeof(AstEnumerator)));
+        etor->head.kind  = AST_ENUMERATOR;
+        etor->head.file  = parser->current_file;
+        etor->head.start = next.start;
+        etor->head.end   = next.end;
+        etor->parent     = ast_enum;
+        etor->name       = next.as_value.value.identifier.name; // @Robustness - Should probably do a copy here so that we are not tied to the token array
+        etor->index      = enum_index;
+        etor->is_group   = is_group;
+
+        // 'struct: TypeStruct': the subtype of the value, or of '@embed expr: ExprKind' the embedded enum
+        if (peek_next_token(parser).type == ':') {
+            eat_token(parser);
+            Type *type = parse_type(parser);
+            if (!type) return false;
+            if (is_group) etor->embedded = type;
+            else          etor->subtype  = type;
+            ast_enum->has_subtypes |= !is_group;
+        } else if (is_group) {
+            report_error_token(parser, LABEL_ERROR, next, "An embedded enum is written with its name and the enum, e.g @embed expr: ExprKind");
+            stop_parsing(parser);
+            return false;
+        }
+
+        if (peek_next_token(parser).type == '=') {
+            // Explicit value
+            Token equal = peek_next_token(parser);
+            eat_token(parser);
+            if (is_group) {
+                report_error_token(parser, LABEL_ERROR, equal, "An embedded enum has no value of its own: its values are numbered after the values before it");
+                stop_parsing(parser);
+                return false;
+            }
+            AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
+            if (!expr) return false;
+            etor->expr = expr;
+        }
+
+        if (is_group) {
+            if (!ast_enum->groups.items) ast_enum->groups = da_init(2, sizeof(AstEnumerator *));
+            da_append(&ast_enum->groups, etor);
+        }
+        da_append(&ast_enum->enumerators, etor);
+        enum_index++;
 
         next = peek_next_token(parser);
         if (next.type == ',' && peek_token(parser, 1).type == '}') {

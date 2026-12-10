@@ -109,3 +109,5 @@ first :: <T>(xs: []T) -> (T, error) { if xs.count == 0 { return default, errors.
 * It is known when compiling, so a global can start with it, e.g `status: Status = default;`.
 * It is lowered like a variable declared without a value (`emit_default_init()` in `ir_lower.c`), so it is the same value.
 
+
+* **Kind enums** give a value a subtype, e.g `binary: Binary`, and embed other enums, so that checking `x.kind` gives `x` its type. See [kind enums](kind_enums.md).

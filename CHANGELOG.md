@@ -4,6 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* Kind enums: `value: Type` on an enum value gives it a subtype, the struct that a struct holding that kind is, and
+  `@embed expr: ExprKind` spreads the values of another enum in, with `.expr` for all of them. Checking the kind of a
+  pointer, e.g `if n.kind == .binary { n.op }` or `switch n.kind { case .expr { n.type } }`, gives it the type of a
+  pointer to the subtype in that block, until it is given another value. See docs/kind_enums.md
+
 * Closures: a lambda can use the locals and parameters of the functions around it, e.g
   `ages.filter(a => a >= minAge)`. Each one is copied when the lambda is made, and assigning to it in the lambda is an
   error (capture a pointer to change a variable). The copies are in the frame of the function that made the lambda,

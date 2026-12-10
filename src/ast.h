@@ -422,6 +422,15 @@ typedef struct AstEnum {
     bool           is_anonymous; // e.g enum { open, closed }. Anonymous enums with the same enumerators are the same type
     bool           is_flags;     // enum flags { a, b, c }: the values are 1, 2, 4, ..., and are combined with | & ^ ~
     bool           is_being_checked; // Set while check_enum_defn() runs, so a value can't make the enum check itself again
+
+    // A kind enum: its values may have subtypes, 'struct: TypeStruct', and it may embed other enums, '@embed expr: ExprKind'
+    // (docs/kind_enums.md). The values of an embedded enum are values of this one too: they are in enumerators, after
+    // the typer has checked it, and groups has the embedded enums, by their names
+    DynamicArray   groups;         // of *AstEnumerator with is_group
+    AstBlock      *scope;          // Where it is declared: the names of its subtypes and embedded enums are found there
+    struct AstEnum *embedded_in;   // The enum that embeds this one, which numbers its values
+    bool           has_subtypes;   // A value or a group has a subtype: x.kind == .v narrows x
+    bool           failed;         // Its check had errors, which are reported once
 } AstEnum;
 
 typedef struct AstEnumerator {
@@ -431,6 +440,12 @@ typedef struct AstEnumerator {
     AstExpr *expr;  // null if auto-incremented enum
     int      value; // Evaluated value set by the typer
     int      index;
+
+    Type    *subtype;      // 'struct: TypeStruct': what a struct whose kind is this value is (resolved when it narrows), or null
+    bool     is_group;     // '@embed expr: ExprKind': the values of another enum
+    Type    *embedded;     // Of a group: the embedded enum (a TypeEnum once checked)
+    int      first_value;  // Of a group: the values of the embedded enum are first_value ..= last_value
+    int      last_value;
 } AstEnumerator;
 
 typedef struct AstEnumLiteral {

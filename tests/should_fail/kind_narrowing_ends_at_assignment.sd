@@ -1,0 +1,16 @@
+// expect-error: 'op' is not a member of 'Node'
+
+NodeKind :: enum { name: Name, binary: Binary }
+Node   :: struct { kind: NodeKind; }
+Name   :: struct { @embed head: Node; }
+Binary :: struct { @embed head: Node; op: string; left: *Node; }
+
+f :: (n: *Node) -> string {
+    if n.kind == .binary {
+        n = n.left;
+        return n.op;
+    }
+    return "";
+}
+
+main :: () { a := Name{head: {kind: .name}}; f(&a.head); }

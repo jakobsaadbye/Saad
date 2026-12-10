@@ -1,0 +1,14 @@
+// expect-error: Circle must embed Shape first to be the subtype of '.circle'
+
+ShapeKind :: enum { circle: Circle, square: Square }
+
+Shape  :: struct { kind: ShapeKind; }
+Circle :: struct { radius: float; }
+Square :: struct { @embed head: Shape; side: float; }
+
+area :: (s: *Shape) -> float {
+    if s.kind == .circle { return 3.0; }
+    return 0.0;
+}
+
+main :: () { s := Square{head: {kind: .square}, side: 2.0}; area(&s.head); }
