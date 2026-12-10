@@ -235,10 +235,10 @@ Location :: struct {
 
 // A file of the program
 File :: struct {
-    path:       string;            // From the project, e.g src/main.sd
-    text:       string;            // All of it
+    path:       string;            // As the compiler was given it, e.g src/main.sd
+    text:       string;            // All of it, in the tree of compiler.functionChecked. Empty in a Code value of the program
     namespace:  string;            // e.g game.physics of 'namespace game.physics;', or empty
-    statements: [..]*Statement;    // The statements at the top, in the order they are written
+    statements: [..]*Statement;    // The statements at the top, in the order they are written. Not made yet
     generated:  bool;              // build/generated.sd, which has the code of insertcode's
     standard:   bool;              // A file of the standard library
 }
@@ -274,7 +274,8 @@ Identifier :: struct {
     name:        string;
     parameter:   int;
     constant:    *Expr;
-    declaration: *Code;   // Where the name is declared, e.g a VariableDecl, a Parameter or a FunctionDecl, or null
+    declaration: *Code;   // Where the name is declared, e.g a VariableDecl, a Parameter or a FunctionDecl, or null. Only a
+                          // Parameter for now, of a function in the tree
 }
 
 // A literal, e.g 1, "hi", true, null or .red. null is only a Literal
@@ -363,7 +364,7 @@ FunctionCall :: struct {
     named:        [..]bool;        // If each argument is written with its name, e.g format: "%" of print(format: "%", x)
     variadic:     string;
     attributes:   []any;
-    function:     *Function;       // The function that is called, or null when it is a function value
+    function:     *Function;       // The function that is called, without its body, or null when it is a function value
     isMethodCall: bool;            // The value left of the . is the first argument, e.g xs of xs.add(2)
     optional:     bool;            // object?.method(), which is null when object is
     throws:       bool;            // It gives an error that isn't taken, e.g os.readFile(p), so the error is thrown
@@ -905,6 +906,109 @@ astAt :: (node: *Expr, startLine: int, startColumn: int, startIndex: int, endLin
     return node;
 }
 
+// The File of a path, made once for each path. Its text and statements are only there while compiling
+astFiles: [..]*File;
+
+astFile :: (path: string, inNamespace: string, generated: bool, standard: bool) -> *File {
+    for file in astFiles {
+        if file.path == path { return file; }
+    }
+    file := new(File);
+    file.path      = path;
+    file.namespace = inNamespace;
+    file.generated = generated;
+    file.standard  = standard;
+    astFiles.add(file);
+    return file;
+}
+
+// Gives a node its file, and what is known of it
+astFacts :: (node: *Expr, file: *File, generated: bool, isKnown: bool, isPlace: bool) -> *Expr {
+    node.location.file = file;
+    node.generated     = generated;
+    node.isKnown       = isKnown;
+    node.isPlace       = isPlace;
+    return node;
+}
+
+// The function that a call calls, without its body: its name, parameters and attributes
+astCallee :: (call: *Expr, function: *Expr) -> *Expr {
+    if call.kind == .call && function.kind == .function { call.function = function; }
+    return call;
+}
+
+astFunction :: (text: string, name: string, isLambda: bool, isShort: bool, isMethod: bool, isExtern: bool) -> *Expr {
+    node := astNode<Function>(.function, text);
+    node.name     = name;
+    node.isLambda = isLambda;
+    node.isShort  = isShort;
+    node.isMethod = isMethod;
+    node.isExtern = isExtern;
+    return node;
+}
+
+// Adds a parameter to a function, whose default can be null
+astParameter :: (node: *Expr, text: string, name: string, fallback: *Expr, isVariadic: bool, isCode: bool) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    param := astNode<Parameter>(.parameter, text);
+    param.name       = name;
+    param.default    = fallback;
+    param.isVariadic = isVariadic;
+    param.isCode     = isCode;
+    astAdopt(param, fallback);
+    astAdopt(function, param);
+    function.params.add(param);
+    function.paramNames.add(name);
+    return node;
+}
+
+// Adds a type parameter to a function, e.g T of max :: <T>(a: T, b: T) -> T
+astTypeParameter :: (node: *Expr, text: string, name: string) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    param := astNode<TypeParameter>(.typeParameter, text);
+    param.name = name;
+    astAdopt(function, param);
+    function.typeParams.add(param);
+    return node;
+}
+
+// Adds an attribute to a function, e.g @json.Field(name: "id"), whose arguments astAttributeArgument adds
+astAttribute :: (node: *Expr, text: string, name: string) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    attribute := astNode<Attribute>(.attribute, text);
+    attribute.name = name;
+    astAdopt(function, attribute);
+    function.attributes.add(attribute);
+    return node;
+}
+
+// Adds an argument to the last attribute of a function
+astAttributeArgument :: (node: *Expr, name: string, value: *Expr) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    if function.attributes.count == 0 { return node; }
+    attribute := function.attributes[function.attributes.count - 1];
+    attribute.args.add(value);
+    attribute.names.add(name);
+    astAdopt(attribute, value);
+    return node;
+}
+
+// Adds a captured local to a lambda, e.g minAge of u => u.age >= minAge
+astCapture :: (node: *Expr, name: string) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    capture := astNode<Identifier>(.identifier, name);
+    capture.name      = name;
+    capture.parameter = -1;
+    astAdopt(function, capture);
+    function.captures.add(capture);
+    return node;
+}
+
 astIdentifier :: (text: string, name: string) -> *Expr {
     node := astNode<Identifier>(.identifier, text);
     node.name      = name;
@@ -1210,17 +1314,45 @@ astTreeObject :: () -> *Expr {
 }
 
 astTreeLambda :: (param: string, body: *Expr) -> *Expr {
-    node := astNode<Function>(.function, "");
-    node.isLambda = true;
-    node.isShort  = true;
-    node.paramNames.add(param);
-    node.body = body;
+    node := astFunction("", "", true, true, false, false);
+    if param != "" { astParameter(node, param, param, null, false, false); }
+    function := node as *Function;
+    function.body = body;
     astAdopt(node, body);
+    astLinkParameters(body, function);
     return node;
 }
 
 // Adds a parameter to a lambda
 astTreeLambdaParameter :: (node: *Expr, param: string) -> *Expr {
-    if node.kind == .function { node.paramNames.add(param); }
+    if node.kind != .function { return node; }
+    astParameter(node, param, param, null, false, false);
+    function := node as *Function;
+    astLinkParameters(function.body, function);
     return node;
+}
+
+// Gives each name of a parameter of the lambda in its body the Parameter as its declaration
+astLinkParameters :: (node: *Code, function: *Function) {
+    if node == null { return; }
+    switch node.kind {
+        case .identifier {
+            id := node;
+            if id.parameter >= 0 && id.parameter < function.params.count { id.declaration = function.params[id.parameter]; }
+        }
+        case .member { m := node; astLinkParameters(m.object, function); }
+        case .index  { i := node; astLinkParameters(i.object, function); astLinkParameters(i.index, function); }
+        case .unary  { u := node; astLinkParameters(u.operand, function); }
+        case .binary { b := node; astLinkParameters(b.left, function); astLinkParameters(b.right, function); }
+        case .call {
+            call := node;
+            astLinkParameters(call.callee, function);
+            for arg in call.args { astLinkParameters(arg, function); }
+        }
+        case .structLiteral {
+            literal := node;
+            for value in literal.values { astLinkParameters(value, function); }
+        }
+        else {}
+    }
 }

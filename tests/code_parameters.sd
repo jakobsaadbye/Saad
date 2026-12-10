@@ -195,6 +195,49 @@ literalType :: (l: ast.Literal) -> string {
     return l.type.name;
 }
 
+// Where the code is and what is known of it
+factsOf :: (c: ast.Code) -> string {
+    node: *ast.Code = c;
+    file := node.location.file;
+    known := false;
+    place := false;
+    if node.kind == .expr { e := node; known = e.isKnown; place = e.isPlace; }
+    return fmt.sprint("% known % place % generated %", file.path.endsWith("code_parameters.sd"), known, place, node.generated);
+}
+
+// The function a call calls, without its body
+signatureOf :: (call: ast.FunctionCall) -> string {
+    function := call.function;
+    if function == null { return "a function value"; }
+    text := function.name;
+    for param in function.params {
+        text = fmt.sprint("% %", text, param.name);
+        if param.default != null { text = fmt.sprint("%=%", text, param.default.text); }
+        if param.isVariadic { text = fmt.sprint("%...", text); }
+    }
+    return text;
+}
+
+// The parameters of a lambda, which its names of them are declared by, and the locals it captures
+lambdaParts :: (c: ast.Expr<(Person) -> bool>) -> string {
+    if c.kind != .function { return c.text; }
+    f := c;
+    return fmt.sprint("% params, declared %, captures %", f.params.count, declaredBy(f.body), f.captures.count);
+}
+
+// If the name of the member on the left of the body, e.g p of p.age > bound, is declared by a parameter of the lambda
+declaredBy :: (body: *ast.Code) -> bool {
+    if body.kind != .binary { return false; }
+    left := body.left;
+    if left.kind != .member { return false; }
+    object := left.object;
+    if object.kind != .identifier { return false; }
+    declaration := object.declaration;
+    return declaration != null && declaration.kind == .parameter && (declaration as *ast.Parameter).name == "p" && declaration.parent.kind == .function;
+}
+
+sumOf :: (n: int, extra: ...int, scale := 2) -> int { return n * scale; }
+
 // The fields of the nodes of the kinds of literals, casts, ranges and if expressions, and where a node is
 detailsOf :: (c: ast.Code) -> string {
     node: *ast.Code = c;
@@ -259,6 +302,12 @@ main :: () {
     assert(holds(n > 100) == "n > 100");
     assert(literalType("a") == "string");
     assert(literalType(1) == "int");
+    assert(factsOf(2 * 3) == "true known true place false generated false");
+    assert(factsOf(xs[0]) == "true known false place true generated false");
+    assert(factsOf(n + 1) == "true known false place false generated false");
+    assert(signatureOf(sumOf(1)) == "sumOf n extra... scale=2");
+    bound := 3;
+    assert(lambdaParts(p => p.age > bound) == "1 params, declared true, captures 1");
     assert(detailsOf(0xFF) == "int 255 base 16 @22:26-true");
     assert(detailsOf(2.5) == "float 2.500000");
     assert(detailsOf("a\tb") == "string 3 long");
