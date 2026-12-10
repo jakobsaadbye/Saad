@@ -66,6 +66,21 @@ isPlus :: (n: *Node) -> bool {
     return n.kind == .binary && n.op == "+";
 }
 
+// After an early exit, the rest of the block has the kind
+opOf :: (n: *Node) -> string {
+    if n.kind != .binary { return ""; }
+    return n.op;   // n is a *Binary
+}
+
+firstNames :: (nodes: []*Node) -> int {
+    count := 0;
+    for node in nodes {
+        if node.kind != .name { continue; }
+        if node.name != "" { count += 1; }   // node is a *Name
+    }
+    return count;
+}
+
 leftmost :: (n: *Node) -> *Node {
     if n.kind == .binary {
         left := n.left;
@@ -101,6 +116,10 @@ main :: () {
     assert(nameOf(&b.head.head) == "b" && nameOf(&c) == "");
     assert(isPlus(&sum.head.head) && !isPlus(&a.head.head));
     assert(leftmost(&sum.head.head) == &a.head.head);
+
+    assert(opOf(&sum.head.head) == "+" && opOf(&a.head.head) == "");
+    nodes := [&a.head.head, &sum.head.head, &b.head.head];
+    assert(firstNames(nodes) == 2);
 
     token := Token{kind: .binary, line: 3};
     p := &token;

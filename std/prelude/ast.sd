@@ -226,8 +226,10 @@ astCall :: (text: string, callee: *Code, variadic: string) -> *Code {
 }
 
 astArgument :: (call: *Code, arg: *Code, name: string) -> *Code {
-    (call as *FunctionCall).args.add(arg);
-    (call as *FunctionCall).names.add(name);
+    if call.kind == .call {
+        call.args.add(arg);
+        call.names.add(name);
+    }
     return call;
 }
 
@@ -248,7 +250,8 @@ astText :: (node: *Code, text: string) -> *Code {
 }
 
 astTreeParameter :: (index: int, name: string) -> *Code {
-    node := astIdentifier(name, name) as *Identifier;
+    node := astNode<Identifier>(.identifier, name);
+    node.name      = name;
     node.parameter = index;
     return node;
 }
@@ -326,6 +329,6 @@ astTreeLambda :: (param: string, body: *Code) -> *Code {
 
 // Adds a parameter to a lambda
 astTreeLambdaParameter :: (node: *Code, param: string) -> *Code {
-    (node as *Function).params.add(param);
+    if node.kind == .function { node.params.add(param); }
     return node;
 }

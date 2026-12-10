@@ -62,7 +62,10 @@ show :: (node: *ast.Code) -> string {
 }
 
 // The expression of a lambda
-bodyOf :: (c: *ast.Code) -> *ast.Code { return (c as *ast.Function).body; }
+bodyOf :: (c: *ast.Code) -> *ast.Code {
+    if c.kind == .function { return c.body; }
+    return null;
+}
 
 // Rows that refer to a row, like the many end of a relation of dbms: a query with a where of its own, and a count that
 // gives a value and an error

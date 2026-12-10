@@ -63,7 +63,7 @@ Twenty :: eval sumTimes(4, 5);   // Also while compiling
 explain :: (c: Code<bool>) -> string {
     if insertcode c { return ""; }
     if c.kind != .binary { return c.text; }
-    b := c as *ast.BinaryExpr;
+    b := c;   // an *ast.BinaryExpr after the return
     return fmt.sprint("% | % | % : %", b.left.text, b.op.text(), b.right.text, b.left.type.name);
 }
 
@@ -114,7 +114,7 @@ shape :: (c: *ast.Code) -> string {
 // branch that runs, and insertcode puts in a part, e.g the left side of a comparison
 compare :: (c: Code<bool>, label := "cmp") -> string {
     if c.kind != .binary { return fmt.sprint("%: %", label, insertcode c); }
-    b := c as *ast.BinaryExpr;
+    b := c;
     if b.op == .less {
         left := insertcode b.left;
         right := insertcode b.right;
@@ -155,7 +155,11 @@ limit :: (n: int) -> int {
 
 valueThenRun :: (c: Code<(Person) -> bool>, p: Person) -> string {
     before := lookups;
-    side := ((c as *ast.Function).body as *ast.BinaryExpr).right as *ast.Value;
+    if c.kind != .function { return ""; }
+    body := c.body;
+    if body.kind != .binary { return ""; }
+    side := body.right;
+    if side.kind != .value { return ""; }
     value := side.value();
     run := insertcode c;
     return fmt.sprint("% % %", before, value, run(p));

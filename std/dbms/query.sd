@@ -266,18 +266,18 @@ Query :: struct <T> {
         }
 
         // The columns, then the conditions and the order. The joins they need come after FROM, so they are written last
-        if self.selection == null {
+        selection := self.selection;
+        if selection == null {
             if qualified { w.sb.addString("t0.*"); } else { w.sb.addString("*"); }
         } else if self.single {
-            w.write(self.selection);
+            w.write(selection);
             w.sb.addString(" AS \"value\"");
-        } else {
-            literal := self.selection as *ast.StructLiteral;
-            for value, i in literal.values {
+        } else if selection.kind == .structLiteral {
+            for value, i in selection.values {
                 if i > 0 { w.sb.addString(", "); }
                 w.write(value);
                 w.sb.addString(" AS ");
-                w.sb.addString(quoted(literal.names[i]));
+                w.sb.addString(quoted(selection.names[i]));
             }
         }
         columns := w.sb.toString();
@@ -339,7 +339,8 @@ Query :: struct <T> {
 // The expression of a lambda, e.g u.age >= 18 of u => u.age >= 18
 @private
 bodyOf :: (lambda: *ast.Code) -> *ast.Code {
-    return (lambda as *ast.Function).body;
+    if lambda.kind == .function { return lambda.body; }
+    return null;
 }
 
 // The query of every row of a table
@@ -844,7 +845,8 @@ isParameter :: (node: *ast.Code) -> bool {
 
 @private
 nameOf :: (node: *ast.Code) -> string {
-    return (node as *ast.Identifier).name;
+    if node.kind == .identifier { return node.name; }
+    return "";
 }
 
 // A member, e.g u.age, which is a BinaryExpr with the op .member
@@ -855,18 +857,21 @@ isMember :: (node: *ast.Code) -> bool {
 
 @private
 memberLeft :: (node: *ast.Code) -> *ast.Code {
-    return (node as *ast.BinaryExpr).left;
+    if node.kind == .binary { return node.left; }
+    return null;
 }
 
 @private
 memberName :: (node: *ast.Code) -> string {
-    return nameOf((node as *ast.BinaryExpr).right);
+    if node.kind == .binary { return nameOf(node.right); }
+    return "";
 }
 
 // What a method is called on, e.g u.name of u.name.startsWith("A"), or null for a function, e.g f(x)
 @private
 callReceiver :: (call: *ast.Code) -> *ast.Code {
-    callee := (call as *ast.FunctionCall).callee;
+    if call.kind != .call { return null; }
+    callee := call.callee;
     if isMember(callee) { return memberLeft(callee); }
     return null;
 }
@@ -874,7 +879,8 @@ callReceiver :: (call: *ast.Code) -> *ast.Code {
 // The name of the function or method that is called, e.g startsWith
 @private
 callName :: (call: *ast.Code) -> string {
-    callee := (call as *ast.FunctionCall).callee;
+    if call.kind != .call { return ""; }
+    callee := call.callee;
     if isMember(callee) { return memberName(callee); }
     if callee.kind == .identifier { return nameOf(callee); }
     return "";
@@ -882,16 +888,19 @@ callName :: (call: *ast.Code) -> string {
 
 @private
 argumentsOf :: (call: *ast.Code) -> [..]*ast.Code {
-    return (call as *ast.FunctionCall).args;
+    if call.kind == .call { return call.args; }
+    none: [..]*ast.Code;
+    return none;
 }
 
 // The value of a part without the parameters, e.g minAge. It is computed the first time, and kept, so a query that is
 // written twice, e.g with joins, or the start of others, computes it once
 @private
 partValue :: (node: *ast.Code) -> any {
-    part := node as *ast.Value;
-    value := part.value();
-    part.value = escape(() -> any { return value; });
+    none: any;
+    if node.kind != .value { return none; }
+    value := node.value();
+    node.value = escape(() -> any { return value; });
     return value;
 }
 

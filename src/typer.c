@@ -163,11 +163,16 @@ static AstArgument *code_argument(AstFunctionCall *call, int index);
 static char *code_argument_name(AstFunctionCall *call, AstArgument *arg);
 static char *code_variadic_name(AstFunctionCall *call);
 static AstExpr *known_code(Typer *typer, AstExpr *expr, AstIdentifier **from);
-static Type *ast_type(Typer *typer, char *name, Ast *at);
+
 static void mark_runs_only_as_tree(Typer *typer);
 bool always_returns(Ast *stmt);
+static bool always_exits(Ast *stmt);
+static void push_narrowings(Typer *typer, AstExpr *condition, bool when_true);
+static void pop_narrowings(Typer *typer, int count);
 static AstExpr *tree_null(Typer *typer, Ast *at);
 static AstExpr *kind_holder_variable(AstExpr *left);
+static Type *ast_type(Typer *typer, char *name, Ast *at);
+static Type *narrowed_type(Typer *typer, AstIdentifier *variable);
 static bool in_enum_group(AstEnumerator *etor, AstEnumerator *group);
 static bool check_enum_groups(Typer *typer, AstEnum *ast_enum);
 static bool check_kind_enum(Typer *typer, AstEnum *ast_enum);
@@ -967,6 +972,7 @@ bool check_extern(Typer *typer, AstExtern *ast_extern) {
 
 bool check_block(Typer *typer, AstBlock *block) {
     typer->current_scope = block;
+    int narrowings_before = typer->narrowings.count;   // Those after an early exit last to the end of the block
 
     // After an error the other statements are still checked, but not in an instance of a generic, which is checked for
     // each set of type arguments
@@ -974,10 +980,17 @@ bool check_block(Typer *typer, AstBlock *block) {
     for (int i = 0; i < block->statements.count; i++) {
         Ast *stmt = ((Ast **)block->statements.items)[i];
         if (typer->generic_depth > 0 && !typer->indexing_unused_generics) {
-            if (!check_statement(typer, stmt)) return false;
+            if (!check_statement(typer, stmt)) { pop_narrowings(typer, narrowings_before); return false; }
         } else if (!check_statement_and_recover(typer, stmt)) {
             all_ok = false;
             typer->current_scope = block;
+        }
+        // After 'if x.kind != .v { return ...; }' the rest of the block runs only when x.kind is .v, so it narrows x
+        if (stmt->kind == AST_IF) {
+            AstIf *ast_if = (AstIf *)stmt;
+            if (!ast_if->else_block && ast_if->else_ifs.count == 0 && ast_if->then_block && always_exits((Ast *)ast_if->then_block)) {
+                push_narrowings(typer, ast_if->condition, false);
+            }
         }
         // After an if that is known while compiling and returns, e.g if c.kind != .binary { return c.text; } of a Code c, the
         // rest doesn't run, and isn't checked nor compiled
@@ -986,6 +999,7 @@ bool check_block(Typer *typer, AstBlock *block) {
             break;
         }
     }
+    pop_narrowings(typer, narrowings_before);
     if (!all_ok) return false;
     typer->current_scope = block->parent;
 
@@ -6498,19 +6512,37 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
 
 static bool check_if_blocks(Typer *typer, AstIf *ast_if);
 
+static bool check_if_narrowed(Typer *typer, AstIf *ast_if);
+
+// The narrowings of the conditions of an if last until its end
 bool check_if(Typer *typer, AstIf *ast_if) {
+    int narrowings_before = typer->narrowings.count;
+    bool ok = check_if_narrowed(typer, ast_if);
+    pop_narrowings(typer, narrowings_before);
+    return ok;
+}
+
+static bool check_if_narrowed(Typer *typer, AstIf *ast_if) {
     // A condition that is known while compiling, e.g c.kind == .binary of a Code c: only the branch that runs is checked
+    // It narrows like any if, e.g c is an *ast.Function after c.kind == .function
     bool value;
+    int narrowings_before = typer->narrowings.count;
     while (fold_condition(typer, ast_if->condition, &value)) {
         if (value) {
             ast_if->is_known    = true;
             ast_if->known_block = ast_if->then_block;
-            return check_block(typer, ast_if->then_block);
+            push_narrowings(typer, ast_if->condition, true);
+            bool ok = check_block(typer, ast_if->then_block);
+            pop_narrowings(typer, narrowings_before);
+            return ok;
         }
+        push_narrowings(typer, ast_if->condition, false);
         if (ast_if->else_ifs.count == 0) {
             ast_if->is_known    = true;
             ast_if->known_block = ast_if->else_block;
-            return ast_if->else_block ? check_block(typer, ast_if->else_block) : true;
+            bool ok = ast_if->else_block ? check_block(typer, ast_if->else_block) : true;
+            pop_narrowings(typer, narrowings_before);
+            return ok;
         }
         // The first else if is the if
         AstIf *next = ((AstIf **)ast_if->else_ifs.items)[0];
@@ -6864,6 +6896,18 @@ bool check_defer(Typer *typer, AstDefer *defer) {
         return false;
     }
     return check_statement(typer, defer->statement);
+}
+
+// True if every way through the block leaves it: a return, a throw, a break or a continue
+static bool always_exits(Ast *stmt) {
+    if (always_returns(stmt)) return true;
+    if (stmt->kind != AST_BLOCK) return stmt->kind == AST_THROW || stmt->kind == AST_BREAK_OR_CONTINUE;
+    AstBlock *block = (AstBlock *)stmt;
+    for (int i = 0; i < block->statements.count; i++) {
+        Ast *inner = ((Ast **)block->statements.items)[i];
+        if (inner->kind == AST_THROW || inner->kind == AST_BREAK_OR_CONTINUE) return true;
+    }
+    return false;
 }
 
 // True if every way through the statement ends in a return, e.g an if with an else, or a switch, where every branch returns
@@ -8091,7 +8135,8 @@ static Type *check_code_part_value(Typer *typer, AstExpr *read, AstExpr *part, A
 
 // A Code parameter read as a value: the *ast.Code of its code
 static Type *check_code_value(Typer *typer, AstLiteral *literal, AstIdentifier *param) {
-    return check_code_part_value(typer, (AstExpr *)literal, param->code, param, NULL);
+    // Narrowed by a check of its kind, e.g an *ast.Function after c.kind == .function
+    return check_code_part_value(typer, (AstExpr *)literal, param->code, param, narrowed_type(typer, param));
 }
 
 // isComparison := b.op == "==" || b.op == "!=", of a condition that is known while compiling, or op := b.op, of what is
@@ -14274,23 +14319,47 @@ static bool kind_check(Typer *typer, AstExpr *expr, AstIdentifier **variable, Ty
     if (value->head.kind != AST_ENUM_LITERAL || kind->head.kind != AST_MEMBER_ACCESS) return false;
     AstEnumerator *etor = ((AstEnumLiteral *)value)->enum_member;
     AstMemberAccess *ma = (AstMemberAccess *)kind;
-    if (!etor || !ma->left) return false;
+    if (!ma->left) return false;
     // e.kind of a member of an embedded struct is e.head.kind, so the variable is under the embedded members
     AstExpr *base = kind_holder_variable(ma->left);
     if (!base) return false;
-    // e.kind of a member of an embedded struct is e.head.kind
-    AstMemberAccess *access = ma;
-    while (access->head.replacement && access->head.replacement->head.kind == AST_MEMBER_ACCESS) access = (AstMemberAccess *)access->head.replacement;
-    if (access->head.replacement || access->access_kind != MEMBER_ACCESS_STRUCT_MEMBER) return false;
-    AstIdentifier *member = access->struct_member;
-    if (!member || !member->type || member->type->kind != TYPE_ENUM) return false;
-    AstEnum *ast_enum = ((TypeEnum *)member->type)->node;
-    if (!ast_enum || !ast_enum->has_subtypes) return false;
-
     AstIdentifier *x = ((AstLiteral *)base)->as.value.identifier.resolved_identifier;
+    if (!x) x = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)base)->as.value.identifier.name);
     if (!x || (x->flags & (IDENTIFIER_IS_GLOBAL | IDENTIFIER_IS_CONSTANT | IDENTIFIER_IS_STRUCT_MEMBER)) || !x->type) return false;
-    if (x->type->kind != TYPE_POINTER) return false;
-    Type *pointee = ((TypePointer *)x->type)->pointer_to;
+
+    AstIdentifier *member = NULL;
+    AstEnum *ast_enum = NULL;
+    if (x->type->kind == TYPE_CODE && base == ma->left && is_literal_identifier(ma->right) &&
+        strcmp(((AstLiteral *)ma->right)->as.value.identifier.name, "kind") == 0) {
+        // c.kind of a Code parameter c, which is known while compiling: the kind of an *ast.Code
+        Type *kinds = typer->parser->ast_file ? ast_type(typer, "AstKind", (Ast *)expr) : NULL;
+        if (!kinds || kinds->kind != TYPE_ENUM || !check_kind_enum(typer, ((TypeEnum *)kinds)->node)) return false;
+        ast_enum = ((TypeEnum *)kinds)->node;
+        member   = ast_enum->kind_member;
+    } else {
+        // e.kind of a member of an embedded struct is e.head.kind
+        AstMemberAccess *access = ma;
+        while (access->head.replacement && access->head.replacement->head.kind == AST_MEMBER_ACCESS) access = (AstMemberAccess *)access->head.replacement;
+        if (access->head.replacement || access->access_kind != MEMBER_ACCESS_STRUCT_MEMBER) return false;
+        member = access->struct_member;
+        if (!member || !member->type || member->type->kind != TYPE_ENUM) return false;
+        ast_enum = ((TypeEnum *)member->type)->node;
+    }
+    if (!ast_enum || !ast_enum->has_subtypes) return false;
+    if (!etor && ((AstEnumLiteral *)value)->identifier) {   // Of a condition that is known while compiling, which isn't checked
+        char *name = ((AstEnumLiteral *)value)->identifier->name;
+        etor = find_enum_member(ast_enum, name);
+        if (!etor) etor = find_enum_group(ast_enum, name);
+    }
+    if (!etor || etor->parent != ast_enum) return false;
+    Type *x_type = x->type;
+    if (x_type->kind == TYPE_CODE) {   // A Code parameter, which is an *ast.Code as a value
+        Type *code = typer->parser->ast_file ? ast_type(typer, "Code", (Ast *)expr) : NULL;
+        if (!code) return false;
+        x_type = pointer_to(typer, code);
+    }
+    if (x_type->kind != TYPE_POINTER) return false;
+    Type *pointee = ((TypePointer *)x_type)->pointer_to;
     if (pointee->kind != TYPE_STRUCT) return false;
     TypeStruct *x_struct = (TypeStruct *)pointee;
     for (int i = typer->narrowings.count - 1; i >= 0; i--) {   // x may be narrowed already, e.g to an *Expr

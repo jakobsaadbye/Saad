@@ -191,15 +191,19 @@ setFloat :: method (v: any, f: f64) -> bool {
 // flags set, or for other types
 enumName :: method (v: any) -> string, bool {
     none: string;
-    if v.isEmpty() || v.type.kind != .enum { return none, false; }
+    if v.isEmpty() { return none, false; }
+    type := v.type;
+    if type.kind != .enum { return none, false; }
     n, _ := v.toInt();
-    return (v.type as *TypeEnum).nameOf(n);
+    return type.nameOf(n);
 }
 
 // Makes the enum the value with the name, e.g "closed". false when it has no value with the name, or for other types
 setEnum :: method (v: any, name: string) -> bool {
-    if v.isEmpty() || v.type.kind != .enum { return false; }
-    n, found := (v.type as *TypeEnum).valueNamed(name);
+    if v.isEmpty() { return false; }
+    type := v.type;
+    if type.kind != .enum { return false; }
+    n, found := type.valueNamed(name);
     return found && v.setInt(n);
 }
 
@@ -397,8 +401,10 @@ placeMapEntry :: (slots: *RawList, entries: any, index: i64) {
 // The member of a struct with the name. Empty when it has none, or for other types
 member :: method (v: any, name: string) -> any {
     none: any;
-    if v.isEmpty() || v.type.kind != .struct { return none; }
-    m := (v.type as *TypeStruct).member(name);
+    if v.isEmpty() { return none; }
+    type := v.type;
+    if type.kind != .struct { return none; }
+    m := type.member(name);
     if m == null { return none; }
     return anyAt(m.valueIn(v.data), m.type);
 }

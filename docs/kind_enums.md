@@ -61,8 +61,18 @@ where the check is known to be true:
 * the right side of `&&`, and of `||` after `x.kind != .v`; `!` turns it around;
 * the cases of `switch x.kind`. The cases of values come first, then those of groups, the groups inside others first,
   so a case of a group takes the values that the other cases don't name.
+* the rest of the block after an `if` without an `else` whose block always leaves (`return`, `throw`, `break` or
+  `continue`), with what its condition is when it is false, e.g
 
-`x.kind` can be a member of an embedded struct, e.g `e.kind` of an `e: *Expr` is `e.head.kind`.
+  ```odin
+  if n.kind != .binary { return ""; }
+  return n.op.text();   // n is a *Binary
+  ```
+
+`x.kind` can be a member of an embedded struct, e.g `e.kind` of an `e: *Expr` is `e.head.kind`. A `Code` parameter is
+an `*ast.Code`, so `c.kind == .function` narrows it too, also when its kind is known while compiling and the `if` is
+folded. Only the kind of a local or a parameter narrows: to narrow `v.type`, give it to a local first,
+`type := v.type;`.
 
 `x = value` ends the narrowing: `x` has its declared type again after it. In a loop inside the narrowing it is an
 error, since the code before it in the loop would have the wrong type in the next round. Give the value to another
