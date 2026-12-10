@@ -1,7 +1,9 @@
-// expect-error: A cast can't be a part of the tree of a lambda given as code (Code<F>), where it uses the parameters of the lambda
+// expect-error: A cast can't be a part of the tree of a lambda given as code (ast.Expr<F>), where it uses the parameters of the lambda
+import ast;
+
 User :: struct { age: int; }
 read :: (tree: *ast.Code) {}
-where :: (f: Code<(User) -> bool>) { read(f); }
+where :: (f: ast.Expr<(User) -> bool>) { read(f); }
 main :: () {
     where(x => x.age as float > 1.5);
 }

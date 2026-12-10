@@ -1,5 +1,7 @@
 // expect-error: Undeclared identifier 'nope'
-f :: (c: Code) { insertcode c; }
+import ast;
+
+f :: (c: ast.Code) { insertcode c; }
 
 main :: () {
     f(nope + 1);

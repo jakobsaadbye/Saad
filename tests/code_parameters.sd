@@ -1,18 +1,19 @@
 // Code parameters: a parameter of type Code or Code<T> takes the code of its argument. The function is put in where it is
 // called, and insertcode puts the code in, where it runs with the names of where it was written
 import fmt;
+import ast;
 
 // The text and the value of any code
-shown :: (x: Code) -> string { return fmt.sprint("% = %", x.text, insertcode x); }
+shown :: (x: ast.Code) -> string { return fmt.sprint("% = %", x.text, insertcode x); }
 
 // b only runs when a is empty
-orElse :: <T>(a: ?T, b: Code<T>) -> T {
+orElse :: <T>(a: ?T, b: ast.Expr<T>) -> T {
     if a.hasValue() { return a.value(); }
     return insertcode b;
 }
 
 // A local of its own named i doesn't hide the caller's i
-repeat :: (times: int, work: Code) {
+repeat :: (times: int, work: ast.Code) {
     i := 0;
     while i < times {
         insertcode work;
@@ -22,31 +23,31 @@ repeat :: (times: int, work: Code) {
 
 log: [..]string;
 
-measure :: (name: string, work: Code) {
+measure :: (name: string, work: ast.Code) {
     defer log.add(name);
     insertcode work;
 }
 
-typeName :: (x: Code) -> string { return x.type.name; }
+typeName :: (x: ast.Code) -> string { return x.type.name; }
 
-sumTimes :: (times: int, value: Code<int>) -> int {
+sumTimes :: (times: int, value: ast.Expr<int>) -> int {
     total := 0;
     for 0..times { total += insertcode value; }
     return total;
 }
 
-scaled :: (n: i64, factor: f64, c: Code<f64>) -> f64 { return n as f64 * factor + insertcode c; }
+scaled :: (n: i64, factor: f64, c: ast.Expr<f64>) -> f64 { return n as f64 * factor + insertcode c; }
 
 Counter :: struct {
     n: int;
-    whenOver :: (limit: int, work: Code) {
+    whenOver :: (limit: int, work: ast.Code) {
         if self.n > limit { insertcode work; }
     }
 }
 
 Box :: struct <T> {
     item: T;
-    orCode :: (f: Code<T>) -> T {
+    orCode :: (f: ast.Expr<T>) -> T {
         if self.item == default { return insertcode f; }
         return self.item;
     }
@@ -60,7 +61,7 @@ mark :: (flag: *bool, value: bool) { *flag = value; }
 Twenty :: eval sumTimes(4, 5);   // Also while compiling
 
 // The sides of a comparison, from the BinaryExpr that the code is
-explain :: (c: Code<bool>) -> string {
+explain :: (c: ast.Expr<bool>) -> string {
     if insertcode c { return ""; }
     if c.kind != .binary { return c.text; }
     b := c;   // an *ast.BinaryExpr after the return
@@ -87,10 +88,16 @@ shape :: (c: *ast.Code) -> string {
             return fmt.sprint("% }", text);
         }
         case .literal { return fmt.sprint("lit(%)", c.text); }
+        case .member {
+            m := c;
+            return fmt.sprint("%.%", shape(m.object), m.name);
+        }
+        case .index {
+            i := c;
+            return fmt.sprint("%[%]", shape(i.object), shape(i.index));
+        }
         case .binary {
             b := c;
-            if b.op == .member { return fmt.sprint("%.%", shape(b.left), shape(b.right)); }
-            if b.op == .index { return fmt.sprint("%[%]", shape(b.left), shape(b.right)); }
             return fmt.sprint("(% % %)", shape(b.left), b.op.text(), shape(b.right));
         }
         case .unary {
@@ -114,7 +121,7 @@ shape :: (c: *ast.Code) -> string {
 
 // What is known of a Code while compiling: its kind, op and text are constants, an if on them checks and compiles only the
 // branch that runs, and insertcode puts in a part, e.g the left side of a comparison
-compare :: (c: Code<bool>, label := "cmp") -> string {
+compare :: (c: ast.Expr<bool>, label := "cmp") -> string {
     if c.kind != .binary { return fmt.sprint("%: %", label, insertcode c); }
     b := c;
     if b.op == .less {
@@ -126,7 +133,7 @@ compare :: (c: Code<bool>, label := "cmp") -> string {
     return fmt.sprint("%: % %", label, b.op.text(), insertcode c);
 }
 
-argumentCount :: (c: Code) -> int {
+argumentCount :: (c: ast.Code) -> int {
     if c.kind == .call {
         call := c;
         return call.args.count;
@@ -134,7 +141,7 @@ argumentCount :: (c: Code) -> int {
     return -1;
 }
 
-firstArgument :: (c: Code) -> string {
+firstArgument :: (c: ast.Code) -> string {
     call := c as *ast.FunctionCall;
     return fmt.sprint("% = %", call.args[0].text, insertcode call.args[0]);
 }
@@ -143,7 +150,7 @@ firstArgument :: (c: Code) -> string {
 Person :: struct { name: string; age: int; }
 Named :: struct { name: string; n: int; }
 
-lambdaOf :: <T, U>(c: Code<(T) -> U>) -> string {
+lambdaOf :: <T, U>(c: ast.Expr<(T) -> U>) -> string {
     return fmt.sprint("% : %", shape(c), typeInfo<U>().name);
 }
 
@@ -155,7 +162,7 @@ limit :: (n: int) -> int {
     return n * 2;
 }
 
-valueThenRun :: (c: Code<(Person) -> bool>, p: Person) -> string {
+valueThenRun :: (c: ast.Expr<(Person) -> bool>, p: Person) -> string {
     before := lookups;
     if c.kind != .function { return ""; }
     body := c.body;
@@ -167,8 +174,44 @@ valueThenRun :: (c: Code<(Person) -> bool>, p: Person) -> string {
     return fmt.sprint("% % %", before, value, run(p));
 }
 
-shapeOf :: (c: Code) -> string {
+shapeOf :: (c: ast.Code) -> string {
     return shape(c);
+}
+
+// A parameter of a node of ast takes that code: a call, whose members are read without a check of its kind
+calleeOf :: (call: ast.FunctionCall) -> string {
+    return fmt.sprint("% of %", call.callee.text, call.args.count);
+}
+
+// ast.Expr<T> is Code<T>: an expression of type T, whose value is an *ast.Expr
+holds :: (e: ast.Expr<bool>) -> string {
+    if insertcode e { return "holds"; }
+    if e.kind == .binary { return fmt.sprint("% % %", e.left.text, e.op.text(), e.right.text); }
+    return e.text;
+}
+
+// Any literal, e.g 1 or "a", as an *ast.Literal
+literalType :: (l: ast.Literal) -> string {
+    return l.type.name;
+}
+
+// The fields of the nodes of the kinds of literals, casts, ranges and if expressions, and where a node is
+detailsOf :: (c: ast.Code) -> string {
+    node: *ast.Code = c;
+    location := fmt.sprint("@%:%-%", node.location.start.column, node.location.end.column, node.parent == null);
+    switch node.kind {
+        case .int    { n := node; return fmt.sprint("int % base % %", n.value, n.base, location); }
+        case .float  { f := node; return fmt.sprint("float %", f.value); }
+        case .string { s := node; return fmt.sprint("string % long", s.value.len); }
+        case .char   { ch := node; return fmt.sprint("char %", ch.value); }
+        case .bool   { b := node; return fmt.sprint("bool %", b.value); }
+        case .member { m := node; return fmt.sprint("member % of % optional %, parent %", m.name, m.object.text, m.optional, m.object.parent == node); }
+        case .index  { i := node; return fmt.sprint("index % of %", i.index.text, i.object.text); }
+        case .cast   { k := node; return fmt.sprint("cast % withOk %", k.value.text, k.withOk); }
+        case .ifExpr { e := node; return fmt.sprint("if % then % else %", e.condition.text, e.then.text, e.else.text); }
+        case .call   { k := node; return fmt.sprint("call % named %", k.callee.text, k.named[0]); }
+        else         { return fmt.sprint("% %", node.text, location); }
+    }
 }
 
 main :: () {
@@ -210,7 +253,22 @@ main :: () {
     assert(explain(!hit) == "!hit");
     assert(shapeOf(!(xs[0] > 1) && c.n == 10) == "(!(xs[lit(0)] > lit(1)) && (c.n == lit(10)))");
     assert(shapeOf(log.add(fmt.sprint("%", -n))) == "call(log.add, call(sprint, lit(\"%\"), -n))");
-    assert(shapeOf(Counter{n: 1}) == "expr(Counter{n: 1})");
+    assert(shapeOf(Counter{n: 1}) == "{ n: lit(1) }");
+    assert(calleeOf(fmt.sprint("%", n)) == "fmt.sprint of 2");
+    assert(holds(n == n) == "holds");
+    assert(holds(n > 100) == "n > 100");
+    assert(literalType("a") == "string");
+    assert(literalType(1) == "int");
+    assert(detailsOf(0xFF) == "int 255 base 16 @22:26-true");
+    assert(detailsOf(2.5) == "float 2.500000");
+    assert(detailsOf("a\tb") == "string 3 long");
+    assert(detailsOf('A') == "char 65");
+    assert(detailsOf(true) == "bool true");
+    assert(detailsOf(c.n) == "member n of c optional false, parent true");
+    assert(detailsOf(xs[n]) == "index n of xs");
+    assert(detailsOf(n as f64) == "cast n withOk false");
+    assert(detailsOf(if hit then 1 else 2) == "if hit then 1 else 2");
+    assert(detailsOf(fmt.sprint("%", n)) == "call fmt.sprint named false");
     minAge := 18;
     assert(lambdaOf<Person>(p => p.age >= minAge && !p.name.startsWith("A")) == "p => (($p.age >= <18>) && !call($p.name.startsWith, <A>)) : bool");
     assert(lambdaOf<Person>(p => Named{name: p.name, n: minAge * 2}) == "p => { name: $p.name n: <36> } : Named");

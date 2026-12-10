@@ -1,0 +1,15 @@
+// Code is taken by a file that imports ast, also under another name: a.Code of 'import ast as a;'
+
+import fmt;
+import ast as a;
+
+shown :: (c: a.Code) -> string { return fmt.sprint("% = %", c.text, insertcode c); }
+
+calleeOf :: (call: a.FunctionCall) -> string { return call.callee.text; }
+
+main :: () {
+    n := 4;
+    assert(shown(n * 2) == "n * 2 = 8");
+    assert(calleeOf(fmt.sprint("%", n)) == "fmt.sprint");
+    fmt.print("code import alias: ok");
+}

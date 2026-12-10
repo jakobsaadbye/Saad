@@ -1,5 +1,7 @@
 // A check with errors is reported once, not at each call
 // expect-error: eval calls broken, which has errors
+import ast;
+
 
 broken :: (call: *ast.FunctionCall) {
     n: int = call.text;

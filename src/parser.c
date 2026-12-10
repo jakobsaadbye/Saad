@@ -293,6 +293,23 @@ char *parse_dotted_name(Parser *parser) {
 }
 
 // Remembers the first name of a qualified name e.g the 'math' in math.sin(x), so that the namespace is loaded even without an import
+// A file of the namespace ast, e.g std/prelude/ast.sd, which sees ast without an import
+static bool is_ast_namespace_file(Parser *parser) {
+    AstFile *file = parser->current_file;
+    return file && file->ns && file->ns->name && strcmp(file->ns->name, "ast") == 0;
+}
+
+// The name the file imports ast as, e.g ast of 'import ast;' or a of 'import ast as a;', or NULL when it doesn't
+static char *ast_import_name(Parser *parser) {
+    if (!parser->current_file) return NULL;
+    for (int i = 0; i < parser->current_file->imports.count; i++) {
+        AstImport *import = ((AstImport **)parser->current_file->imports.items)[i];
+        if (import->kind == IMPORT_NAMESPACE && import->path && strcmp(import->path, "ast") == 0) return import->alias ? import->alias : "ast";
+    }
+    if (is_ast_namespace_file(parser)) return "ast";
+    return NULL;
+}
+
 void add_referenced_root(Parser *parser, char *name) {
     if (parser->current_file == NULL) return;
     DynamicArray *roots = &parser->current_file->referenced_roots;
@@ -836,14 +853,9 @@ AstFile *parse_file(Parser *parser, char *file_path) {
             prelude->is_prelude = true;
         }
 
+        // ast isn't in every file: a file that takes code imports it, e.g 'import ast;'
         if (parser->ast_file_path && strcmp(file_path, parser->ast_file_path) == 0) {
             parser->ast_file = file;
-        }
-        else if (parser->ast_file_path) {
-            ok = generate_and_add_import(parser, "ast", parser->ast_file_path);
-            if (!ok) return NULL;
-            prelude = ((AstImport **)file->imports.items)[file->imports.count - 1];
-            prelude->is_prelude = true;
         }
 
         if (parser->assert_file_path && strcmp(file_path, parser->assert_file_path) == 0) {
@@ -2154,7 +2166,7 @@ bool parse_parameter_list(Parser *parser, AstFunctionDefn *func_defn) {
             }
         }
 
-        parser->parsing_parameter_type = true;   // Code or Code<T> is the code parameter type only as the type of a parameter
+        parser->parsing_parameter_type = true;   // ast.Code or e.g ast.Expr<T> takes code only as the type of a parameter
         AstDeclaration *decl = unnamed ? parse_unnamed_parameter(parser, func_defn->parameters.count) : parse_declaration(parser);
         parser->parsing_parameter_type = false;
         if (!decl) {
@@ -2398,23 +2410,47 @@ Type *parse_type(Parser *parser) {
         return (Type *)(any);
     }
 
-    // Code or Code<T>: a parameter that takes the code of its argument, see TypeCode. Elsewhere Code is a name, e.g the
-    // ast.Code of std/prelude/ast.sd
-    if (parameter_type && next.type == TOKEN_LITERAL_IDENTIFIER && strcmp(next.as_value.value.identifier.name, "Code") == 0 && peek_token(parser, 1).type != '.') {
+    // ast.Code: a parameter that takes the code of its argument, see TypeCode. ast.Expr<T> or another node
+    // of an expression, e.g ast.FunctionCall, takes code that must be that node. Which nodes are code is known when it is
+    // resolved. Code is taken by a file that imports ast, e.g 'import ast;' or 'import ast as a;' for a.Code
+    char *ast_name = parameter_type ? ast_import_name(parser) : NULL;
+    bool  is_qualified = parameter_type && next.type == TOKEN_LITERAL_IDENTIFIER && peek_token(parser, 1).type == '.' &&
+                         peek_token(parser, 2).type == TOKEN_LITERAL_IDENTIFIER && peek_token(parser, 3).type != '.';
+    bool  is_node = is_qualified && ast_name && strcmp(next.as_value.value.identifier.name, ast_name) == 0;
+    if (is_qualified && !is_node && strcmp(next.as_value.value.identifier.name, "ast") == 0 && !is_ast_namespace_file(parser)) {
+        char *node_name = peek_token(parser, 2).as_value.value.identifier.name;
+        report_error_token(parser, LABEL_ERROR, next, "A parameter of ast.%s takes code, which needs ast to be imported", node_name);
+        if (ast_name) report_error_ast(parser, LABEL_HINT, NULL, "ast is imported as %s here, so write %s.%s", ast_name, ast_name, node_name);
+        else          report_error_ast(parser, LABEL_HINT, NULL, "Write 'import ast;' at the top of the file");
+        return NULL;
+    }
+    if (is_node) {
+        add_referenced_root(parser, "ast");
+        eat_token(parser);
+        eat_token(parser);
+        Token name_token = peek_next_token(parser);
+        char *node_name = name_token.as_value.value.identifier.name;
         eat_token(parser);
         TypeCode *code = type_alloc(&parser->type_table, sizeof(TypeCode));
+        code->node_name = node_name;
+        code->name_end  = name_token.end;
         code->head.head.kind  = AST_TYPE;
         code->head.head.file  = parser->current_file;
         code->head.head.start = next.start;
         code->head.kind       = TYPE_CODE;
         code->head.size       = 0;
+        if (peek_next_token(parser).type == '<' && strcmp(node_name, "Code") == 0) {   // new
+            report_error_token(parser, LABEL_ERROR, peek_next_token(parser), "ast.Code takes any code, so it has no type");
+            report_error_ast(parser, LABEL_HINT, NULL, "An expression of a type is an ast.Expr<T>, e.g (c: ast.Expr<bool>)");
+            return NULL;
+        }
         if (peek_next_token(parser).type == '<') {
             eat_token(parser);
             code->of = parse_type(parser);
             if (!code->of) return NULL;
             Token close = peek_next_token(parser);
             if (close.type == TOKEN_BITWISE_SHIFT_RIGHT && parser->split_shift_right_token == parser->current_token_index + 1) {
-                parser->split_shift_right_token = 0;   // The second > of Code<List<int>>
+                parser->split_shift_right_token = 0;   // The second > of ast.Expr<List<int>>
                 eat_token(parser);
             } else {
                 expect(parser, close, '>');

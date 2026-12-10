@@ -1,5 +1,7 @@
 // expect-error: 'size' is not a member of 'ast.Expr'
-f :: (c: Code) { x := c.size; }
+import ast;
+
+f :: (c: ast.Code) { x := c.size; }
 
 main :: () {
     f(1);

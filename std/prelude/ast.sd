@@ -1,9 +1,12 @@
 namespace ast;
 
-// The syntax tree of Saad: one struct for each kind of node, for all of the language. A Code parameter c read as a value
-// is the *ast.Code of its argument, e.g
+// The syntax tree of Saad: one struct for each kind of node, for all of the language. A file that imports ast takes code
+// with a parameter of ast.Code, or of a node of an expression, e.g ast.FunctionCall. The parameter c read as a value is
+// the *ast.Code of its argument (or e.g the *ast.FunctionCall), e.g
 //
-//     show :: (c: Code) {
+//     import ast;
+//
+//     show :: (c: ast.Code) {
 //         node := c;   // a *ast.Code
 //         if node.kind == .binary {
 //             print("% % %", node.left.text, node.op.text(), node.right.text);   // node is an *ast.BinaryExpr here
@@ -18,11 +21,11 @@ namespace ast;
 //   * a type expression (TypeExpr) is a type as it is written, e.g *[..]int
 //   * a part (Part) is a piece of one of those, e.g a parameter of a function or a case of a switch
 //
-// Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument.
+// As the type of a parameter, ast.Code and ast.Expr<T> take the code of the argument, and so do ast.Expr<T> and the nodes
+// of expressions, e.g ast.FunctionCall, whose argument must be that node. Elsewhere they are the structs.
 //
-// The compiler doesn't make every node yet: a statement it has no node for is an OtherStatement with its parts, and an
-// expression an Expr of the kind .otherExpr. A member a.b and an index a[i] are still a BinaryExpr, with the op .member
-// and .index
+// The compiler makes the nodes of every expression. It doesn't make every statement and type yet: a statement it has no
+// node for is an OtherStatement with its parts, and a type expression is null, e.g the to of a CastExpr
 
 // The kind of a node, and the struct of a node of that kind. The comment of each is code of that kind
 AstKind :: enum: Code {
@@ -61,8 +64,7 @@ AstKind :: enum: Code {
     },
     statement: Statement {                      // Does something
         declaration: Declaration {              // Names something
-            variable:     VariableDecl,         // x := 1, x: int = 1, x: int or a, b := f()
-            constant:     ConstantDecl,         // Limit :: 10
+            variable:     VariableDecl,         // x := 1, x: int = 1, a, b := f(), or the constant Limit :: 10
             functionDecl: FunctionDecl,         // add :: (a: int, b: int) -> int { ... }, or operator + :: ...
             typeDecl:     TypeDecl,             // Point :: struct { ... }, Byte :: u8 or Meters :: newtype f64
             import:       Import,               // import math;, import math.sin as s; or use fmt;
@@ -88,7 +90,7 @@ AstKind :: enum: Code {
         otherStatement:  OtherStatement,        // a statement the compiler has no node for yet
     },
     typeExpr: TypeExpr {                        // A type as it is written
-        namedType:     NamedType,               // int, User, math.Vector2, List<int> or Code<bool>
+        namedType:     NamedType,               // int, User, math.Vector2, List<int> or ast.Expr<bool>
         pointerType:   PointerType,             // *User
         arrayType:     ArrayType,               // [4]int, []int or [..]int
         optionalType:  OptionalType,            // ?int
@@ -132,8 +134,6 @@ BinaryOperator :: enum {
     shiftLeft,     // <<
     shiftRight,    // >>
     orElse,        // ??
-    member,        // .  of a.b, until it is a MemberExpr
-    index,         // [  of a[i], until it is an IndexExpr
 }
 
 // The operator of a UnaryExpr. The comment of each is how it is written, which op.text() gives
@@ -183,8 +183,6 @@ text :: method (op: BinaryOperator) -> string {
         case .shiftLeft    { return "<<"; }
         case .shiftRight   { return ">>"; }
         case .orElse       { return "??"; }
-        case .member       { return "."; }
-        case .index        { return "["; }
     }
 }
 
@@ -322,8 +320,7 @@ EnumLiteral :: struct {
     enum: *TypeExpr;   // The anonymous enum it is written with, or null
 }
 
-// left op right, e.g a + 1, a == b or a && b. Also a member a.b, with the op .member and the Identifier b on the right,
-// and an index a[i], with the op .index, until those are a MemberExpr and an IndexExpr
+// left op right, e.g a + 1, a == b or a && b
 BinaryExpr :: struct {
     @embed head: Expr;
     op:    BinaryOperator;
@@ -416,6 +413,7 @@ Function :: struct {
     isLambda:      bool;
     isShort:       bool;                // x => expr, whose body is the expression
     isMethod:      bool;                // method (p: *Point), or method in a struct or extend with an implicit self
+    receiverType:  *TypeExpr;           // Of a method: e.g *Point of method (p: *Point), or the type of the struct or extend it is in
     selfIsMutable: bool;                // method *: self can be changed
     isExtern:      bool;                // In an extern block: it has no body
     typeParams:    [..]*TypeParameter;  // e.g T of max :: <T>(a: T, b: T) -> T
@@ -424,7 +422,8 @@ Function :: struct {
     results:       [..]*TypeExpr;       // e.g int and string of -> (int, string). Empty for none
     body:          *Code;               // The Expr of a short lambda, e.g u.age >= minAge, or the Block of a function
     calls:         [..]*FunctionCall;
-    captures:      [..]string;          // The locals of the functions around it that a lambda uses, e.g minAge
+    captures:      [..]*Identifier;     // The locals of the functions around it that a lambda uses, e.g minAge
+    attributes:    [..]*Attribute;      // Written before it, e.g @noOverflowCheck or @compiler.CheckCalls(...)
 }
 
 // Type{names[0]: values[0], ...}, e.g Point{x: 1, y: 2}, {name: u.name} or Point{1, 2}, whose names are empty
@@ -503,47 +502,47 @@ Statement :: struct {
     @embed head: Code;
 }
 
-// A statement that names something: a variable, a constant, a function, a type, ...
+// What a declaration is, in Declaration.flags
+DeclarationFlags :: enumflags {
+    constant,     // Declared with ::, e.g Limit :: 10 or add :: (a: int, b: int) -> int { ... }: it can't be changed
+    typed,        // Written with its type, e.g x: int = 1 or Limit : int : 10
+    global,       // At the top of a file
+    private,      // @private: only seen in its namespace, or its file when it has none
+    static,       // @static: a function of the type, e.g Point.origin(), in a struct or an extend
+    threadLocal,  // @threadLocal: a global that each thread has its own of
+    deprecated,   // @deprecated("use b"): using it gives a warning
+}
+
+// A statement that names something: a variable, a constant, a function, a type, ... It declares names, which are
+// given values, e.g a and b of a, b := f(), whose one value is f(). Some declarations have names without values, e.g
+// x: int, or a value of their own instead, e.g the definition of a TypeDecl
 Declaration :: struct {
     @embed head: Statement;
+    names:      [..]*Identifier;
+    values:     [..]*Expr;
+    flags:      DeclarationFlags;
     attributes: [..]*Attribute;   // e.g @private and @deprecated("use b") before it
     doc:        string;           // The comment on the lines right before it, without the //
-    isPrivate:  bool;             // @private: only seen in its namespace, or its file when it has none
-    isGlobal:   bool;             // At the top of a file
 }
 
-// names: type = values, e.g x := 1, x: int = 1, x: int (its zero value) or a, b := f()
+// names: declared = values, or with the flag constant names :: values, e.g x := 1, x: int = 1, x: int (its zero
+// value), a, b := f() or Limit :: 10
 VariableDecl :: struct {
     @embed head: Declaration;
-    names:       [..]*Identifier;
-    declared:    *TypeExpr;   // e.g int of x: int = 1, or null when it is the type of the value
-    values:      [..]*Expr;   // Empty for x: int
-    threadLocal: bool;        // @threadLocal: each thread has its own
+    declared: *TypeExpr;   // e.g int of x: int = 1, or null when it is the type of the value
 }
 
-// name :: value, or name : type : value, e.g Limit :: 10
-ConstantDecl :: struct {
-    @embed head: Declaration;
-    name:     *Identifier;
-    declared: *TypeExpr;
-    value:    *Expr;
-}
-
-// name :: function, e.g add :: (a: int, b: int) -> int { ... }, area :: method (c: *Circle) -> f64 { ... } or
-// operator + :: (a: Vector2, b: Vector2) -> Vector2 { ... }
+// name :: function, a constant whose value (values[0]) is the Function, e.g add :: (a: int, b: int) -> int { ... },
+// area :: method (c: *Circle) -> f64 { ... } or operator + :: (a: Vector2, b: Vector2) -> Vector2 { ... }
 FunctionDecl :: struct {
     @embed head: Declaration;
-    name:     *Identifier;
-    function: *Function;
     operator: string;    // e.g + of an operator +, else empty
-    isStatic: bool;      // @static: a function of the type, e.g Point.origin(), in a struct or an extend
 }
 
-// name :: definition, e.g Point :: struct { ... }, Shape :: union { ... }, Status :: enum { ... }, Byte :: u8 or
-// Meters :: newtype f64
+// name :: definition, a constant that is a type, e.g Point :: struct { ... }, Shape :: union { ... }, Byte :: u8 or
+// Meters :: newtype f64. It has the name, and no values
 TypeDecl :: struct {
     @embed head: Declaration;
-    name:       *Identifier;
     definition: *TypeExpr;
     isAlias:    bool;    // Another name of the type, e.g Byte :: u8, which is the same type
     isNewtype:  bool;    // newtype: a type of its own, made of the type
@@ -727,7 +726,7 @@ TypeExpr :: struct {
     resolved: *Type;   // The type it is, once it is known, or null
 }
 
-// name<args>, e.g int, User, math.Vector2, List<int>, Map<string, int> or Code<bool>
+// name<args>, e.g int, User, math.Vector2, List<int>, Map<string, int> or ast.Expr<bool>
 NamedType :: struct {
     @embed head: TypeExpr;
     name: string;            // With its namespace as written, e.g math.Vector2
@@ -830,7 +829,7 @@ Parameter :: struct {
     declared:   *TypeExpr;          // null for a parameter of a short lambda, e.g x of x => x * 2
     default:    *Expr;              // The value when the argument isn't given, or null
     isVariadic: bool;               // ...T: any number of arguments, as a slice
-    isCode:     bool;               // Code or Code<T>: it takes the code of its argument
+    isCode:     bool;               // ast.Code, ast.Expr<T> or e.g ast.FunctionCall: it takes the code of its argument
     attributes: [..]*Attribute;
 }
 
@@ -885,11 +884,24 @@ Attribute :: struct {
     names: [..]string;   // The name of each argument, or empty
 }
 
-// The functions that the compiler makes the nodes with
+// The functions that the compiler makes the nodes with, for the value of a Code parameter. Each one makes the node the
+// parent of its parts
 astNode :: <T>(kind: AstKind, text: string) -> *T {
     node := new(T);
     node.kind = kind;
     node.text = text;
+    return node;
+}
+
+// Makes the node the parent of the part, which can be null
+astAdopt :: (parent: *Code, part: *Code) {
+    if part != null { part.parent = parent; }
+}
+
+// Gives a node where it is written
+astAt :: (node: *Expr, startLine: int, startColumn: int, startIndex: int, endLine: int, endColumn: int, endIndex: int) -> *Expr {
+    node.location.start = Position{startLine, startColumn, startIndex};
+    node.location.end   = Position{endLine, endColumn, endIndex};
     return node;
 }
 
@@ -900,17 +912,45 @@ astIdentifier :: (text: string, name: string) -> *Expr {
     return node;
 }
 
-// A literal of the kind, e.g .int of 1. Its value isn't set yet
-astLiteral :: (text: string, kind: AstKind) -> *Expr {
-    switch kind {
-        case .int       { return astNode<IntLiteral>(kind, text); }
-        case .float     { return astNode<FloatLiteral>(kind, text); }
-        case .string    { return astNode<StringLiteral>(kind, text); }
-        case .bool      { return astNode<BoolLiteral>(kind, text); }
-        case .enumValue { return astNode<EnumLiteral>(kind, text); }
-        case .literal   { return astNode<Literal>(kind, text); }   // null
-        else            { return astNode<Expr>(.otherExpr, text); }
-    }
+astInt :: (text: string, value: u64, base: int) -> *Expr {
+    node := astNode<IntLiteral>(.int, text);
+    node.value = value;
+    node.base  = base;
+    return node;
+}
+
+astFloat :: (text: string, value: f64) -> *Expr {
+    node := astNode<FloatLiteral>(.float, text);
+    node.value = value;
+    return node;
+}
+
+astString :: (text: string, value: string) -> *Expr {
+    node := astNode<StringLiteral>(.string, text);
+    node.value = value;
+    return node;
+}
+
+astChar :: (text: string, value: u8) -> *Expr {
+    node := astNode<CharLiteral>(.char, text);
+    node.value = value;
+    return node;
+}
+
+astBool :: (text: string, value: bool) -> *Expr {
+    node := astNode<BoolLiteral>(.bool, text);
+    node.value = value;
+    return node;
+}
+
+astNull :: (text: string) -> *Expr {
+    return astNode<Literal>(.null, text);
+}
+
+astEnumValue :: (text: string, name: string) -> *Expr {
+    node := astNode<EnumLiteral>(.enumValue, text);
+    node.name = name;
+    return node;
 }
 
 astBinary :: (text: string, op: BinaryOperator, left: *Expr, right: *Expr) -> *Expr {
@@ -918,6 +958,8 @@ astBinary :: (text: string, op: BinaryOperator, left: *Expr, right: *Expr) -> *E
     node.op    = op;
     node.left  = left;
     node.right = right;
+    astAdopt(node, left);
+    astAdopt(node, right);
     return node;
 }
 
@@ -925,24 +967,162 @@ astUnary :: (text: string, op: UnaryOperator, operand: *Expr) -> *Expr {
     node := astNode<UnaryExpr>(.unary, text);
     node.op      = op;
     node.operand = operand;
+    astAdopt(node, operand);
     return node;
 }
 
-astCall :: (text: string, callee: *Expr, variadic: string) -> *Expr {
+astMember :: (text: string, object: *Expr, name: string, optional: bool) -> *Expr {
+    node := astNode<MemberExpr>(.member, text);
+    node.object   = object;
+    node.name     = name;
+    node.optional = optional;
+    astAdopt(node, object);
+    return node;
+}
+
+astIndex :: (text: string, object: *Expr, index: *Expr) -> *Expr {
+    node := astNode<IndexExpr>(.index, text);
+    node.object = object;
+    node.index  = index;
+    astAdopt(node, object);
+    astAdopt(node, index);
+    return node;
+}
+
+astCall :: (text: string, callee: *Expr, variadic: string, isMethodCall: bool, throws: bool) -> *Expr {
     node := astNode<FunctionCall>(.call, text);
-    node.callee   = callee;
-    node.variadic = variadic;
+    node.callee       = callee;
+    node.variadic     = variadic;
+    node.isMethodCall = isMethodCall;
+    node.throws       = throws;
+    astAdopt(node, callee);
     return node;
 }
 
-astArgument :: (call: *Expr, arg: *Expr, name: string) -> *Expr {
+astArgument :: (call: *Expr, arg: *Expr, name: string, named: bool) -> *Expr {
     if call.kind == .call {
         call.args.add(arg);
         call.names.add(name);
+        call.named.add(named);
+        astAdopt(call, arg);
     }
     return call;
 }
 
+astCast :: (text: string, value: *Expr, withOk: bool) -> *Expr {
+    node := astNode<CastExpr>(.cast, text);
+    node.value  = value;
+    node.withOk = withOk;
+    astAdopt(node, value);
+    return node;
+}
+
+astRange :: (text: string, start: *Expr, end: *Expr, inclusive: bool) -> *Expr {
+    node := astNode<RangeExpr>(.range, text);
+    node.start     = start;
+    node.end       = end;
+    node.inclusive = inclusive;
+    astAdopt(node, start);
+    astAdopt(node, end);
+    return node;
+}
+
+astIfExpr :: (text: string, condition: *Expr, whenTrue: *Expr, whenFalse: *Expr) -> *Expr {
+    node := astNode<IfExpr>(.ifExpr, text);
+    node.condition = condition;
+    node.then      = whenTrue;
+    node.else      = whenFalse;
+    astAdopt(node, condition);
+    astAdopt(node, whenTrue);
+    astAdopt(node, whenFalse);
+    return node;
+}
+
+astSwitchExpr :: (text: string, subject: *Expr, isExhaustive: bool) -> *Expr {
+    node := astNode<SwitchExpr>(.switchExpr, text);
+    node.subject      = subject;
+    node.isExhaustive = isExhaustive;
+    astAdopt(node, subject);
+    return node;
+}
+
+// Adds an arm to a switch expression, e.g case 1 => "one";, with its value. Its values are added with astArmValue
+astArm :: (node: *Expr, text: string, isElse: bool, value: *Expr) -> *Expr {
+    if node.kind == .switchExpr {
+        arm := astNode<SwitchArm>(.switchArm, text);
+        arm.isElse = isElse;
+        arm.value  = value;
+        arm.parent = node;
+        astAdopt(arm, value);
+        node.arms.add(arm);
+    }
+    return node;
+}
+
+// Adds a value to the last arm of a switch expression, e.g the 1 of case 1 => "one";
+astArmValue :: (node: *Expr, value: *Expr) -> *Expr {
+    if node.kind == .switchExpr && node.arms.count > 0 {
+        arm := node.arms[node.arms.count - 1];
+        arm.values.add(value);
+        astAdopt(arm, value);
+    }
+    return node;
+}
+
+astArrayLiteral :: (text: string) -> *Expr {
+    return astNode<ArrayLiteral>(.arrayLiteral, text);
+}
+
+astMapLiteral :: (text: string) -> *Expr {
+    return astNode<MapLiteral>(.mapLiteral, text);
+}
+
+// Adds a value to an array literal, or a key and its value to a map literal
+astElement :: (node: *Expr, key: *Expr, value: *Expr) -> *Expr {
+    if node.kind == .arrayLiteral {
+        node.elements.add(value);
+    } else if node.kind == .mapLiteral {
+        node.keys.add(key);
+        node.values.add(value);
+        astAdopt(node, key);
+    }
+    astAdopt(node, value);
+    return node;
+}
+
+astStructLiteral :: (text: string) -> *Expr {
+    return astNode<StructLiteral>(.structLiteral, text);
+}
+
+astSizeof :: (text: string) -> *Expr {
+    return astNode<SizeofExpr>(.sizeof, text);
+}
+
+astTypeValue :: (text: string) -> *Expr {
+    return astNode<TypeValue>(.typeValue, text);
+}
+
+astDefault :: (text: string) -> *Expr {
+    return astNode<DefaultExpr>(.default, text);
+}
+
+astEval :: (text: string, value: *Expr) -> *Expr {
+    node := astNode<EvalExpr>(.eval, text);
+    node.value = value;
+    astAdopt(node, value);
+    return node;
+}
+
+astInsert :: (text: string, code: *Expr, inserted: *Expr) -> *Expr {
+    node := astNode<InsertExpr>(.insertExpr, text);
+    node.code     = code;
+    node.inserted = inserted;
+    astAdopt(node, code);
+    astAdopt(node, inserted);
+    return node;
+}
+
+// An expression the compiler has no node for
 astExpr :: (text: string) -> *Expr {
     return astNode<Expr>(.otherExpr, text);
 }
@@ -966,8 +1146,8 @@ astTreeParameter :: (index: int, name: string) -> *Expr {
     return node;
 }
 
-astTreeMember :: (left: *Expr, name: string) -> *Expr {
-    return astBinary("", .member, left, astIdentifier(name, name));
+astTreeMember :: (object: *Expr, name: string) -> *Expr {
+    return astMember("", object, name, false);
 }
 
 // A part that doesn't use the parameters: f computes it
@@ -1007,11 +1187,10 @@ astTreeBinary :: (op: BinaryOperator, left: *Expr, right: *Expr) -> *Expr {
     return astBinary("", op, left, right);
 }
 
-// left.name(...), or name(...) when left is null
-astTreeCall :: (left: *Expr, name: string) -> *Expr {
-    callee := astIdentifier(name, name);
-    if left != null { callee = astBinary("", .member, left, callee); }
-    return astCall("", callee, "");
+// object.name(...), or name(...) when object is null
+astTreeCall :: (object: *Expr, name: string) -> *Expr {
+    if object == null { return astCall("", astIdentifier(name, name), "", false, false); }
+    return astCall("", astMember("", object, name, false), "", true, false);
 }
 
 // Adds an argument to a call, or a member to a struct literal
@@ -1020,9 +1199,10 @@ astTreeArgument :: (node: *Expr, name: string, value: *Expr) -> *Expr {
         literal := node;
         literal.names.add(name);
         literal.values.add(value);
+        astAdopt(node, value);
         return node;
     }
-    return astArgument(node, value, name);
+    return astArgument(node, value, name, false);
 }
 
 astTreeObject :: () -> *Expr {
@@ -1032,8 +1212,10 @@ astTreeObject :: () -> *Expr {
 astTreeLambda :: (param: string, body: *Expr) -> *Expr {
     node := astNode<Function>(.function, "");
     node.isLambda = true;
+    node.isShort  = true;
     node.paramNames.add(param);
     node.body = body;
+    astAdopt(node, body);
     return node;
 }
 

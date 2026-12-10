@@ -7,7 +7,7 @@ namespace dbms;
 //     n, err3     := db.users.where(u => u.role == .admin).count();
 //     rows, err4  := db.users.where(u => u.age >= 18).select(u => {name: u.name, nextYear: u.age + 1}).all();
 //
-// The lambdas are code (Code<(T) -> bool>), whose trees (std/prelude/ast.sd) are made into SQL when the query runs. The values they use,
+// The lambdas are code (ast.Expr<(T) -> bool>), whose trees (std/prelude/ast.sd) are made into SQL when the query runs. The values they use,
 // like minAge, are sent as parameters ($1, $2, ...). Nothing is sent before all, first, count or exists. Their errors
 // are of the kinds dbms.DatabaseError and dbms.QueryError (a lambda that can't be SQL): taken, they are values, and not
 // taken, e.g 'adults := db.users.where(...).all();', they are thrown
@@ -27,6 +27,7 @@ namespace dbms;
 // struct { title: string; email: string; }. The join is a LEFT JOIN: a post without an author gives the defaults
 import fmt;
 import time;
+import ast;
 
 // A query of the rows of a table. The methods that add to it give a new query, so a query can be the start of others
 Query :: struct <T> {
@@ -41,17 +42,17 @@ Query :: struct <T> {
     failure:    string;         // A mistake in making the query, given by all, first, count and exists
 
     // Only the rows that the condition is true for. More conditions are joined with AND
-    where :: (condition: Code<(T) -> bool>) -> Query<T> {
+    where :: (condition: ast.Expr<(T) -> bool>) -> Query<T> {
         return self.whereTree(condition);
     }
 
     // Sorted by the value, from the smallest. A second orderBy sorts the rows that the first one finds equal
-    orderBy :: <K> (by: Code<(T) -> K>) -> Query<T> {
+    orderBy :: <K> (by: ast.Expr<(T) -> K>) -> Query<T> {
         return self.orderTree(by, false);
     }
 
     // Sorted by the value, from the largest
-    orderByDescending :: <K> (by: Code<(T) -> K>) -> Query<T> {
+    orderByDescending :: <K> (by: ast.Expr<(T) -> K>) -> Query<T> {
         return self.orderTree(by, true);
     }
 
@@ -88,7 +89,7 @@ Query :: struct <T> {
     // Rows of only some columns, or values made of them, e.g u => {name: u.name, nextYear: u.age + 1}, which gives a
     // [..]struct { name: string; nextYear: int; }, u => Summary{name: u.name, ...}, which gives a [..]Summary, or
     // u => u.name, which gives a [..]string. They aren't tracked. A field of a struct that isn't given keeps its default
-    select :: <U> (f: Code<(T) -> U>) -> Query<U> {
+    select :: <U> (f: ast.Expr<(T) -> U>) -> Query<U> {
         return self.selectTree<U>(f);
     }
 
@@ -183,22 +184,22 @@ Query :: struct <T> {
     }
 
     // The sum of a value of the rows, e.g db.posts.sum(p => p.views). 0 when there are no rows
-    sum :: <K> (f: Code<(T) -> K>) -> (K, error) {
+    sum :: <K> (f: ast.Expr<(T) -> K>) -> (K, error) {
         return self.sumTree<K>(f);
     }
 
     // The smallest of a value of the rows, e.g db.posts.min(p => p.createdAt). The zero value when there are no rows
-    min :: <K> (f: Code<(T) -> K>) -> (K, error) {
+    min :: <K> (f: ast.Expr<(T) -> K>) -> (K, error) {
         return self.aggregate<K, K>("min(\"value\")", f);
     }
 
     // The largest of a value of the rows. The zero value when there are no rows
-    max :: <K> (f: Code<(T) -> K>) -> (K, error) {
+    max :: <K> (f: ast.Expr<(T) -> K>) -> (K, error) {
         return self.aggregate<K, K>("max(\"value\")", f);
     }
 
     // The average of a value of the rows, e.g db.posts.average(p => p.views). 0 when there are no rows
-    average :: <K> (f: Code<(T) -> K>) -> (f64, error) {
+    average :: <K> (f: ast.Expr<(T) -> K>) -> (f64, error) {
         return self.averageTree<K>(f);
     }
 
@@ -426,8 +427,14 @@ SqlWriter :: struct {
                 self.write(node.operand);
                 self.sb.addChar(')');
             }
+            case .member {
+                self.writeMember(node);
+            }
             case .binary {
-                if isMember(node) { self.writeMember(node); } else { self.writeBinary(node); }
+                self.writeBinary(node);
+            }
+            case .index {
+                self.fail(fmt.sprint("An index, e.g %, can't be made into SQL", node.text));
             }
             case .call {
                 self.writeCall(node);
@@ -726,11 +733,6 @@ SqlWriter :: struct {
             self.sb.addChar(')');
             return;
         }
-        if node.op == .index {
-            self.fail(fmt.sprint("An index, e.g %, can't be made into SQL", node.text));
-            return;
-        }
-
         op := node.op.text();
         switch node.op {
             case .equal    { op = "="; }
@@ -849,21 +851,21 @@ nameOf :: (node: *ast.Code) -> string {
     return "";
 }
 
-// A member, e.g u.age, which is a BinaryExpr with the op .member
+// A member, e.g u.age
 @private
 isMember :: (node: *ast.Code) -> bool {
-    return node != null && node.kind == .binary && node.op == .member;
+    return node != null && node.kind == .member;
 }
 
 @private
 memberLeft :: (node: *ast.Code) -> *ast.Code {
-    if node.kind == .binary { return node.left; }
+    if node.kind == .member { return node.object; }
     return null;
 }
 
 @private
 memberName :: (node: *ast.Code) -> string {
-    if node.kind == .binary { return nameOf(node.right); }
+    if node.kind == .member { return node.name; }
     return "";
 }
 

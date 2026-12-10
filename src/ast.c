@@ -205,10 +205,11 @@ char *type_to_str(Type *type) {
     }
     case TYPE_NAME:      return type->name;
     case TYPE_CODE: {
-        Type *of = ((TypeCode *)type)->of;
-        if (of == NULL) return "Code";
+        TypeCode *code = (TypeCode *)type;
+        const char *name = code->node_name ? code->node_name : "Code";
         StringBuilder sb = sb_init(16);
-        sb_append(&sb, "Code<%s>", type_to_str(of));
+        sb_append(&sb, "%s%s", code->node_name ? "ast." : "", name);   // e.g ast.FunctionCall
+        if (code->of) sb_append(&sb, "<%s>", type_to_str(code->of));
         return sb.buffer;
     }
     case TYPE_FROM_VALUE: return ((TypeFromValue *)type)->resolved ? type_to_str(((TypeFromValue *)type)->resolved) : ((TypeFromValue *)type)->of ? "typeof(...)" : "eval ...";

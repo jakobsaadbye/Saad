@@ -1,5 +1,7 @@
 // expect-error: The values of compiler.warning are known while compiling
-check :: (c: Code<int>) -> int {
+import ast;
+
+check :: (c: ast.Expr<int>) -> int {
     limit := 3;
     compiler.warning(c, "over %", limit);
     return insertcode c;

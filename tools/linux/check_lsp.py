@@ -350,7 +350,7 @@ def main():
     items = complete_at("    cs: []Circle = [{radius: 1.0}, {|")
     check([i["label"] for i in items] == ["radius"], f"the fields of an inferred struct literal: {[i['label'] for i in items]}")
     labels = [item["label"] for item in complete_at("    e := |")]
-    check("exprMember" not in labels and "Expr" in labels, f"the functions that build expression trees aren't offered: {labels[:40]}")
+    check("astInt" not in labels and "Expr" not in labels and "Circle" in labels, f"ast is only offered as ast.Expr, as it is imported: {labels[:40]}")
 
     print("semanticTokens")
     client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 21}, "contentChanges": [{"text": text}]})

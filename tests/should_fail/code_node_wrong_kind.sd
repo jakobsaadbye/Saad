@@ -1,0 +1,9 @@
+// expect-error: 'call' of 'calleeOf' takes the code of an ast.FunctionCall, but this is a binary
+import ast;
+
+calleeOf :: (call: ast.FunctionCall) -> string { return call.callee.text; }
+
+main :: () {
+    n := 3;
+    calleeOf(n + 1);
+}

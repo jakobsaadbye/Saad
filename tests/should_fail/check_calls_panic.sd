@@ -1,5 +1,7 @@
 // A check that panics fails the call, with the message of the panic
 // expect-error: The check of 'f' threw an error: the check gave up
+import ast;
+
 
 giveUp :: (call: *ast.FunctionCall) {
     if call.args.count > 0 { panic("the check gave up"); }

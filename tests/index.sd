@@ -2,7 +2,7 @@
 // or a use of one
 
 import fmt;
-import geometry;
+import geometry; import ast;
 use game.physics;
 
 // A shape with a size
@@ -72,7 +72,7 @@ main :: () {
 }
 
 // A lambda given as code, whose tree can be read
-matching :: (f: Code<(Circle) -> bool>) -> int {
+matching :: (f: ast.Expr<(Circle) -> bool>) -> int {
     return (f as *ast.Function).paramNames.count as int;
 }
 

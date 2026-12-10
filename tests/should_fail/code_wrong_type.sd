@@ -1,5 +1,7 @@
 // expect-error: Expected int, but this is string
-f :: (c: Code<int>) -> int { return insertcode c; }
+import ast;
+
+f :: (c: ast.Expr<int>) -> int { return insertcode c; }
 
 main :: () {
     x := f("text");

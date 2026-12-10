@@ -1,6 +1,7 @@
 // A short lambda given for a Code<F> is a closure, and its tree (std/prelude/ast.sd) can be read, e.g for a query to make
 // SQL of. A part without the parameters is an ast.Value, whose value() computes it, with the variables around the lambda
 use fmt;
+import ast;
 
 Role :: enum { guest, admin }
 
@@ -25,9 +26,12 @@ show :: (node: *ast.Code) -> string {
             u := node;
             return sprint("%(%)", u.op.text(), show(u.operand));
         }
+        case .member {
+            m := node;
+            return sprint("%.%", show(m.object), m.name);
+        }
         case .binary {
             b := node;
-            if b.op == .member { return sprint("%.%", show(b.left), show(b.right)); }
             return sprint("(% % %)", show(b.left), b.op.text(), show(b.right));
         }
         case .call {
@@ -71,15 +75,15 @@ bodyOf :: (c: *ast.Code) -> *ast.Code {
 // gives a value and an error
 Pet :: struct { name: string; age: int; }
 Pets :: struct {
-    where :: (f: Code<(Pet) -> bool>) -> Pets { return *self; }
+    where :: (f: ast.Expr<(Pet) -> bool>) -> Pets { return *self; }
     count :: () -> (int, string) { return 0, ""; }
 }
 Owner :: struct {
     name: string;
     pets :: () -> Pets { p: Pets; return p; }
 }
-owners :: (f: Code<(Owner) -> bool>) -> string { return show(bodyOf(f)); }
-ownerRows :: <U>(f: Code<(Owner) -> U>) -> string { return show(bodyOf(f)); }
+owners :: (f: ast.Expr<(Owner) -> bool>) -> string { return show(bodyOf(f)); }
+ownerRows :: <U>(f: ast.Expr<(Owner) -> U>) -> string { return show(bodyOf(f)); }
 
 // A struct of its own for the rows
 PetCount :: struct {
@@ -90,18 +94,18 @@ PetCount :: struct {
     describe :: () -> string { return self.name; }
 }
 
-where :: (f: Code<(User) -> bool>) -> string { return show(bodyOf(f)); }
+where :: (f: ast.Expr<(User) -> bool>) -> string { return show(bodyOf(f)); }
 
 // Generic, like a query of rows of T: T comes from the receiver, U from the lambda
 Query :: struct <T> {
     table: string;
 
-    filter :: (f: Code<(T) -> bool>) -> string { return show(bodyOf(f)); }
-    pick :: <U>(f: Code<(T) -> U>) -> string { return sprint("% : %", show(bodyOf(f)), typeInfo<U>().name); }
+    filter :: (f: ast.Expr<(T) -> bool>) -> string { return show(bodyOf(f)); }
+    pick :: <U>(f: ast.Expr<(T) -> U>) -> string { return sprint("% : %", show(bodyOf(f)), typeInfo<U>().name); }
 }
 
 // The lambda runs too, with the variables around it
-run :: (f: Code<(User) -> bool>, u: User) -> bool {
+run :: (f: ast.Expr<(User) -> bool>, u: User) -> bool {
     test := insertcode f;
     return test(u);
 }

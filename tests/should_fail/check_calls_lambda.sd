@@ -1,5 +1,7 @@
 // The check of a CheckCalls is a function with a name, not a lambda, like each function in an attribute of the compiler
 // expect-error: A function in an attribute is a function declared with ::
+import ast;
+
 
 @compiler.CheckCalls((call: *ast.FunctionCall) {})
 f :: (a: int) {}

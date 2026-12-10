@@ -486,7 +486,7 @@ typedef struct AstFunctionDefn {
     bool            has_code_params;     // A parameter is of type Code: the function is copied and put in where it is called
     bool            is_enum_constant;    // A constant of extend enum E, e.g count :: E.type.values.count: a function of E that runs
                                          // while compiling, once for each enum, and E.count is its value
-    bool            is_code_lambda;      // A short lambda given for a Code<F>: a closure, whose tree is read too, e.g by dbms. A call in it
+    bool            is_code_lambda;      // A short lambda given for an ast.Expr<F>: a closure, whose tree is read too, e.g by dbms. A call in it
                                          // that gives a value and an error is its value, e.g p.author() of p => p.author().name
     bool            runs_only_as_tree;   // ... which uses a call that gives a value and an error as its value, e.g p.author().name,
                                          // so it can only be read as a tree, e.g by dbms, and not run with insertcode
@@ -909,7 +909,7 @@ typedef enum TypeKind {
     TYPE_ANY,
     TYPE_GENERIC_INSTANCE, // Like TYPE_NAME, but with type arguments e.g List<int>. Is replaced by the instantiated struct in the typing phase
     TYPE_FROM_VALUE,       // eval expr or typeof(expr) where a type is written. Is replaced by that type in the typing phase
-    TYPE_CODE,             // Code or Code<T>: a parameter that takes the code of its argument instead of its value, see TypeCode
+    TYPE_CODE,             // ast.Code, ast.Expr<T> or e.g ast.FunctionCall: a parameter that takes the code of its argument instead of its value, see TypeCode
 } TypeKind;
 
 typedef enum TypeFlags {
@@ -970,12 +970,17 @@ typedef struct TypePrimitive {
 extern TypePrimitive primitive_types[PRIMITIVE_COUNT]; // Defined in ast.c
 Type *primitive_type(PrimitiveKind kind);              // Defined in ast.c
 
-// Code<T> or Code: the type of a parameter that takes the code of its argument, not its value. The function is put in
+// ast.Code, ast.Expr<T> or a node of an expression, e.g ast.FunctionCall: the type of a parameter that takes the code
+// of its argument, not its value. The function is put in
 // where it is called, and 'insertcode c' puts the code there, so it runs as often as the function wants, with the names
 // of where it was written. c.text is its text and c.type its type. See docs/compile_time.md
 typedef struct TypeCode {
     Type  head;
-    Type *of;   // T of Code<T>: the argument is checked as a T. NULL for Code: any expression
+    Type *of;                   // T of ast.Expr<T>: the argument is checked as a T. NULL: of any type
+    char *node_name;            // FunctionCall of ast.FunctionCall, or Expr of ast.Expr<T>: the node the code must be. NULL for Code
+    struct TypeStruct *node;    // Its struct in std/prelude/ast.sd, once resolved: the parameter is a pointer to one as a value
+    Pos   name_end;             // The end of ast.FunctionCall, before a <T>, for the index
+    bool  is_resolved;          // Its node is resolved, which is NULL for ast.Code
 } TypeCode;
 
 typedef struct TypePointer {
