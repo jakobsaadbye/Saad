@@ -1,0 +1,7 @@
+// expect-error: Expected bool, but this is int
+holds :: (e: ast.Expr<bool>) -> bool { return insertcode e; }
+
+main :: () {
+    n := 3;
+    holds(n);
+}

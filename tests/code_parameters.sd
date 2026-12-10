@@ -177,6 +177,23 @@ shapeOf :: (c: Code) -> string {
     return shape(c);
 }
 
+// A parameter of a node of ast takes that code: a call, whose members are read without a check of its kind
+calleeOf :: (call: ast.FunctionCall) -> string {
+    return fmt.sprint("% of %", call.callee.text, call.args.count);
+}
+
+// ast.Expr<T> is Code<T>: an expression of type T, whose value is an *ast.Expr
+holds :: (e: ast.Expr<bool>) -> string {
+    if insertcode e { return "holds"; }
+    if e.kind == .binary { return fmt.sprint("% % %", e.left.text, e.op.text(), e.right.text); }
+    return e.text;
+}
+
+// Any literal, e.g 1 or "a", as an *ast.Literal
+literalType :: (l: ast.Literal) -> string {
+    return l.type.name;
+}
+
 // The fields of the nodes of the kinds of literals, casts, ranges and if expressions, and where a node is
 detailsOf :: (c: Code) -> string {
     node: *ast.Code = c;
@@ -236,6 +253,11 @@ main :: () {
     assert(shapeOf(!(xs[0] > 1) && c.n == 10) == "(!(xs[lit(0)] > lit(1)) && (c.n == lit(10)))");
     assert(shapeOf(log.add(fmt.sprint("%", -n))) == "call(log.add, call(sprint, lit(\"%\"), -n))");
     assert(shapeOf(Counter{n: 1}) == "{ n: lit(1) }");
+    assert(calleeOf(fmt.sprint("%", n)) == "fmt.sprint of 2");
+    assert(holds(n == n) == "holds");
+    assert(holds(n > 100) == "n > 100");
+    assert(literalType("a") == "string");
+    assert(literalType(1) == "int");
     assert(detailsOf(0xFF) == "int 255 base 16 @22:26-true");
     assert(detailsOf(2.5) == "float 2.500000");
     assert(detailsOf("a\tb") == "string 3 long");

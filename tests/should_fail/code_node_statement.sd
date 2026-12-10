@@ -1,0 +1,6 @@
+// expect-error: but ast.Statement isn't one
+run :: (s: ast.Statement) {}
+
+main :: () {
+    run(1);
+}

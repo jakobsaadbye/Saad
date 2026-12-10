@@ -975,7 +975,9 @@ Type *primitive_type(PrimitiveKind kind);              // Defined in ast.c
 // of where it was written. c.text is its text and c.type its type. See docs/compile_time.md
 typedef struct TypeCode {
     Type  head;
-    Type *of;   // T of Code<T>: the argument is checked as a T. NULL for Code: any expression
+    Type *of;                   // T of Code<T>: the argument is checked as a T. NULL for Code: any expression
+    char *node_name;            // FunctionCall of ast.FunctionCall, or Expr of ast.Expr<T>: the node the code must be. NULL for Code
+    struct TypeStruct *node;    // Its struct in std/prelude/ast.sd, once resolved: the parameter is a pointer to one as a value
 } TypeCode;
 
 typedef struct TypePointer {

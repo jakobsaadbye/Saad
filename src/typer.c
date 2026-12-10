@@ -178,6 +178,9 @@ static void pop_narrowings(Typer *typer, int count);
 static AstExpr *tree_null(Typer *typer, Ast *at);
 static AstExpr *kind_holder_variable(AstExpr *left);
 static Type *ast_type(Typer *typer, char *name, Ast *at);
+static bool embeds_first(struct TypeStruct *outer, struct TypeStruct *inner);
+static Type *code_value_type(Typer *typer, Type *type, Ast *at);
+static bool code_is_node(Typer *typer, AstExpr *value, AstIdentifier *param, const char *function);
 static Type *narrowed_type(Typer *typer, AstIdentifier *variable);
 static bool in_enum_group(AstEnumerator *etor, AstEnumerator *group);
 static bool check_enum_groups(Typer *typer, AstEnum *ast_enum);
@@ -2827,6 +2830,29 @@ static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type);
 static bool is_descriptor_pointer(Typer *typer, Type *type);
 static AstExpr *make_type_value(Typer *typer, Type *type, Ast *site);
 
+// The node of ast of a parameter of ast.FunctionCall or ast.Expr<T>, which must be an expression. True for Code
+static bool resolve_code_node(Typer *typer, TypeCode *code) {
+    if (!code->node_name || code->node) return true;
+    Type *type = (Type *)code;
+    if (typer->parser->ast_file == NULL) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "Compiler Error: std/prelude/ast.sd isn't in the prelude");
+        return false;
+    }
+    Type *node = ast_type(typer, code->node_name, (Ast *)type);
+    if (!node) return false;
+    Type *code_type = ast_type(typer, "Code", (Ast *)type), *expr_type = ast_type(typer, "Expr", (Ast *)type);
+    if (!code_type || !expr_type) return false;
+    bool is_node = node->kind == TYPE_STRUCT && embeds_first((TypeStruct *)node, (TypeStruct *)code_type);
+    if (!is_node || !embeds_first((TypeStruct *)node, (TypeStruct *)expr_type)) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "A parameter of ast takes the code of an expression, e.g ast.Expr<bool> or ast.FunctionCall, but ast.%s isn't one", code->node_name);
+        if (is_node) report_error_ast(typer->parser, LABEL_HINT, NULL, "Statements and other code can't be given yet");
+        else         report_error_ast(typer->parser, LABEL_HINT, NULL, "Take a pointer to it, e.g *ast.%s", code->node_name);
+        return false;
+    }
+    code->node = (TypeStruct *)node;
+    return true;
+}
+
 Type *resolve_type(Typer *typer, Type *type) {
     if (is_primitive_type(type->kind)) {
         return type;
@@ -2835,6 +2861,7 @@ Type *resolve_type(Typer *typer, Type *type) {
     if (type->kind == TYPE_FROM_VALUE) return resolve_type_from_value(typer, (TypeFromValue *)type);
     if (type->kind == TYPE_CODE) {   // Code<T>: T is resolved
         TypeCode *code = (TypeCode *)type;
+        if (!resolve_code_node(typer, code)) return NULL;
         if (code->of) {
             Type *of = resolve_type(typer, code->of);
             if (!of) return NULL;
@@ -7562,6 +7589,7 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
         if (is_code && is_unchecked_short_lambda(value)) ((AstFunctionDefn *)value)->is_code_lambda = true;   // Its tree is read
         Type *type = check_expression(typer, value, ctx);
         if (!type) return NULL;
+        if (is_code && !code_is_node(typer, value, param, name)) return NULL;
         if (index >= 0 && bound[index] == NULL) {
             if (is_untyped_type(type)) type = solidify_untyped_expr(value, type);
             bound[index] = type;
@@ -8316,10 +8344,35 @@ static Type *check_code_part_value(Typer *typer, AstExpr *read, AstExpr *part, A
     return type;
 }
 
-// A Code parameter read as a value: the *ast.Code of its code
+// The pointer to the node that a Code parameter is as a value: *ast.Code, or e.g *ast.FunctionCall of ast.FunctionCall
+static Type *code_value_type(Typer *typer, Type *type, Ast *at) {
+    TypeCode *code = (TypeCode *)type;
+    if (code->node) return pointer_to(typer, (Type *)code->node);
+    Type *node = ast_type(typer, "Code", at);
+    return node ? pointer_to(typer, node) : NULL;
+}
+
+// A Code parameter read as a value: the *ast.Code of its code, or the pointer to the node it takes, e.g *ast.FunctionCall
 static Type *check_code_value(Typer *typer, AstLiteral *literal, AstIdentifier *param) {
     // Narrowed by a check of its kind, e.g an *ast.Function after c.kind == .function
-    return check_code_part_value(typer, (AstExpr *)literal, param->code, param, narrowed_type(typer, param));
+    Type *as_type = narrowed_type(typer, param);
+    if (!as_type && ((TypeCode *)param->type)->node) as_type = code_value_type(typer, param->type, (Ast *)literal);
+    return check_code_part_value(typer, (AstExpr *)literal, param->code, param, as_type);
+}
+
+// The code given to a parameter that takes a node of ast, e.g ast.FunctionCall, must be that node: a call
+static bool code_is_node(Typer *typer, AstExpr *value, AstIdentifier *param, const char *function) {
+    TypeCode *code = (TypeCode *)param->type;
+    if (param->type->kind != TYPE_CODE || !code->node_name) return true;
+    if (!resolve_code_node(typer, code)) return false;
+    int kind = tree_kind_of(code_unwrap(value));
+    Type *node = ast_type(typer, (char *)tree_struct_names[kind], (Ast *)value);
+    if (node && node->kind == TYPE_STRUCT && embeds_first((TypeStruct *)node, code->node)) return true;
+    const char *kind_name = tree_kind_names[kind];
+    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)value, "'%s' of '%s' takes the code of an ast.%s, but this is %s %s",
+                     param->name, function, code->node_name, strchr("aeiou", kind_name[0]) ? "an" : "a", kind_name);
+    report_error_ast(typer->parser, LABEL_NOTE, (Ast *)param, "Here is '%s'", param->name);
+    return false;
 }
 
 // isComparison := b.op == "==" || b.op == "!=", of a condition that is known while compiling, or op := b.op, of what is
@@ -14697,10 +14750,9 @@ static bool kind_check(Typer *typer, AstExpr *expr, AstIdentifier **variable, Ty
     }
     if (!etor || etor->parent != ast_enum) return false;
     Type *x_type = x->type;
-    if (x_type->kind == TYPE_CODE) {   // A Code parameter, which is an *ast.Code as a value
-        Type *code = typer->parser->ast_file ? ast_type(typer, "Code", (Ast *)expr) : NULL;
-        if (!code) return false;
-        x_type = pointer_to(typer, code);
+    if (x_type->kind == TYPE_CODE) {   // A Code parameter, which is an *ast.Code as a value, or e.g an *ast.Expr
+        x_type = typer->parser->ast_file ? code_value_type(typer, x_type, (Ast *)expr) : NULL;
+        if (!x_type) return false;
     }
     if (x_type->kind != TYPE_POINTER) return false;
     Type *pointee = ((TypePointer *)x_type)->pointer_to;

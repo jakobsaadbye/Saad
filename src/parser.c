@@ -2399,10 +2399,22 @@ Type *parse_type(Parser *parser) {
     }
 
     // Code or Code<T>: a parameter that takes the code of its argument, see TypeCode. Elsewhere Code is a name, e.g the
-    // ast.Code of std/prelude/ast.sd
-    if (parameter_type && next.type == TOKEN_LITERAL_IDENTIFIER && strcmp(next.as_value.value.identifier.name, "Code") == 0 && peek_token(parser, 1).type != '.') {
+    // ast.Code of std/prelude/ast.sd. ast.Expr<T> or a node of ast, e.g ast.FunctionCall, also takes code, which must be
+    // that node. Which nodes are code is known when it is resolved
+    bool is_code = parameter_type && next.type == TOKEN_LITERAL_IDENTIFIER && strcmp(next.as_value.value.identifier.name, "Code") == 0 && peek_token(parser, 1).type != '.';
+    bool is_node = parameter_type && next.type == TOKEN_LITERAL_IDENTIFIER && strcmp(next.as_value.value.identifier.name, "ast") == 0 &&
+                   peek_token(parser, 1).type == '.' && peek_token(parser, 2).type == TOKEN_LITERAL_IDENTIFIER && peek_token(parser, 3).type != '.';
+    if (is_code || is_node) {
         eat_token(parser);
+        char *node_name = NULL;
+        if (is_node) {
+            add_referenced_root(parser, "ast");
+            eat_token(parser);
+            node_name = peek_next_token(parser).as_value.value.identifier.name;
+            eat_token(parser);
+        }
         TypeCode *code = type_alloc(&parser->type_table, sizeof(TypeCode));
+        code->node_name = node_name;
         code->head.head.kind  = AST_TYPE;
         code->head.head.file  = parser->current_file;
         code->head.head.start = next.start;
