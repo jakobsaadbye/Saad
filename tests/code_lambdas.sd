@@ -75,15 +75,15 @@ bodyOf :: (c: *ast.Code) -> *ast.Code {
 // gives a value and an error
 Pet :: struct { name: string; age: int; }
 Pets :: struct {
-    where :: (f: ast.Code<(Pet) -> bool>) -> Pets { return *self; }
+    where :: (f: ast.Expr<(Pet) -> bool>) -> Pets { return *self; }
     count :: () -> (int, string) { return 0, ""; }
 }
 Owner :: struct {
     name: string;
     pets :: () -> Pets { p: Pets; return p; }
 }
-owners :: (f: ast.Code<(Owner) -> bool>) -> string { return show(bodyOf(f)); }
-ownerRows :: <U>(f: ast.Code<(Owner) -> U>) -> string { return show(bodyOf(f)); }
+owners :: (f: ast.Expr<(Owner) -> bool>) -> string { return show(bodyOf(f)); }
+ownerRows :: <U>(f: ast.Expr<(Owner) -> U>) -> string { return show(bodyOf(f)); }
 
 // A struct of its own for the rows
 PetCount :: struct {
@@ -94,18 +94,18 @@ PetCount :: struct {
     describe :: () -> string { return self.name; }
 }
 
-where :: (f: ast.Code<(User) -> bool>) -> string { return show(bodyOf(f)); }
+where :: (f: ast.Expr<(User) -> bool>) -> string { return show(bodyOf(f)); }
 
 // Generic, like a query of rows of T: T comes from the receiver, U from the lambda
 Query :: struct <T> {
     table: string;
 
-    filter :: (f: ast.Code<(T) -> bool>) -> string { return show(bodyOf(f)); }
-    pick :: <U>(f: ast.Code<(T) -> U>) -> string { return sprint("% : %", show(bodyOf(f)), typeInfo<U>().name); }
+    filter :: (f: ast.Expr<(T) -> bool>) -> string { return show(bodyOf(f)); }
+    pick :: <U>(f: ast.Expr<(T) -> U>) -> string { return sprint("% : %", show(bodyOf(f)), typeInfo<U>().name); }
 }
 
 // The lambda runs too, with the variables around it
-run :: (f: ast.Code<(User) -> bool>, u: User) -> bool {
+run :: (f: ast.Expr<(User) -> bool>, u: User) -> bool {
     test := insertcode f;
     return test(u);
 }

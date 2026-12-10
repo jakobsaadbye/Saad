@@ -1,7 +1,7 @@
 // expect-error: n is divided by zero
 import ast;
 
-divide :: (a: ast.Code<int>, b: ast.Code<int>) -> int {
+divide :: (a: ast.Expr<int>, b: ast.Expr<int>) -> int {
     if b.text == "0" { compiler.error(b, "% is divided by zero", a.text); }
     return (insertcode a) / (insertcode b);
 }

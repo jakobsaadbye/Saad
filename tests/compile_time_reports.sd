@@ -5,14 +5,14 @@ import fmt;
 import ast;
 
 // A hint at the divisor when it is a literal: reported while compiling, and not a part of the program
-divide :: (a: ast.Code<int>, b: ast.Code<int>) -> int {
+divide :: (a: ast.Expr<int>, b: ast.Expr<int>) -> int {
     if b.text == "0" { compiler.error(b, "% is divided by zero", a.text); }
     if b.kind == .literal { compiler.hint(b, "% is divided by the literal %", a, b.text); }
     return (insertcode a) / (insertcode b);
 }
 
 // Locals of what is known: op is an ast.BinaryOperator, and isComparison a bool, that are known while compiling
-kindOf :: (c: ast.Code<bool>) -> string {
+kindOf :: (c: ast.Expr<bool>) -> string {
     if c.kind == .binary {
         b := c;
         op := b.op;

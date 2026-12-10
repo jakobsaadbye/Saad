@@ -1,5 +1,5 @@
 // expect-error: Unknown type 'Code'
-// expect-error: Code is ast.Code: write 'import ast;'
+// expect-error: Code is ast.Code: write 'import ast;' and take (c: ast.Code)
 import ast;
 
 check :: (c: Code<bool>) -> bool { return insertcode c; }

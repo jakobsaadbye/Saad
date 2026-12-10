@@ -2,7 +2,7 @@
 import ast;
 
 User :: struct { age: int; }
-where :: (f: ast.Code<(User) -> bool>) {}
+where :: (f: ast.Expr<(User) -> bool>) {}
 main :: () {
     limit := 3;
     where(x => x.agee > limit);

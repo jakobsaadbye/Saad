@@ -3,7 +3,7 @@
 //     assert(xs.count == 3);
 //     assert(user.age >= 18, "only adults");
 //
-// The condition is code (an ast.Code<bool>), so a failing assert says what it knows of it: its text, and for a comparison the
+// The condition is code (an ast.Expr<bool>), so a failing assert says what it knows of it: its text, and for a comparison the
 // values of its two sides, which are worked out once. So the Panic says what was compared, e.g
 //
 //     Assertion failed: xs.count == 3
@@ -15,7 +15,7 @@ use c;
 import ast;
 
 // Throws a Panic when the condition is false, with the message when there is one
-assert :: (condition: ast.Code<bool>, message := "") {
+assert :: (condition: ast.Expr<bool>, message := "") {
     if condition.kind == .binary {
         b := condition;
         // A comparison: its sides are worked out once, and given to assertFailed

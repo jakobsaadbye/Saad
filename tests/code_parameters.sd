@@ -7,7 +7,7 @@ import ast;
 shown :: (x: ast.Code) -> string { return fmt.sprint("% = %", x.text, insertcode x); }
 
 // b only runs when a is empty
-orElse :: <T>(a: ?T, b: ast.Code<T>) -> T {
+orElse :: <T>(a: ?T, b: ast.Expr<T>) -> T {
     if a.hasValue() { return a.value(); }
     return insertcode b;
 }
@@ -30,13 +30,13 @@ measure :: (name: string, work: ast.Code) {
 
 typeName :: (x: ast.Code) -> string { return x.type.name; }
 
-sumTimes :: (times: int, value: ast.Code<int>) -> int {
+sumTimes :: (times: int, value: ast.Expr<int>) -> int {
     total := 0;
     for 0..times { total += insertcode value; }
     return total;
 }
 
-scaled :: (n: i64, factor: f64, c: ast.Code<f64>) -> f64 { return n as f64 * factor + insertcode c; }
+scaled :: (n: i64, factor: f64, c: ast.Expr<f64>) -> f64 { return n as f64 * factor + insertcode c; }
 
 Counter :: struct {
     n: int;
@@ -47,7 +47,7 @@ Counter :: struct {
 
 Box :: struct <T> {
     item: T;
-    orCode :: (f: ast.Code<T>) -> T {
+    orCode :: (f: ast.Expr<T>) -> T {
         if self.item == default { return insertcode f; }
         return self.item;
     }
@@ -61,7 +61,7 @@ mark :: (flag: *bool, value: bool) { *flag = value; }
 Twenty :: eval sumTimes(4, 5);   // Also while compiling
 
 // The sides of a comparison, from the BinaryExpr that the code is
-explain :: (c: ast.Code<bool>) -> string {
+explain :: (c: ast.Expr<bool>) -> string {
     if insertcode c { return ""; }
     if c.kind != .binary { return c.text; }
     b := c;   // an *ast.BinaryExpr after the return
@@ -121,7 +121,7 @@ shape :: (c: *ast.Code) -> string {
 
 // What is known of a Code while compiling: its kind, op and text are constants, an if on them checks and compiles only the
 // branch that runs, and insertcode puts in a part, e.g the left side of a comparison
-compare :: (c: ast.Code<bool>, label := "cmp") -> string {
+compare :: (c: ast.Expr<bool>, label := "cmp") -> string {
     if c.kind != .binary { return fmt.sprint("%: %", label, insertcode c); }
     b := c;
     if b.op == .less {
@@ -150,7 +150,7 @@ firstArgument :: (c: ast.Code) -> string {
 Person :: struct { name: string; age: int; }
 Named :: struct { name: string; n: int; }
 
-lambdaOf :: <T, U>(c: ast.Code<(T) -> U>) -> string {
+lambdaOf :: <T, U>(c: ast.Expr<(T) -> U>) -> string {
     return fmt.sprint("% : %", shape(c), typeInfo<U>().name);
 }
 
@@ -162,7 +162,7 @@ limit :: (n: int) -> int {
     return n * 2;
 }
 
-valueThenRun :: (c: ast.Code<(Person) -> bool>, p: Person) -> string {
+valueThenRun :: (c: ast.Expr<(Person) -> bool>, p: Person) -> string {
     before := lookups;
     if c.kind != .function { return ""; }
     body := c.body;

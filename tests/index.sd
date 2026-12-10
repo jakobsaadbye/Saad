@@ -72,7 +72,7 @@ main :: () {
 }
 
 // A lambda given as code, whose tree can be read
-matching :: (f: ast.Code<(Circle) -> bool>) -> int {
+matching :: (f: ast.Expr<(Circle) -> bool>) -> int {
     return (f as *ast.Function).paramNames.count as int;
 }
 

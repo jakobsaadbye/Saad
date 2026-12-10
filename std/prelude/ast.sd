@@ -21,7 +21,7 @@ namespace ast;
 //   * a type expression (TypeExpr) is a type as it is written, e.g *[..]int
 //   * a part (Part) is a piece of one of those, e.g a parameter of a function or a case of a switch
 //
-// As the type of a parameter, ast.Code and ast.Code<T> take the code of the argument, and so do ast.Expr<T> and the nodes
+// As the type of a parameter, ast.Code and ast.Expr<T> take the code of the argument, and so do ast.Expr<T> and the nodes
 // of expressions, e.g ast.FunctionCall, whose argument must be that node. Elsewhere they are the structs.
 //
 // The compiler makes the nodes of every expression. It doesn't make every statement and type yet: a statement it has no
@@ -90,7 +90,7 @@ AstKind :: enum: Code {
         otherStatement:  OtherStatement,        // a statement the compiler has no node for yet
     },
     typeExpr: TypeExpr {                        // A type as it is written
-        namedType:     NamedType,               // int, User, math.Vector2, List<int> or ast.Code<bool>
+        namedType:     NamedType,               // int, User, math.Vector2, List<int> or ast.Expr<bool>
         pointerType:   PointerType,             // *User
         arrayType:     ArrayType,               // [4]int, []int or [..]int
         optionalType:  OptionalType,            // ?int
@@ -726,7 +726,7 @@ TypeExpr :: struct {
     resolved: *Type;   // The type it is, once it is known, or null
 }
 
-// name<args>, e.g int, User, math.Vector2, List<int>, Map<string, int> or ast.Code<bool>
+// name<args>, e.g int, User, math.Vector2, List<int>, Map<string, int> or ast.Expr<bool>
 NamedType :: struct {
     @embed head: TypeExpr;
     name: string;            // With its namespace as written, e.g math.Vector2
@@ -829,7 +829,7 @@ Parameter :: struct {
     declared:   *TypeExpr;          // null for a parameter of a short lambda, e.g x of x => x * 2
     default:    *Expr;              // The value when the argument isn't given, or null
     isVariadic: bool;               // ...T: any number of arguments, as a slice
-    isCode:     bool;               // ast.Code<T> or e.g ast.FunctionCall: it takes the code of its argument
+    isCode:     bool;               // ast.Code, ast.Expr<T> or e.g ast.FunctionCall: it takes the code of its argument
     attributes: [..]*Attribute;
 }
 

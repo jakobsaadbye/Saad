@@ -5,7 +5,7 @@ import ast;
 // Reports like the compiler does: an error, which fails the build, a warning, an info or a hint. Every file has them like
 // the rest of the prelude, e.g
 //
-//     div :: (a: ast.Code<int>, b: ast.Code<int>) -> int {
+//     div :: (a: ast.Expr<int>, b: ast.Expr<int>) -> int {
 //         if b.text == "0" { compiler.error(b, "% divides by zero", a.text); }
 //         return (insertcode a) / (insertcode b);
 //     }

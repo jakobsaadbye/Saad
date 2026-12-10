@@ -2166,7 +2166,7 @@ bool parse_parameter_list(Parser *parser, AstFunctionDefn *func_defn) {
             }
         }
 
-        parser->parsing_parameter_type = true;   // Code or Code<T> is the code parameter type only as the type of a parameter
+        parser->parsing_parameter_type = true;   // ast.Code or e.g ast.Expr<T> takes code only as the type of a parameter
         AstDeclaration *decl = unnamed ? parse_unnamed_parameter(parser, func_defn->parameters.count) : parse_declaration(parser);
         parser->parsing_parameter_type = false;
         if (!decl) {
@@ -2410,7 +2410,7 @@ Type *parse_type(Parser *parser) {
         return (Type *)(any);
     }
 
-    // ast.Code or ast.Code<T>: a parameter that takes the code of its argument, see TypeCode. ast.Expr<T> or another node
+    // ast.Code: a parameter that takes the code of its argument, see TypeCode. ast.Expr<T> or another node
     // of an expression, e.g ast.FunctionCall, takes code that must be that node. Which nodes are code is known when it is
     // resolved. Code is taken by a file that imports ast, e.g 'import ast;' or 'import ast as a;' for a.Code
     char *ast_name = parameter_type ? ast_import_name(parser) : NULL;
@@ -2439,13 +2439,18 @@ Type *parse_type(Parser *parser) {
         code->head.head.start = next.start;
         code->head.kind       = TYPE_CODE;
         code->head.size       = 0;
+        if (peek_next_token(parser).type == '<' && strcmp(node_name, "Code") == 0) {   // new
+            report_error_token(parser, LABEL_ERROR, peek_next_token(parser), "ast.Code takes any code, so it has no type");
+            report_error_ast(parser, LABEL_HINT, NULL, "An expression of a type is an ast.Expr<T>, e.g (c: ast.Expr<bool>)");
+            return NULL;
+        }
         if (peek_next_token(parser).type == '<') {
             eat_token(parser);
             code->of = parse_type(parser);
             if (!code->of) return NULL;
             Token close = peek_next_token(parser);
             if (close.type == TOKEN_BITWISE_SHIFT_RIGHT && parser->split_shift_right_token == parser->current_token_index + 1) {
-                parser->split_shift_right_token = 0;   // The second > of Code<List<int>>
+                parser->split_shift_right_token = 0;   // The second > of ast.Expr<List<int>>
                 eat_token(parser);
             } else {
                 expect(parser, close, '>');

@@ -1,0 +1,9 @@
+// expect-error: ast.Code takes any code, so it has no type
+// expect-error: An expression of a type is an ast.Expr<T>, e.g (c: ast.Expr<bool>)
+import ast;
+
+check :: (c: ast.Code<bool>) -> bool { return insertcode c; }
+
+main :: () {
+    check(1 < 2);
+}

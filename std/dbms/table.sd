@@ -41,36 +41,36 @@ Table :: struct <T> {
     }
 
     // The rows that the condition is true for, e.g users.where(u => u.age >= 18).all(). See query.sd
-    where :: (condition: ast.Code<(T) -> bool>) -> Query<T> {
+    where :: (condition: ast.Expr<(T) -> bool>) -> Query<T> {
         return self.query().whereTree(condition);
     }
 
-    orderBy :: <K> (by: ast.Code<(T) -> K>) -> Query<T> {
+    orderBy :: <K> (by: ast.Expr<(T) -> K>) -> Query<T> {
         return self.query().orderTree(by, false);
     }
 
-    orderByDescending :: <K> (by: ast.Code<(T) -> K>) -> Query<T> {
+    orderByDescending :: <K> (by: ast.Expr<(T) -> K>) -> Query<T> {
         return self.query().orderTree(by, true);
     }
 
-    select :: <U> (f: ast.Code<(T) -> U>) -> Query<U> {
+    select :: <U> (f: ast.Expr<(T) -> U>) -> Query<U> {
         return self.query().selectTree<U>(f);
     }
 
     // Of a value of every row, e.g users.sum(u => u.age). See query.sd
-    sum :: <K> (f: ast.Code<(T) -> K>) -> (K, error) {
+    sum :: <K> (f: ast.Expr<(T) -> K>) -> (K, error) {
         return self.query().sumTree<K>(f);
     }
 
-    min :: <K> (f: ast.Code<(T) -> K>) -> (K, error) {
+    min :: <K> (f: ast.Expr<(T) -> K>) -> (K, error) {
         return self.query().aggregate<K, K>("min(\"value\")", f);
     }
 
-    max :: <K> (f: ast.Code<(T) -> K>) -> (K, error) {
+    max :: <K> (f: ast.Expr<(T) -> K>) -> (K, error) {
         return self.query().aggregate<K, K>("max(\"value\")", f);
     }
 
-    average :: <K> (f: ast.Code<(T) -> K>) -> (f64, error) {
+    average :: <K> (f: ast.Expr<(T) -> K>) -> (f64, error) {
         return self.query().averageTree<K>(f);
     }
 

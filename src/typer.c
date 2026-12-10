@@ -2832,10 +2832,10 @@ static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type);
 static bool is_descriptor_pointer(Typer *typer, Type *type);
 static AstExpr *make_type_value(Typer *typer, Type *type, Ast *site);
 
-// Code of a parameter that takes code is ast.Code now, e.g (c: ast.Code<bool>), in a file that imports ast
+// Code of a parameter that takes code is ast.Code now, e.g (c: ast.Code) or (c: ast.Expr<bool>), in a file that imports ast
 static void hint_code_of_ast(Typer *typer, const char *name) {
     if (strcmp(name, "Code") != 0) return;
-    report_error_ast(typer->parser, LABEL_HINT, NULL, "Code is ast.Code: write 'import ast;' and take e.g (c: ast.Code<bool>)");
+    report_error_ast(typer->parser, LABEL_HINT, NULL, "Code is ast.Code: write 'import ast;' and take (c: ast.Code), or (c: ast.Expr<bool>) for an expression of a type");
 }
 
 // The node of ast of a parameter of ast.FunctionCall or ast.Expr<T>, which must be an expression. True for Code
@@ -2872,7 +2872,7 @@ Type *resolve_type(Typer *typer, Type *type) {
     }
 
     if (type->kind == TYPE_FROM_VALUE) return resolve_type_from_value(typer, (TypeFromValue *)type);
-    if (type->kind == TYPE_CODE) {   // Code<T>: T is resolved
+    if (type->kind == TYPE_CODE) {   // ast.Expr<T>: T is resolved
         TypeCode *code = (TypeCode *)type;
         if (!resolve_code_node(typer, code)) return NULL;
         if (code->of) {
@@ -7419,7 +7419,7 @@ static void warn_unused_locals(Typer *typer, AstFunctionDefn *func, int start) {
 }
 
 //
-// Code parameters: a parameter of type Code or Code<T> takes the code of its argument instead of its value. The function is
+// Code parameters: a parameter of type ast.Code, ast.Expr<T> or e.g ast.FunctionCall takes the code of its argument instead of its value. The function is
 // copied for each call and put in where it is called (AstFunctionCall.is_inline), so 'insertcode c' puts the code there
 // and it runs with the names of where it was written. See TypeCode and docs/compile_time.md
 //
@@ -7537,7 +7537,7 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
     for (int k = 0; k < count; k++) da_append(&call->arguments, ordered[k]);
     free(ordered);
 
-    // The type arguments: given, e.g f<int>(...), or from the arguments of a Code<T> or a T
+    // The type arguments: given, e.g f<int>(...), or from the arguments of an ast.Expr<T> or a T
     DynamicArray type_args = da_init(generic->type_params.count + 1, sizeof(Type *));
     for (int i = 0; i < generic->type_params.count; i++) {
         Type *given = i < call->type_args.count ? resolve_type(typer, ((Type **)call->type_args.items)[i]) : NULL;
@@ -7580,7 +7580,7 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
         if (index >= 0) ctx = bound[index];
         else if (wanted && !mentions_type_parameter(generic, wanted)) ctx = resolve_type(typer, wanted);
         else if (wanted && wanted->kind == TYPE_FUNCTION && is_unchecked_short_lambda(value)) {
-            // A lambda for a Code<(T) -> U>, e.g u => u.age > 18: the types of its parameters from the bound type
+            // A lambda for an ast.Expr<(T) -> U>, e.g u => u.age > 18: the types of its parameters from the bound type
             // parameters, and its result binds more of them, like a lambda given to a generic function
             TypeBinding bindings[32] = {0};
             int n = generic->type_params.count < 32 ? generic->type_params.count : 32;
@@ -7597,7 +7597,7 @@ static Type *check_code_call(Typer *typer, AstFunctionCall *call, AstFunctionDef
             }
             continue;
         } else if (wanted) {
-            report_error_ast(parser, LABEL_ERROR, (Ast *)param, "The type of a Code parameter can be a type parameter, e.g Code<T>, but not one made of it, e.g %s, unless its argument is a lambda", type_to_str(wanted));
+            report_error_ast(parser, LABEL_ERROR, (Ast *)param, "The type of an expression taken as code can be a type parameter, e.g ast.Expr<T>, but not one made of it, e.g %s, unless its argument is a lambda", type_to_str(wanted));
             return NULL;
         }
         if (is_code && is_unchecked_short_lambda(value)) ((AstFunctionDefn *)value)->is_code_lambda = true;   // Its tree is read
@@ -8004,7 +8004,7 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
 // Reading what is known of a part gives a constant e.g b.op is "==" and c.kind is .binary, an if on it is folded (only
 // the branch that runs is checked and compiled), and 'insertcode b.left' puts the part in. See docs/compile_time.md
 
-// The lambdas for a Code<F> that the current function is in use a call that gives a value and an error as its value, so
+// The lambdas for an ast.Expr<F> that the current function is in use a call that gives a value and an error as its value, so
 // they are only read as trees
 static void mark_runs_only_as_tree(Typer *typer) {
     for (AstFunctionDefn *f = typer->enclosing_function; f && f->is_code_lambda; f = f->parent_function) f->runs_only_as_tree = true;
@@ -10283,7 +10283,7 @@ static AstExpr *tree_enum_value(Typer *typer, const char *name, Ast *at) {
 }
 
 static void report_not_in_tree(Typer *typer, AstExpr *expr, const char *what) {
-    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)expr, "%s can't be a part of the tree of a lambda given as code (Code<F>), where it uses the parameters of the lambda", what);
+    report_error_ast(typer->parser, LABEL_ERROR, (Ast *)expr, "%s can't be a part of the tree of a lambda given as code (ast.Expr<F>), where it uses the parameters of the lambda", what);
     report_error_ast(typer->parser, LABEL_NOTE, NULL, "Its tree can have members of the parameters (also with ?.), comparisons, && || !, arithmetic, ??, method calls, struct literals with names, and values");
 }
 
