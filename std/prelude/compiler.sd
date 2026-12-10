@@ -60,12 +60,13 @@ CheckCalls :: struct {
 functionChecked :: (function: *ast.Function) {
     for call in function.calls {
         for attribute in call.attributes {
-            if attribute.type == typeInfo<CheckCalls>() {
+            type := attribute.type;
+            if type == typeInfo<CheckCalls>() {
                 reportAt(call);
                 (attribute.data as *CheckCalls).check(call);
-            } else if attribute.type.kind == .struct {
+            } else if type.kind == .struct {
                 // An attribute struct with CheckCalls, e.g fmt.FormatLike: its check runs for the functions that have it
-                for meta in (attribute.type as *TypeStruct).attributes {
+                for meta in type.attributes {
                     if meta.type == typeInfo<CheckCalls>() {
                         reportAt(call);
                         (meta.data as *CheckCalls).check(call);

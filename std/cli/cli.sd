@@ -399,7 +399,7 @@ writeCliValue :: (text: string, place: any, title: string, arg: Arg) -> string {
             return "";
         }
         case .enum {
-            enumType := type.asEnum();
+            enumType := type;
             wanted := normalName(text);
             for v in enumType.values {
                 if normalName(v.name) == wanted {
@@ -531,7 +531,7 @@ placeholderOf :: (type: *Type) -> string {
         case .bool   { return "<true|false>"; }
         case .enum {
             names: [..]string;
-            for v in type.asEnum().values { names.add(v.name); }
+            for v in type.values { names.add(v.name); }
             return fmt.sprint("<%>", fmt.join(names.elements(), "|"));
         }
         else { return "<value>"; }

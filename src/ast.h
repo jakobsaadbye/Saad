@@ -279,8 +279,8 @@ typedef struct AstIdentifier {
     struct AstFunctionDefn *code_function;
     AstExpr       *known_code;   // A local given a part of a Code that is known while compiling, e.g b := c as *ast.BinaryExpr: the part
     AstIdentifier *known_from;   // ... and the Code parameter it is a part of
-    char          *known_string; // A local given what is known of a Code, e.g op := b.op: the string, e.g "=="
-    signed char    known_bool;   // A local given a condition that is known, e.g isEqual := b.op == "==": 1 + its value, or 0
+    char          *known_string; // A local given what is known of a Code, e.g name := b.name: the string, or of op := b.op the name of its value, e.g "equal"
+    signed char    known_bool;   // A local given a condition that is known, e.g isEqual := b.op == .equal: 1 + its value, or 0
     AstIdentifier *ident_override; // Set on certain identifiers to tell codegen to use a lowered identifier representation instead. E.g variadic parameters are overriden
     int member_index;   // Used to know the insertion order of a struct member
     int member_offset;  // Relative positive offset of the member within the struct
@@ -422,6 +422,16 @@ typedef struct AstEnum {
     bool           is_anonymous; // e.g enum { open, closed }. Anonymous enums with the same enumerators are the same type
     bool           is_flags;     // enum flags { a, b, c }: the values are 1, 2, 4, ..., and are combined with | & ^ ~
     bool           is_being_checked; // Set while check_enum_defn() runs, so a value can't make the enum check itself again
+
+    // A kind enum: its values may have subtypes, 'struct: TypeStruct', and groups of values may have names,
+    // 'expr: Expr { name: Name, binary: Binary }' (docs/kind_enums.md). The values of a group are in enumerators, in order
+    DynamicArray   groups;         // of *AstEnumerator with is_group, in the order they are written
+    AstBlock      *scope;          // Where it is declared: the names of its subtypes are found there
+    bool           has_subtypes;   // A value or a group has a subtype: x.kind == .v narrows x
+    Type          *base;           // 'enum: Node': the struct it is the kind of (a TypeStruct once checked), or null
+    struct AstIdentifier *kind_member;  // The member of the base that has the enum, e.g kind of Node. Set when checked
+    bool           base_checked;   // The base and the subtypes were checked (with errors or not)
+    bool           failed;         // Its check had errors, which are reported once
 } AstEnum;
 
 typedef struct AstEnumerator {
@@ -431,6 +441,11 @@ typedef struct AstEnumerator {
     AstExpr *expr;  // null if auto-incremented enum
     int      value; // Evaluated value set by the typer
     int      index;
+
+    Type    *subtype;      // 'struct: TypeStruct': what a struct whose kind is this value (or one in this group) is, or null
+    bool     is_group;     // 'expr: Expr { ... }': a name for the values written in its braces. It has no value of its own
+    struct AstEnumerator *group;  // The group it is written in, or null
+    int      depth;        // How many groups it is written in
 } AstEnumerator;
 
 typedef struct AstEnumLiteral {

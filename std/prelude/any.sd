@@ -90,7 +90,7 @@ set :: method (v: any, value: any) -> bool {
 toInt :: method (v: any) -> i64, bool {
     if v.isEmpty() { return 0, false; }
     type := v.type;
-    if type.kind == .enum { type = (type as *TypeEnum).backingType; }
+    if type.kind == .enum { type = type.backingType; }
     if type.kind != .int { return 0, false; }
     signed := type.isSigned();
     switch type.size {
@@ -119,7 +119,7 @@ toInt :: method (v: any) -> i64, bool {
 setInt :: method (v: any, n: i64) -> bool {
     if v.isEmpty() { return false; }
     type := v.type;
-    if type.kind == .enum { type = (type as *TypeEnum).backingType; }
+    if type.kind == .enum { type = type.backingType; }
     if type.kind != .int { return false; }
     low, high := type.integerRange();
     if n < low || (n > 0 && n as u64 > high) { return false; }
@@ -191,15 +191,19 @@ setFloat :: method (v: any, f: f64) -> bool {
 // flags set, or for other types
 enumName :: method (v: any) -> string, bool {
     none: string;
-    if v.isEmpty() || v.type.kind != .enum { return none, false; }
+    if v.isEmpty() { return none, false; }
+    type := v.type;
+    if type.kind != .enum { return none, false; }
     n, _ := v.toInt();
-    return (v.type as *TypeEnum).nameOf(n);
+    return type.nameOf(n);
 }
 
 // Makes the enum the value with the name, e.g "closed". false when it has no value with the name, or for other types
 setEnum :: method (v: any, name: string) -> bool {
-    if v.isEmpty() || v.type.kind != .enum { return false; }
-    n, found := (v.type as *TypeEnum).valueNamed(name);
+    if v.isEmpty() { return false; }
+    type := v.type;
+    if type.kind != .enum { return false; }
+    n, found := type.valueNamed(name);
     return found && v.setInt(n);
 }
 
@@ -236,7 +240,7 @@ count :: method (v: any) -> i64 {
     if v.isEmpty() { return 0; }
     type := v.type;
     if type.kind == .array {
-        array := type as *TypeArray;
+        array := type;
         if array.arrayKind == .fixed { return array.count; }
         return (v.data as *RawSlice).count;
     }
@@ -397,8 +401,10 @@ placeMapEntry :: (slots: *RawList, entries: any, index: i64) {
 // The member of a struct with the name. Empty when it has none, or for other types
 member :: method (v: any, name: string) -> any {
     none: any;
-    if v.isEmpty() || v.type.kind != .struct { return none; }
-    m := (v.type as *TypeStruct).member(name);
+    if v.isEmpty() { return none; }
+    type := v.type;
+    if type.kind != .struct { return none; }
+    m := type.member(name);
     if m == null { return none; }
     return anyAt(m.valueIn(v.data), m.type);
 }
@@ -467,8 +473,8 @@ clearOptional :: method (v: any) {
 // The variant that a union holds, and its value. Null and empty for other types
 variant :: method (v: any) -> *StructMember, any {
     none: any;
-    if v.isEmpty() || !v.type.isUnion() { return null, none; }
-    type := v.type as *TypeStruct;
+    type := v.type;
+    if v.isEmpty() || type.kind != .union { return null, none; }
     tag := (*(v.data as *u32)) as i64;
     if tag + 1 >= type.members.count { return null, none; }
     m := &type.members[tag + 1];
@@ -479,8 +485,9 @@ variant :: method (v: any) -> *StructMember, any {
 // variant with the name, or for other types
 setVariant :: method (v: any, name: string) -> any {
     none: any;
-    if v.isEmpty() || !v.type.isUnion() { return none; }
-    m := (v.type as *TypeStruct).variant(name);
+    type := v.type;
+    if v.isEmpty() || type.kind != .union { return none; }
+    m := type.variant(name);
     if m == null { return none; }
     v.zero();
     *(v.data as *u32) = (m.index - 1) as u32;

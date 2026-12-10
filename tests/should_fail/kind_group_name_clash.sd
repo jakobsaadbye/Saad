@@ -1,0 +1,5 @@
+// expect-error: 'expr' is the name of a group and of a value of 'NodeKind'
+
+NodeKind :: enum { expr, statement { return }, expr { name } }
+
+main :: () { k: NodeKind = .return; }

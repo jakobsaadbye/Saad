@@ -11,12 +11,12 @@ expectLog :: (call: *ast.FunctionCall) {
         name := call.names[i];
         if i == 0 && name != "level" { compiler.error(arg, "the first argument is %", name); }
         if name == "format" && arg.kind == .identifier {
-            constant := (arg as *ast.Identifier).constant;
+            constant := arg.constant;
             if constant == null || constant.text != "\"% and %\"" { compiler.error(arg, "% isn't known", arg.text); }
         }
         if name == "args" && arg.kind == .unary {
-            spread := arg as *ast.UnaryExpr;
-            if spread.op != "..." || spread.operand.text != "values" { compiler.error(arg, "the spread is %", arg.text); }
+            spread := arg;
+            if spread.op != .spread || spread.operand.text != "values" { compiler.error(arg, "the spread is %", arg.text); }
         }
         if name == "newline" && (arg.kind != .literal || arg.type.kind != .bool) { compiler.error(arg, "newline is %", arg.text); }
     }

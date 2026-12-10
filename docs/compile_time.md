@@ -319,17 +319,19 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
 * Read as a value, a `Code` parameter is an `*ast.Code`, the tree of its code, from the namespace `ast` of the prelude
   (`std/prelude/ast.sd`). There is a struct for each kind of node: `Identifier`, `Literal`, `BinaryExpr`, `UnaryExpr`,
   `FunctionCall`, and `Expr` for an expression without a node of its own yet, e.g a struct literal. A member `a.b` and
-  an index `a[i]` are a `BinaryExpr` with the op `.` and `[`. Every node embeds an `ast.Code`, its head of `kind` (an
+  an index `a[i]` are a `BinaryExpr` with the op `.member` and `.index`. The op of a `BinaryExpr` is an
+  `ast.BinaryOperator`, e.g `.add`, and of a `UnaryExpr` an `ast.UnaryOperator`, e.g `.not`, and `op.text()` is how it
+  is written, e.g `"+"`. Every node embeds an `ast.Code`, its head of `kind` (an
   `ast.AstKind`), `type` and `text` (`@embed head: Code;`), so a node is an `*ast.Code` where one is wanted, e.g
-  `compiler.error(call, ...)`, and an `*ast.Code` is cast to the struct of its kind. `Code` alone is the type of a parameter that takes
+  `compiler.error(call, ...)`, and a check of its kind gives it the struct of its kind, e.g `c.kind == .binary` makes
+  `c` an `*ast.BinaryExpr` (`AstKind :: enum: Code { binary: BinaryExpr, ... }`, see `docs/kind_enums.md`). `Code` alone is the type of a parameter that takes
   the code of the argument.
 
 ```
 explain :: (c: Code<bool>) -> string {
     if insertcode c { return ""; }
-    if c.kind != .binary { return c.text; }
-    b := c as *ast.BinaryExpr;
-    return sprint("% % %", b.left.text, b.op, b.right.text);
+    if c.kind == .binary { return sprint("% % %", c.left.text, c.op.text(), c.right.text); }   // c is an *ast.BinaryExpr
+    return c.text;
 }
 ```
 
@@ -343,15 +345,15 @@ explain :: (c: Code<bool>) -> string {
 
 The tree of the code is known while compiling, and so are the parts of it: `c`, a member that is a part, e.g `b.left`,
 `b.right`, `u.operand`, `call.callee` or `call.args[0]`, a cast of one e.g `c as *ast.BinaryExpr`, and a local given
-one, e.g `b := c as *ast.BinaryExpr;` (which can't be assigned to).
+one, e.g `b := c;` (which can't be assigned to).
 
 * `kind`, `op`, `text`, `name` and `type` of a known part are constants, and so is `call.args.count`. Reading a member
   that its kind doesn't have, e.g the `left` of an identifier, is an error.
-* A local given one of them is known too: `op := b.op;` is a known string, and `isComparison := op == "==" || op == "<";`
+* A local given one of them is known too: `op := b.op;` is a known `ast.BinaryOperator`, and `isComparison := op == .equal || op == .less;`
   a known bool, which an `if` folds. They are constants where they are read, and can't be assigned to.
 * `for arg in call.args { ... }` of a known call puts the body in for each argument, with `arg` the argument as a known
   part, so `insertcode arg` works. It isn't a loop of the program: it has no index, and no `break` or `continue`.
-* An `if` whose condition compares them with literals, e.g `c.kind == .binary` or `b.op == "<"`, with `&&`, `||` and
+* An `if` whose condition compares them with literals, e.g `c.kind == .binary`, `b.op == .less` or `b.text == "x"`, with `&&`, `||` and
   `!`, is folded: only the branch that runs is checked and compiled. An `if` like that which returns leaves out the rest
   of its block, so `if c.kind != .binary { return ...; }` guards what comes after it. An `if` of anything else, e.g
   `if true`, is an `if` like any other.
@@ -366,14 +368,14 @@ the `Panic` with the text of the condition:
 ```
 assert :: (condition: Code<bool>, message := "") {
     if condition.kind == .binary {
-        b := condition as *ast.BinaryExpr;
-        isComparison := b.op == "==" || b.op == "<" || ...;
+        b := condition;   // an *ast.BinaryExpr, as its kind is .binary
+        isComparison := b.op == .equal || b.op == .less || ...;
         if isComparison && b.left.text != "null" && b.right.text != "null" {
             left  := insertcode b.left;
             right := insertcode b.right;
             ok := false;
-            if b.op == "==" { ok = left == right; }
-            else if b.op == "<" { ok = left < right; }
+            if b.op == .equal { ok = left == right; }
+            else if b.op == .less { ok = left < right; }
             ...
             if !ok { assertFailed(message, condition.text, left, right); }
             return;
@@ -405,7 +407,7 @@ x := divide(n, 0);   // error: n is divided by zero, at the 0
 * In a copy of a function with `Code` parameters, a report that is reached while compiling is reported then: one in a
   folded `if`, or not in an `if` at all. One in an `if`, a loop or a switch that runs in the program is an error. Where
   is a known part, e.g `b`, or `null` for the call. The format and its values are literals or what is known of a
-  `Code`, e.g `b.op`, or a known part, which is its text. A warning, info or hint isn't a part of the program.
+  `Code`, e.g `b.text`, or a known part, which is its text. A warning, info or hint isn't a part of the program.
 * In `eval`, a report is at the `eval`, with the values that the eval worked out, e.g
   `SIZE :: eval tableSize(-1);` where `tableSize` calls `compiler.error(null, "a table can't have % rows", rows)`.
   The interpreter takes `compiler.reportInEval` in place of the program (`src/ir_interp.c`).
@@ -419,7 +421,7 @@ the function with the call is checked. The check gets the tree of the call and r
 ```
 positive :: (call: *ast.FunctionCall) {
     for arg in call.args {
-        if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "-" { compiler.error(arg, "% isn't positive", arg.text); }
+        if arg.kind == .unary && arg.op == .negate { compiler.error(arg, "% isn't positive", arg.text); }
     }
 }
 
@@ -431,7 +433,7 @@ y := root(-4);   // error: -4 isn't positive, at the -4
 
 * `call.args` are the arguments as they are written, in the order of the parameters, and `call.names` the parameter of
   each, e.g `"format"`. `call.variadic` is the variadic parameter, e.g `"args"`. A spread `...values` is a
-  `UnaryExpr` with the op `...`, and an `Identifier` of a constant has its value in `constant`, e.g of
+  `UnaryExpr` with the op `.spread`, and an `Identifier` of a constant has its value in `constant`, e.g of
   `LINE :: "% of %";`.
 * The function doesn't change: it is one function, compiled once. The check only reports.
 * The check runs in the interpreter of `eval`, so it can do what an `eval` can, and it keeps its globals from one call

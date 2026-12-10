@@ -1,0 +1,14 @@
+// expect-error: Name must embed Expr first to be the subtype of '.name'
+
+NodeKind :: enum: Node { expr: Expr { name: Name }, comment }
+
+Node :: struct { kind: NodeKind; }
+Expr :: struct { @embed head: Node; }
+Name :: struct { @embed head: Node; name: string; }
+
+f :: (n: *Node) -> string {
+    if n.kind == .name { return n.name; }
+    return "";
+}
+
+main :: () { c := Node{kind: .comment}; f(&c); }

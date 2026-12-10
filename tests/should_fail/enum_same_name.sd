@@ -1,0 +1,5 @@
+// expect-error: 'open' is the name of two values of 'Status'
+
+Status :: enum { open, closed, open = 5 }
+
+main :: () { s := Status.closed; }

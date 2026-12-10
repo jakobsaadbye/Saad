@@ -1,0 +1,14 @@
+// expect-error: 'n' is given another value in a loop where its kind narrows it to *Binary
+
+NodeKind :: enum: Node { name: Name, binary: Binary }
+Node   :: struct { kind: NodeKind; }
+Name   :: struct { @embed head: Node; }
+Binary :: struct { @embed head: Node; left: *Node; }
+
+leftmost :: (n: *Node) {
+    if n.kind == .binary {
+        while true { n = n.left; }
+    }
+}
+
+main :: () { a := Name{head: {kind: .name}}; leftmost(&a.head); }

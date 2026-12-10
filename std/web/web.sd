@@ -488,7 +488,7 @@ readArguments :: (app: *App, e: *Endpoint, r: *http.Request, call: *reflect.Call
                 call.setFrom(i, p.defaultValue);   // A constant of the type of the parameter
                 continue;
             }
-            if p.type.flags.has(.isOptional) { continue; }
+            if p.type.kind == .optional { continue; }
             return errors.make("The parameter % is missing", name, kind: MissingParameter);
         }
         err := json.assignAt(value, argument, name, app.jsonOptions);

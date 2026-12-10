@@ -4,6 +4,27 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* Kind enums: `NodeKind :: enum: Node { ... }` is the kind of the struct `Node`, whose one `NodeKind` member is its kind.
+  `value: Type` on an enum value gives it a subtype, the struct that a struct holding that kind is, and
+  `expr: Expr { name: Name, binary: Binary }` names a group of values with the subtype they have in common. Each subtype
+  embeds the one of its group, or `Node`, first, which is checked with the enum. The enum is still a plain integer,
+  numbered in the order the values are written. Checking the kind of a pointer, e.g
+  `if n.kind == .binary { n.op }` or `switch n.kind { case .expr { n.type } }`, gives it the type of a pointer to the
+  subtype in that block, until it is given another value. See docs/kind_enums.md
+* Two values of an enum with the same name are an error
+* The op of an `ast.BinaryExpr` is an `ast.BinaryOperator`, e.g `.add` or `.member`, and of an `ast.UnaryExpr` an
+  `ast.UnaryOperator`, e.g `.not` or `.spread`, instead of a string. `op.text()` is how it is written, e.g `"+"`.
+  `ast.AstKind.struct_literal` is `.structLiteral`
+* `TypeKind` (`enum: Type`) and `ast.AstKind` (`enum: Code`) name the struct of each kind, so a check of the kind gives a
+  `*Type` or an `*ast.Code` its struct, e.g `if t.kind == .struct { t.members }` and `case .binary { c.op }`. The
+  library and the tests lost 65 casts (40 in `std`, 25 in tests) and 3 `asStruct()`/`asEnum()` calls with it
+* A check of the kind narrows the rest of the block after an early exit, e.g `if n.kind != .binary { return; }`, and a
+  `Code` parameter, also in an `if` that is known while compiling
+* A union and an optional are kinds of `TypeKind`, `.union` and `.optional`, in the group `.struct` with `.plainStruct`,
+  so checking them narrows, e.g `if type.kind != .union { return; } type.variant(name)`. `TypeFlags` no longer has
+  `isUnion` and `isOptional`, and the compiler finds the kinds and flags of `runtime.sd` by name. `assert(t.kind == .struct)`
+  compares to the group
+
 * Closures: a lambda can use the locals and parameters of the functions around it, e.g
   `ages.filter(a => a >= minAge)`. Each one is copied when the lambda is made, and assigning to it in the lambda is an
   error (capture a pointer to change a variable). The copies are in the frame of the function that made the lambda,

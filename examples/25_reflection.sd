@@ -25,7 +25,7 @@ describe :: (value: any) {
     } else if type.isSequence() {
         print("% has % elements of %", value, value.count(), type.elementType().name);
     } else if type.kind == .struct {
-        print("% is a struct with % members", type.name, type.asStruct().members.count);
+        print("% is a struct with % members", type.name, type.members.count);
     } else {
         print("% is of type %", value, type.name);
     }

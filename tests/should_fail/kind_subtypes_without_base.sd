@@ -1,0 +1,7 @@
+// expect-error: An enum with subtypes is the kind of a struct, which it names
+
+NodeKind :: enum { name: Name, comment }
+Node :: struct { kind: NodeKind; }
+Name :: struct { @embed head: Node; }
+
+main :: () { n := Node{kind: .comment}; }

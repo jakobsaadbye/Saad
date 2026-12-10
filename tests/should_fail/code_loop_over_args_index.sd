@@ -2,7 +2,7 @@
 count :: (c: Code) -> int {
     n := 0;
     if c.kind == .call {
-        call := c as *ast.FunctionCall;
+        call := c;
         for arg, i in call.args { n += 1; }
     }
     return n;

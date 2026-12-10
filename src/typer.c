@@ -68,7 +68,22 @@ typedef struct Typer {
     DynamicArray function_locals;       // of *AstIdentifier. The variables declared in the functions being checked, see warn_unused_locals()
     DynamicArray pending_newtype_methods; // of PendingNewtypeMethod. Methods of newtypes that aren't resolved yet, see register_method_early()
     bool         plain_assignment_target; // Set while checking the place of 'x = value', which gives x a value without using it
+
+    // Kind enums (docs/kind_enums.md)
+    DynamicArray narrowings;       // of Narrowing. The variables narrowed by a check of their kind where the code is now
+    bool         allow_enum_group; // Set while checking the value of 'x.kind == .expr' or a case: a group of a kind enum may be there
 } Typer;
+
+// x.kind == .struct: x is a *TypeStruct here, see push_narrowings
+typedef struct EnclosingLoop EnclosingLoop;
+typedef struct Narrowing {
+    AstIdentifier *variable;
+    Type          *type;        // The pointer to the subtype
+    bool           ended;       // x was given another value after the check
+    AstEnumerator *by;          // The value or group of the check
+    Ast           *site;        // The check
+    EnclosingLoop *loop;        // The loop the check is in: x can't be given another value in a loop inside the narrowing
+} Narrowing;
 
 #define GENERIC_DEPTH_LIMIT 64
 
@@ -98,6 +113,9 @@ static AstExpr *tree_integer(Typer *typer, long long value, Ast *at);
 static AstExpr *tree_bool(Typer *typer, bool value, Ast *at);
 static AstExpr *tree_call(Typer *typer, char *name, AstExpr **args, int count, Ast *at);
 static const char *tree_operator(TokenType op);
+static const char *tree_unary_operator(AstUnary *unary);
+static const char *code_operator(AstExpr *node);
+static AstExpr *tree_enum_value(Typer *typer, const char *name, Ast *at);
 static Type *error_type(Typer *typer);
 static bool is_null_type(Type *type);
 static bool is_void_pointer_to_typed(Type *wanted, Type *given);
@@ -145,11 +163,25 @@ static AstArgument *code_argument(AstFunctionCall *call, int index);
 static char *code_argument_name(AstFunctionCall *call, AstArgument *arg);
 static char *code_variadic_name(AstFunctionCall *call);
 static AstExpr *known_code(Typer *typer, AstExpr *expr, AstIdentifier **from);
-static Type *ast_type(Typer *typer, char *name, Ast *at);
+
 static void mark_runs_only_as_tree(Typer *typer);
 bool always_returns(Ast *stmt);
+static bool always_exits(Ast *stmt);
+static void push_narrowings(Typer *typer, AstExpr *condition, bool when_true);
+static void pop_narrowings(Typer *typer, int count);
 static AstExpr *tree_null(Typer *typer, Ast *at);
+static AstExpr *kind_holder_variable(AstExpr *left);
+static Type *ast_type(Typer *typer, char *name, Ast *at);
+static Type *narrowed_type(Typer *typer, AstIdentifier *variable);
+static bool in_enum_group(AstEnumerator *etor, AstEnumerator *group);
+static bool check_enum_groups(Typer *typer, AstEnum *ast_enum);
+static bool check_kind_enum(Typer *typer, AstEnum *ast_enum);
 static Type *pointer_to(Typer *typer, Type *type);
+static void push_narrowings(Typer *typer, AstExpr *condition, bool when_true);
+static AstEnumerator *find_enum_group(AstEnum *enum_defn, char *name);
+static void pop_narrowings(Typer *typer, int count);
+static Type *narrowed_type(Typer *typer, AstIdentifier *variable);
+static bool end_narrowings(Typer *typer, AstIdentifier *variable, Ast *at);
 static bool check_known_declaration(Typer *typer, AstDeclaration *decl, bool *handled);
 void statically_cast_literal(AstLiteral *untyped_literal, Type *cast_into);
 void reserve_local_storage(AstFunctionDefn *func_defn, int size);
@@ -486,6 +518,16 @@ bool check_file(Typer *typer, AstFile *ast_file) {
         Ast *stmt = ((Ast **)(ast_file->statements.items))[i];
         if (stmt->kind == AST_IMPORT) continue; // Done above
         if (!check_statement_and_recover(typer, stmt)) all_ok = false;
+    }
+
+    // The bases and the subtypes of the kind enums, 'NodeKind :: enum: Node', also when no kind narrows
+    for (int i = 0; i < ast_file->statements.count; i++) {
+        Ast *stmt = ((Ast **)(ast_file->statements.items))[i];
+        if (stmt->kind != AST_ENUM || !((AstEnum *)stmt)->base || ((AstEnum *)stmt)->base_checked) continue;
+        if (!(stmt->flags & AST_FLAG_IS_TYPE_CHECKED)) continue;   // Its errors are reported
+        Typer current_state = *typer;
+        if (!check_kind_enum(typer, (AstEnum *)stmt)) all_ok = false;
+        typer_restore_state(typer, current_state);
     }
 
     ast_file->check_state = 2;
@@ -930,6 +972,7 @@ bool check_extern(Typer *typer, AstExtern *ast_extern) {
 
 bool check_block(Typer *typer, AstBlock *block) {
     typer->current_scope = block;
+    int narrowings_before = typer->narrowings.count;   // Those after an early exit last to the end of the block
 
     // After an error the other statements are still checked, but not in an instance of a generic, which is checked for
     // each set of type arguments
@@ -937,10 +980,17 @@ bool check_block(Typer *typer, AstBlock *block) {
     for (int i = 0; i < block->statements.count; i++) {
         Ast *stmt = ((Ast **)block->statements.items)[i];
         if (typer->generic_depth > 0 && !typer->indexing_unused_generics) {
-            if (!check_statement(typer, stmt)) return false;
+            if (!check_statement(typer, stmt)) { pop_narrowings(typer, narrowings_before); return false; }
         } else if (!check_statement_and_recover(typer, stmt)) {
             all_ok = false;
             typer->current_scope = block;
+        }
+        // After 'if x.kind != .v { return ...; }' the rest of the block runs only when x.kind is .v, so it narrows x
+        if (stmt->kind == AST_IF) {
+            AstIf *ast_if = (AstIf *)stmt;
+            if (!ast_if->else_block && ast_if->else_ifs.count == 0 && ast_if->then_block && always_exits((Ast *)ast_if->then_block)) {
+                push_narrowings(typer, ast_if->condition, false);
+            }
         }
         // After an if that is known while compiling and returns, e.g if c.kind != .binary { return c.text; } of a Code c, the
         // rest doesn't run, and isn't checked nor compiled
@@ -949,6 +999,7 @@ bool check_block(Typer *typer, AstBlock *block) {
             break;
         }
     }
+    pop_narrowings(typer, narrowings_before);
     if (!all_ok) return false;
     typer->current_scope = block->parent;
 
@@ -4403,7 +4454,6 @@ bool types_are_equal(Type *lhs, Type *rhs) {
         // Type names should have been resolved at this point
         assert(false && "Comparing an unresolved struct or enum in types_are_equal()"); 
     }
-
     // A pointer to a value of a type that has the methods of an interface, or null, where the interface is wanted. The
     // backend makes the interface value of the pointer and the table of the methods (convert_aggregate)
     // A value of an interface that implements the wanted one, e.g a Sequence<int> where an Iterable<int> is wanted
@@ -4563,6 +4613,12 @@ bool check_assignment(Typer *typer, AstAssignment *assign) {
 
     Type *expr_type = check_expression(typer, assign->expr, lhs_type);
     if (!expr_type) return false;
+
+    // x = value ends a narrowing of x by its kind, after the value, which may still use it, e.g x = x.constant
+    if (assign->op == ASSIGN_EQUAL && is_literal_identifier(assign->lhs) && typer->narrowings.count > 0) {
+        AstIdentifier *target = ((AstLiteral *)assign->lhs)->as.value.identifier.resolved_identifier;
+        if (target && narrowed_type(typer, target) && !end_narrowings(typer, target, (Ast *)assign)) return false;
+    }
 
     if (!types_are_equal(lhs_type, expr_type)) {
         AstExpr *slice = collection_as_slice(typer, assign->expr, lhs_type);
@@ -5799,7 +5855,7 @@ bool declare_switch_binding(Typer *typer, AstSwitch *sw, AstCase *c, AstExpr *va
 bool case_constant(AstExpr *value, int64_t *out) {
     if (value->head.kind == AST_ENUM_LITERAL) {
         AstEnumLiteral *lit = (AstEnumLiteral *)value;
-        if (lit->enum_member == NULL) return false;
+        if (lit->enum_member == NULL || lit->enum_member->is_group) return false;   // A group takes the values no other case has
         *out = lit->enum_member->value;
         return true;
     }
@@ -6312,10 +6368,45 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
         return false;
     }
 
-    // The chain of ifs
-    AstIf *first = NULL;
+    // switch x.kind of a kind enum: each case compares x.kind, so that it narrows x, e.g case .struct { x.members }. A case
+    // of a group, e.g case .expr, takes the values that the other cases don't name, so it comes after them
+    AstIdentifier *kind_of = NULL;
+    char          *kind_member = NULL;
+    if (subject && subject->type->kind == TYPE_ENUM && ((TypeEnum *)subject->type)->node && ((TypeEnum *)subject->type)->node->has_subtypes &&
+        sw->subject->head.kind == AST_MEMBER_ACCESS && kind_holder_variable(((AstMemberAccess *)sw->subject)->left)) {
+        AstMemberAccess *ma = (AstMemberAccess *)sw->subject;
+        kind_of     = ((AstLiteral *)kind_holder_variable(ma->left))->as.value.identifier.resolved_identifier;
+        kind_member = ((AstLiteral *)ma->right)->as.value.identifier.name;
+    }
+    // The cases of values first, then those of groups, the groups inside others first, e.g .literal before .expr
+    int *order = malloc((sw->cases.count + 1) * sizeof(int));
+    int *rank  = malloc((sw->cases.count + 1) * sizeof(int));
+    int  order_count = 0;
     for (int i = 0; i < sw->cases.count; i++) {
         AstCase *c = ((AstCase **)sw->cases.items)[i];
+        if (c->is_else) continue;
+        int r = INT_MAX;
+        for (int j = 0; subject && subject->type->kind == TYPE_ENUM && ((TypeEnum *)subject->type)->node && j < c->values.count; j++) {
+            AstExpr *value = ((AstExpr **)c->values.items)[j];
+            if (value->head.kind != AST_ENUM_LITERAL) continue;
+            AstEnum *ast_enum = ((TypeEnum *)subject->type)->node;
+            char *name = ((AstEnumLiteral *)value)->identifier->name;
+            AstEnumerator *group = find_enum_member(ast_enum, name) ? NULL : find_enum_group(ast_enum, name);
+            if (group && group->depth < r) r = group->depth;
+        }
+        int at = order_count++;
+        while (at > 0 && rank[at - 1] < r) { order[at] = order[at - 1]; rank[at] = rank[at - 1]; at--; }
+        order[at] = i; rank[at] = r;
+    }
+    free(rank);
+    for (int i = 0; i < sw->cases.count; i++) {
+        if (((AstCase **)sw->cases.items)[i]->is_else) order[order_count++] = i;
+    }
+
+    // The chain of ifs
+    AstIf *first = NULL;
+    for (int o = 0; o < order_count; o++) {
+        AstCase *c = ((AstCase **)sw->cases.items)[order[o]];
         if (c->is_else) {
             if (first) first->else_block = c->block;
             else       da_append(&lowered->statements, c->block);
@@ -6325,7 +6416,8 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
         AstExpr *condition = NULL;
         for (int j = 0; j < c->values.count; j++) {
             AstExpr *value = ((AstExpr **)c->values.items)[j];
-            AstExpr *test  = case_condition(typer, sw, subject, value);
+            AstExpr *test  = kind_of ? (AstExpr *)make_binary(typer, TOKEN_DOUBLE_EQUAL, member_of_local(typer, kind_of, kind_member, (Ast *)value), value, (Ast *)value)
+                                     : case_condition(typer, sw, subject, value);
             if (!test) return false;
             condition = condition ? (AstExpr *)make_binary(typer, TOKEN_LOGICAL_OR, condition, test, (Ast *)value) : test;
         }
@@ -6348,6 +6440,7 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
         }
     }
 
+    free(order);
     bool ok = check_block(typer, lowered);
     typer->current_scope = scope_before;
     if (!ok) return false;
@@ -6381,6 +6474,20 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
         AstEnum *node = ((TypeEnum *)subject->type)->node;
         StringBuilder missing = sb_init(32);
         int missing_count = 0;
+        // A case of a group handles the values in it
+        for (int i = 0; i < sw->cases.count; i++) {
+            AstCase *c = ((AstCase **)sw->cases.items)[i];
+            for (int j = 0; j < c->values.count; j++) {
+                AstExpr *value = ((AstExpr **)c->values.items)[j];
+                if (value->head.kind != AST_ENUM_LITERAL || !((AstEnumLiteral *)value)->enum_member || !((AstEnumLiteral *)value)->enum_member->is_group) continue;
+                AstEnumerator *group = ((AstEnumLiteral *)value)->enum_member;
+                for (int k = 0; k < node->enumerators.count; k++) {
+                    AstEnumerator *etor = ((AstEnumerator **)node->enumerators.items)[k];
+                    int64_t v = etor->value;
+                    if (in_enum_group(etor, group)) da_append(&seen, v);
+                }
+            }
+        }
         for (int i = 0; i < node->enumerators.count; i++) {
             AstEnumerator *etor = ((AstEnumerator **)node->enumerators.items)[i];
             bool handled = false;
@@ -6405,19 +6512,37 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
 
 static bool check_if_blocks(Typer *typer, AstIf *ast_if);
 
+static bool check_if_narrowed(Typer *typer, AstIf *ast_if);
+
+// The narrowings of the conditions of an if last until its end
 bool check_if(Typer *typer, AstIf *ast_if) {
+    int narrowings_before = typer->narrowings.count;
+    bool ok = check_if_narrowed(typer, ast_if);
+    pop_narrowings(typer, narrowings_before);
+    return ok;
+}
+
+static bool check_if_narrowed(Typer *typer, AstIf *ast_if) {
     // A condition that is known while compiling, e.g c.kind == .binary of a Code c: only the branch that runs is checked
+    // It narrows like any if, e.g c is an *ast.Function after c.kind == .function
     bool value;
+    int narrowings_before = typer->narrowings.count;
     while (fold_condition(typer, ast_if->condition, &value)) {
         if (value) {
             ast_if->is_known    = true;
             ast_if->known_block = ast_if->then_block;
-            return check_block(typer, ast_if->then_block);
+            push_narrowings(typer, ast_if->condition, true);
+            bool ok = check_block(typer, ast_if->then_block);
+            pop_narrowings(typer, narrowings_before);
+            return ok;
         }
+        push_narrowings(typer, ast_if->condition, false);
         if (ast_if->else_ifs.count == 0) {
             ast_if->is_known    = true;
             ast_if->known_block = ast_if->else_block;
-            return ast_if->else_block ? check_block(typer, ast_if->else_block) : true;
+            bool ok = ast_if->else_block ? check_block(typer, ast_if->else_block) : true;
+            pop_narrowings(typer, narrowings_before);
+            return ok;
         }
         // The first else if is the if
         AstIf *next = ((AstIf **)ast_if->else_ifs.items)[0];
@@ -6451,18 +6576,24 @@ bool check_if(Typer *typer, AstIf *ast_if) {
 }
 
 static bool check_if_blocks(Typer *typer, AstIf *ast_if) {
+    // A check of a kind narrows in the block where it is true, and in the else ifs and the else where it is false
+    int narrowed = typer->narrowings.count;
+    push_narrowings(typer, ast_if->condition, true);
     bool ok = check_block(typer, ast_if->then_block);
+    pop_narrowings(typer, narrowed);
     if (!ok) return false;
 
+    push_narrowings(typer, ast_if->condition, false);
     for (int i = 0; i < ast_if->else_ifs.count; i++) {
         AstIf *else_if = da_get_deref(ast_if->else_ifs, i);
         ok = check_statement(typer, (Ast *)(else_if));
-        if (!ok) return false;
+        if (!ok) { pop_narrowings(typer, narrowed); return false; }
     }
     if (ast_if->else_block) {
         ok = check_block(typer, ast_if->else_block);
-        if (!ok) return false;
+        if (!ok) { pop_narrowings(typer, narrowed); return false; }
     }
+    pop_narrowings(typer, narrowed);
     return true;
 }
 
@@ -6765,6 +6896,18 @@ bool check_defer(Typer *typer, AstDefer *defer) {
         return false;
     }
     return check_statement(typer, defer->statement);
+}
+
+// True if every way through the block leaves it: a return, a throw, a break or a continue
+static bool always_exits(Ast *stmt) {
+    if (always_returns(stmt)) return true;
+    if (stmt->kind != AST_BLOCK) return stmt->kind == AST_THROW || stmt->kind == AST_BREAK_OR_CONTINUE;
+    AstBlock *block = (AstBlock *)stmt;
+    for (int i = 0; i < block->statements.count; i++) {
+        Ast *inner = ((Ast **)block->statements.items)[i];
+        if (inner->kind == AST_THROW || inner->kind == AST_BREAK_OR_CONTINUE) return true;
+    }
+    return false;
 }
 
 // True if every way through the statement ends in a return, e.g an if with an else, or a switch, where every branch returns
@@ -7616,11 +7759,11 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
     }
     case AST_UNARY: {
         AstUnary *unary = (AstUnary *)expr;
-        const char *op = unary->operator == OP_NOT ? "!" : (unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS) ? "-" : NULL;
+        const char *op = tree_unary_operator(unary);
         if (!op) break;
         AstExpr *operand = code_node_of(typer, unary->expr, at);
         if (!operand) return NULL;
-        AstExpr *args[3] = { text, tree_string(typer, (char *)op, at), operand };
+        AstExpr *args[3] = { text, tree_enum_value(typer, op, at), operand };
         node = code_call(typer, "astUnary", args, 3, at);
         break;
     }
@@ -7632,7 +7775,7 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         if (!left) return NULL;
         AstExpr *right = code_node_of(typer, binary->right, at);
         if (!right) return NULL;
-        AstExpr *args[4] = { text, tree_string(typer, (char *)op, at), left, right };
+        AstExpr *args[4] = { text, tree_enum_value(typer, op, at), left, right };
         node = code_call(typer, "astBinary", args, 4, at);
         break;
     }
@@ -7645,7 +7788,7 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         AstExpr *ident[2] = { tree_string(typer, name, at), tree_string(typer, name, at) };
         AstExpr *right = code_call(typer, "astIdentifier", ident, 2, at);
         if (!right) return NULL;
-        AstExpr *args[4] = { text, tree_string(typer, ".", at), left, right };
+        AstExpr *args[4] = { text, tree_enum_value(typer, "member", at), left, right };
         node = code_call(typer, "astBinary", args, 4, at);
         break;
     }
@@ -7655,7 +7798,7 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         if (!left) return NULL;
         AstExpr *index = code_node_of(typer, access->index_expr, at);
         if (!index) return NULL;
-        AstExpr *args[4] = { text, tree_string(typer, "[", at), left, index };
+        AstExpr *args[4] = { text, tree_enum_value(typer, "index", at), left, index };
         node = code_call(typer, "astBinary", args, 4, at);
         break;
     }
@@ -7715,12 +7858,13 @@ static AstExpr *code_unwrap(AstExpr *expr) {
 // The kinds of trees, as AstKind of std/prelude/ast.sd names them
 enum { TK_IDENTIFIER, TK_LITERAL, TK_BINARY, TK_UNARY, TK_CALL, TK_EXPR, TK_VALUE, TK_FUNCTION, TK_STRUCT_LITERAL, TK_BLOCK, TK_STATEMENT, TK_COUNT };
 
-static const char *tree_kind_names[TK_COUNT] = { "identifier", "literal", "binary", "unary", "call", "expr", "value", "function", "struct_literal", "block", "statement" };
+static const char *tree_kind_names[TK_COUNT] = { "identifier", "literal", "binary", "unary", "call", "expr", "value", "function", "structLiteral", "block", "statement" };
 
 static int tree_kind_of(AstExpr *expr) {
     expr = code_unwrap(expr);
     switch (expr->head.kind) {
     case AST_LITERAL:       return ((AstLiteral *)expr)->kind == LITERAL_IDENTIFIER ? TK_IDENTIFIER : TK_LITERAL;
+    case AST_ENUM_LITERAL:  return TK_LITERAL; // e.g .red
     case AST_UNARY: {
         AstUnary *unary = (AstUnary *)expr;
         return unary->operator == OP_NOT || unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS ? TK_UNARY : TK_EXPR;
@@ -7877,12 +8021,7 @@ static char *known_code_string(Typer *typer, AstExpr *expr) {
     if (strcmp(member, "text") == 0) return code_text(node);
     if (strcmp(member, "kind") == 0) return (char *)kind;
     if (strcmp(member, "name") == 0 && strcmp(kind, "identifier") == 0) return ((AstLiteral *)node)->as.value.identifier.name;
-    if (strcmp(member, "op") == 0 && strcmp(kind, "binary") == 0) {
-        if (node->head.kind == AST_MEMBER_ACCESS) return ".";
-        if (node->head.kind == AST_ARRAY_ACCESS)  return "[";
-        return (char *)tree_operator(((AstBinary *)node)->operator);
-    }
-    if (strcmp(member, "op") == 0 && strcmp(kind, "unary") == 0) return ((AstUnary *)node)->operator == OP_NOT ? "!" : "-";
+    if (strcmp(member, "op") == 0 && (strcmp(kind, "binary") == 0 || strcmp(kind, "unary") == 0)) return (char *)code_operator(node);   // e.g "add" of .add
     return NULL;
 }
 
@@ -7920,7 +8059,13 @@ static bool fold_known_condition(Typer *typer, AstExpr *expr, bool *value, bool 
         char *a = known_code_string(typer, known);
         if (!a) { known = binary->right; other = binary->left; a = known_code_string(typer, known); }
         if (!a) return false;
-        bool is_kind = known->head.kind == AST_MEMBER_ACCESS && strcmp(((AstLiteral *)((AstMemberAccess *)known)->right)->as.value.identifier.name, "kind") == 0;
+        // kind and op are enums, e.g c.kind == .binary and b.op == .equal. The others are strings, e.g b.text == "x"
+        char *known_member = known->head.kind == AST_MEMBER_ACCESS ? ((AstLiteral *)((AstMemberAccess *)known)->right)->as.value.identifier.name : "";
+        bool is_kind = strcmp(known_member, "kind") == 0 || strcmp(known_member, "op") == 0;
+        if (is_literal_identifier(known)) {   // op of op := b.op
+            AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)known)->as.value.identifier.name);
+            if (ident && ident->type && ident->type->kind == TYPE_ENUM) is_kind = true;
+        }
         char *b = NULL;
         if (is_kind && other->head.kind == AST_ENUM_LITERAL && !((AstEnumLiteral *)other)->explicit_type) b = ((AstEnumLiteral *)other)->identifier->name;
         if (!is_kind && other->head.kind == AST_LITERAL && ((AstLiteral *)other)->kind == LITERAL_STRING) b = ((AstLiteral *)other)->as.value.string.data;
@@ -7991,7 +8136,8 @@ static Type *check_code_part_value(Typer *typer, AstExpr *read, AstExpr *part, A
 
 // A Code parameter read as a value: the *ast.Code of its code
 static Type *check_code_value(Typer *typer, AstLiteral *literal, AstIdentifier *param) {
-    return check_code_part_value(typer, (AstExpr *)literal, param->code, param, NULL);
+    // Narrowed by a check of its kind, e.g an *ast.Function after c.kind == .function
+    return check_code_part_value(typer, (AstExpr *)literal, param->code, param, narrowed_type(typer, param));
 }
 
 // isComparison := b.op == "==" || b.op == "!=", of a condition that is known while compiling, or op := b.op, of what is
@@ -8008,6 +8154,14 @@ static bool check_known_value_declaration(Typer *typer, AstDeclaration *decl, As
                strcmp(((AstLiteral *)((AstMemberAccess *)value)->right)->as.value.identifier.name, "kind") == 0 ||
                !(text = known_code_string(typer, value))) {
         return true;
+    } else if (strcmp(((AstLiteral *)((AstMemberAccess *)value)->right)->as.value.identifier.name, "op") == 0) {
+        // op := b.op: a known value of ast.BinaryOperator (or UnaryOperator), by its name, e.g "add"
+        AstIdentifier *from = NULL;
+        AstExpr *part = known_code(typer, ((AstMemberAccess *)value)->left, &from);
+        Type *ops = part ? ast_type(typer, strcmp(code_kind(code_unwrap(part)), "binary") == 0 ? "BinaryOperator" : "UnaryOperator", (Ast *)value) : NULL;
+        if (!ops) return true;
+        ident->known_string = text;
+        ident->type         = ops;
     } else {
         ident->known_string = text;
         ident->type         = (Type *)typer->type_string;
@@ -8139,6 +8293,12 @@ static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled)
         if (!wanted) return NULL;
     } else if (strcmp(member, "type") == 0) {
         value = node->type ? make_type_value(typer, node->type, (Ast *)ma) : tree_null(typer, (Ast *)ma);
+    } else if (strcmp(member, "op") == 0 && (strcmp(kind, "binary") == 0 || strcmp(kind, "unary") == 0)) {
+        const char *op = code_operator(node);
+        if (!op) return NULL;
+        value  = tree_enum_value(typer, op, (Ast *)ma);
+        wanted = ast_type(typer, strcmp(kind, "binary") == 0 ? "BinaryOperator" : "UnaryOperator", (Ast *)ma);
+        if (!wanted) return NULL;
     } else if (strcmp(member, "text") == 0 || strcmp(member, "op") == 0 || strcmp(member, "name") == 0) {
         char *text = known_code_string(typer, (AstExpr *)ma);
         if (!text) {
@@ -8388,6 +8548,8 @@ typedef struct TreeLayout {
     int              offsets[TK_COUNT][TM_COUNT];  // Of each member of each kind, or -1 when it has none
     int              sizes[TK_COUNT][TM_COUNT];    // Of the ints, at most 8
     int              list_data, list_count, list_capacity, list_allocator;
+    TypeEnum        *binary_operators, *unary_operators;   // ast.BinaryOperator and ast.UnaryOperator
+    int              unary_ops[3];                         // The values of .not, .negate and .spread
 } TreeLayout;
 
 static TreeLayout tree_layout;
@@ -8564,7 +8726,7 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
     }
 
     if (spread) {
-        baker_set_string(B, node, kind, TM_OP, "...");
+        baker_set_int(B, node, kind, TM_OP, tree_layout.unary_ops[2]);   // .spread
         int operand = baker_node(B, expr, depth + 1, true);
         baker_set_node(B, node, kind, TM_OPERAND, operand);
         return node;
@@ -8584,12 +8746,9 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
     }
     case TK_BINARY:
     case TK_UNARY: {
-        const char *op = "";
-        if (expr->head.kind == AST_MEMBER_ACCESS)     op = ".";
-        else if (expr->head.kind == AST_ARRAY_ACCESS) op = "[";
-        else if (expr->head.kind == AST_BINARY)       op = tree_operator(((AstBinary *)expr)->operator);
-        else if (expr->head.kind == AST_UNARY)        op = ((AstUnary *)expr)->operator == OP_NOT ? "!" : "-";
-        baker_set_string(B, node, kind, TM_OP, op);
+        const char *op = code_operator(expr);
+        TypeEnum *ops = kind == TK_BINARY ? tree_layout.binary_operators : tree_layout.unary_operators;
+        if (op) baker_set_int(B, node, kind, TM_OP, ast_kind_value(ops, op));
         const char *names[2]     = { kind == TK_BINARY ? "left" : "operand", "right" };
         TreeMember  members[2]   = { kind == TK_BINARY ? TM_LEFT : TM_OPERAND, TM_RIGHT };
         for (int i = 0; i < (kind == TK_BINARY ? 2 : 1); i++) {
@@ -8780,6 +8939,12 @@ static bool find_tree_layout(Typer *typer, Ast *at) {
     Type *kinds = ast_type(typer, "AstKind", at);
     if (!kinds || kinds->kind != TYPE_ENUM) return false;
     for (int i = 0; i < TK_COUNT; i++) layout.kinds[i] = ast_kind_value((TypeEnum *)kinds, tree_kind_names[i]);
+    Type *binary_operators = ast_type(typer, "BinaryOperator", at), *unary_operators = ast_type(typer, "UnaryOperator", at);
+    if (!binary_operators || binary_operators->kind != TYPE_ENUM || !unary_operators || unary_operators->kind != TYPE_ENUM) return false;
+    layout.binary_operators = (TypeEnum *)binary_operators;
+    layout.unary_operators  = (TypeEnum *)unary_operators;
+    const char *unary_names[3] = { "not", "negate", "spread" };
+    for (int i = 0; i < 3; i++) layout.unary_ops[i] = ast_kind_value(layout.unary_operators, unary_names[i]);
     // The layout of a list, [..]T, from the member args: data, count, capacity and allocator
     AstIdentifier *args_member = tree_member(layout.types[TK_CALL], "args");
     Type *list_type = args_member ? args_member->type : NULL;
@@ -9658,24 +9823,52 @@ static AstExpr *tree_call(Typer *typer, char *name, AstExpr **args, int count, A
     return (AstExpr *)call;
 }
 
+// The name of the ast.BinaryOperator of an operator, e.g "add" of +, or NULL when a tree has no node for it
 static const char *tree_operator(TokenType op) {
     switch ((int)op) {
-    case TOKEN_LOGICAL_OR:    return "||";
-    case TOKEN_LOGICAL_AND:   return "&&";
-    case TOKEN_DOUBLE_EQUAL:  return "==";
-    case TOKEN_NOT_EQUAL:     return "!=";
-    case '<':                 return "<";
-    case '>':                 return ">";
-    case TOKEN_LESS_EQUAL:    return "<=";
-    case TOKEN_GREATER_EQUAL: return ">=";
-    case '+':                 return "+";
-    case '-':                 return "-";
-    case '*':                 return "*";
-    case '/':                 return "/";
-    case '%':                 return "%";
-    case TOKEN_DOUBLE_QUESTION: return "??";
-    default:                  return NULL;
+    case TOKEN_LOGICAL_OR:      return "or";
+    case TOKEN_LOGICAL_AND:     return "and";
+    case TOKEN_DOUBLE_EQUAL:    return "equal";
+    case TOKEN_NOT_EQUAL:       return "notEqual";
+    case '<':                   return "less";
+    case '>':                   return "greater";
+    case TOKEN_LESS_EQUAL:      return "lessEqual";
+    case TOKEN_GREATER_EQUAL:   return "greaterEqual";
+    case '+':                   return "add";
+    case '-':                   return "subtract";
+    case '*':                   return "multiply";
+    case '/':                   return "divide";
+    case '%':                   return "modulo";
+    case TOKEN_DOUBLE_QUESTION: return "orElse";
+    default:                    return NULL;
     }
+}
+
+// The name of the ast.UnaryOperator of an operator, e.g "not" of !, or NULL when a tree has no node for it
+static const char *tree_unary_operator(AstUnary *unary) {
+    if (unary->operator == OP_NOT) return "not";
+    if (unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS) return "negate";
+    return NULL;
+}
+
+// The op of a node of a tree, binary or unary, as the name of the value of ast.BinaryOperator or ast.UnaryOperator
+static const char *code_operator(AstExpr *node) {
+    if (node->head.kind == AST_MEMBER_ACCESS) return "member";
+    if (node->head.kind == AST_ARRAY_ACCESS)  return "index";
+    if (node->head.kind == AST_BINARY)        return tree_operator(((AstBinary *)node)->operator);
+    if (node->head.kind == AST_UNARY)         return tree_unary_operator((AstUnary *)node);
+    return NULL;
+}
+
+// A value of an enum of std/prelude/ast.sd, e.g .add, which takes the enum that is wanted where it is
+static AstExpr *tree_enum_value(Typer *typer, const char *name, Ast *at) {
+    AstEnumLiteral *literal = ast_allocate(typer->parser, sizeof(AstEnumLiteral));
+    literal->head.head       = *at;
+    literal->head.head.kind  = AST_ENUM_LITERAL;
+    literal->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+    literal->identifier      = ast_allocate(typer->parser, sizeof(AstIdentifier));
+    literal->identifier->name = (char *)name;
+    return (AstExpr *)literal;
 }
 
 static void report_not_in_tree(Typer *typer, AstExpr *expr, const char *what) {
@@ -9803,11 +9996,11 @@ static AstExpr *tree_node_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, As
     }
     case AST_UNARY: {
         AstUnary *unary = (AstUnary *)b;
-        const char *op = unary->operator == OP_NOT ? "!" : unary->operator == OP_UNARY_MINUS ? "-" : NULL;
+        const char *op = unary->operator == OP_NOT ? "not" : unary->operator == OP_UNARY_MINUS ? "negate" : NULL;
         if (!op) { report_not_in_tree(typer, b, "This operator"); return NULL; }
         AstExpr *operand = tree_of(typer, copy, unary->expr, a ? ((AstUnary *)a)->expr : NULL);
         if (!operand) return NULL;
-        AstExpr *args[2] = { tree_string(typer, (char *)op, at), operand };
+        AstExpr *args[2] = { tree_enum_value(typer, op, at), operand };
         return tree_call(typer, "astTreeUnary", args, 2, at);
     }
     case AST_BINARY: {
@@ -9818,7 +10011,7 @@ static AstExpr *tree_node_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, As
         if (!left) return NULL;
         AstExpr *right = tree_of(typer, copy, binary->right, a ? ((AstBinary *)a)->right : NULL);
         if (!right) return NULL;
-        AstExpr *args[3] = { tree_string(typer, (char *)op, at), left, right };
+        AstExpr *args[3] = { tree_enum_value(typer, op, at), left, right };
         return tree_call(typer, "astTreeBinary", args, 3, at);
     }
     case AST_FUNCTION_CALL: {
@@ -10332,9 +10525,12 @@ Type *check_enum_defn(Typer *typer, AstEnum *ast_enum) {
         return (Type *) enum_defn;
     }
 
+    if (ast_enum->failed) return NULL;
+
     ast_enum->is_being_checked = true;
     Type *result = check_enum_values(typer, ast_enum);
     ast_enum->is_being_checked = false;
+    if (!result) ast_enum->failed = true;
     return result;
 }
 
@@ -10392,9 +10588,61 @@ Type *check_enum_values(Typer *typer, AstEnum *ast_enum) {
     enum_defn->min_value = min_value;
     enum_defn->max_value = max_value;
 
+    if (!check_enum_groups(typer, ast_enum)) return NULL;
+    if (ast_enum->has_subtypes && !ast_enum->base) {
+        char *name = ast_enum->identifier ? ast_enum->identifier->name : "Kind";
+        report_error_ast(typer->parser, LABEL_ERROR, ast_enum->identifier ? (Ast *)ast_enum->identifier : (Ast *)ast_enum, "An enum with subtypes is the kind of a struct, which it names");
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "e.g %s :: enum: Node { ... }, with a member 'kind: %s' in Node", name, name);
+        return NULL;
+    }
+
     ast_enum->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
 
     return (Type *)enum_defn;
+}
+
+static AstEnumerator *find_enum_group(AstEnum *enum_defn, char *name) {
+    for (int i = 0; i < enum_defn->groups.count; i++) {
+        AstEnumerator *group = ((AstEnumerator **)enum_defn->groups.items)[i];
+        if (strcmp(group->name, name) == 0) return group;
+    }
+    return NULL;
+}
+
+// The names of the values and of the groups of an enum, 'expr: Expr { ... }', are each used once
+static bool check_enum_groups(Typer *typer, AstEnum *ast_enum) {
+    for (int i = 1; i < ast_enum->enumerators.count; i++) {
+        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+        for (int j = 0; j < i; j++) {
+            AstEnumerator *before = ((AstEnumerator **)ast_enum->enumerators.items)[j];
+            if (strcmp(before->name, etor->name) != 0) continue;
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)etor, "'%s' is the name of two values of '%s'", etor->name, ast_enum->identifier->name);
+            report_error_ast(typer->parser, LABEL_NOTE, (Ast *)before, "Here is the other one");
+            return false;
+        }
+    }
+    if (ast_enum->groups.count == 0) return true;
+    if (ast_enum->is_flags) {
+        report_error_ast(typer->parser, LABEL_ERROR, ((Ast **)ast_enum->groups.items)[0], "An enum flags can't have groups of values");
+        return false;
+    }
+    for (int i = 0; i < ast_enum->groups.count; i++) {
+        AstEnumerator *group = ((AstEnumerator **)ast_enum->groups.items)[i];
+        AstEnumerator *other = find_enum_member(ast_enum, group->name);
+        if (!other) {
+            for (int j = 0; j < i; j++) {
+                AstEnumerator *before = ((AstEnumerator **)ast_enum->groups.items)[j];
+                if (strcmp(before->name, group->name) == 0) { other = before; break; }
+            }
+        }
+        if (other) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)group, "'%s' is the name of a group and of %s of '%s'", group->name, other->is_group ? "another group" : "a value", ast_enum->identifier->name);
+            report_error_ast(typer->parser, LABEL_NOTE, (Ast *)other, "Here is the other one");
+            return false;
+        }
+        group->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
+    }
+    return true;
 }
 
 AstEnumerator *find_enum_member(AstEnum *enum_defn, char *name) {
@@ -10449,6 +10697,19 @@ Type *check_enum_literal(Typer *typer, AstEnumLiteral *literal, Type *lhs_type) 
 
     AstEnumerator *found = find_enum_member(enum_defn->node, enum_name);
     if (!found) {
+        // A group of values, e.g the .expr of 'c.kind == .expr'
+        AstEnumerator *group = find_enum_group(enum_defn->node, enum_name);
+        if (group) {
+            if (!typer->allow_enum_group) {
+                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)literal, "'.%s' is a group of values of '%s', not one value", enum_name, enum_defn->identifier->name);
+                report_error_ast(typer->parser, LABEL_HINT, NULL, "It is for == and != and the cases of a switch, e.g x.kind == .%s", enum_name);
+                return NULL;
+            }
+            literal->enum_member = group;
+            index_enumerator_use(literal->identifier && literal->identifier->head.start.line > 0 ? (Ast *)literal->identifier : (Ast *)literal, group);
+            return (Type *)enum_defn;
+        }
+
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(literal), "'%s' is not a member of enum '%s'", enum_name, enum_defn->identifier->name);
 
         if (enum_defn->node->enumerators.count <= 5) {
@@ -13876,6 +14137,356 @@ static char *operator_symbol_name(AstFunctionDefn *op) {
     return sb_to_string(&sb);
 }
 
+
+//
+// Kind enums and narrowing (docs/kind_enums.md)
+//
+// A value of an enum can name its subtype, e.g 'struct: TypeStruct' of TypeKind: a struct whose kind is .struct is a
+// TypeStruct, which embeds the struct of the kind first. A check of the kind of a local or a parameter narrows it:
+//
+//     if t.kind == .struct { t.members }       t is a *TypeStruct in the block
+//
+// The narrowings are kept in typer->narrowings while the code they are for is checked: the block of an if, the right
+// side of && and ||, the cases of a switch. The value of the variable is the same pointer, so nothing is lowered for it
+//
+
+// The struct that a struct embeds first, at offset 0, or null
+static TypeStruct *first_embedded_struct(TypeStruct *type) {
+    if (!type->node || !type->node->members) return NULL;
+    DynamicArray members = type->node->members->identifiers;
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
+        if (member->flags & (IDENTIFIER_IS_CONSTANT | IDENTIFIER_IS_STRUCT_METHOD)) continue;
+        if (!(member->flags & IDENTIFIER_IS_EMBEDDED) || !member->type || member->type->kind != TYPE_STRUCT || member->member_offset != 0) return NULL;
+        return (TypeStruct *)member->type;
+    }
+    return NULL;
+}
+
+static bool same_struct(TypeStruct *a, TypeStruct *b) {
+    return a == b || strcmp(type_identity((Type *)a), type_identity((Type *)b)) == 0;
+}
+
+// outer is inner, or embeds it first, or embeds a struct that does, e.g BinaryExpr embeds Expr, which embeds Code
+static bool embeds_first(TypeStruct *outer, TypeStruct *inner) {
+    for (TypeStruct *t = outer; t; t = first_embedded_struct(t)) {
+        if (same_struct(t, inner)) return true;
+    }
+    return false;
+}
+
+// The subtype of a value, resolved where its enum is declared, or null when it has none
+static TypeStruct *enumerator_subtype(Typer *typer, AstEnumerator *etor) {
+    if (!etor->subtype) return NULL;
+    if (etor->subtype->kind != TYPE_STRUCT || ((TypeStruct *)etor->subtype)->node == NULL || !(((TypeStruct *)etor->subtype)->node->head.flags & AST_FLAG_IS_TYPE_CHECKED)) {
+        Typer saved_state = *typer;
+        AstEnum *declared_in = etor->parent;
+        typer->current_file  = declared_in->head.file ? declared_in->head.file : typer->current_file;
+        typer->current_scope = declared_in->scope ? declared_in->scope : typer->current_scope;
+        Type *resolved = resolve_type(typer, etor->subtype);
+        typer_restore_state(typer, saved_state);
+        if (!resolved) return NULL;
+        if (resolved->kind != TYPE_STRUCT) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)etor->subtype, "The subtype of '.%s' is a struct that embeds the struct of the kind, not %s", etor->name, type_to_str(resolved));
+            return NULL;
+        }
+        etor->subtype = resolved;
+    }
+    return (TypeStruct *)etor->subtype;
+}
+
+// A value or a group is in a group when it is written in its braces, or in those of a group in it
+static bool in_enum_group(AstEnumerator *etor, AstEnumerator *group) {
+    for (AstEnumerator *g = etor->group; g; g = g->group) if (g == group) return true;
+    return false;
+}
+
+// What x is when x.kind is the value (or in the group): its own subtype, or that of the nearest group it is in. Each
+// subtype on the way must embed the one of the group around it first, or the base of the enum. Null when none
+static TypeStruct *kind_subtype(Typer *typer, AstEnumerator *etor, TypeStruct *base_of_enum, Ast *check) {
+    TypeStruct *result = NULL;
+    for (AstEnumerator *e = etor; e; e = e->group) {
+        if (!e->subtype) continue;
+        TypeStruct *subtype = enumerator_subtype(typer, e);
+        if (!subtype) return NULL;
+        if (!result) result = subtype;
+        AstEnumerator *outer = e->group;
+        while (outer && !outer->subtype) outer = outer->group;
+        TypeStruct *base = outer ? enumerator_subtype(typer, outer) : base_of_enum;
+        if (!base) return outer ? NULL : result;
+        if (!embeds_first(subtype, base)) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)e->subtype, "%s must embed %s first to be the subtype of '.%s'", subtype->identifier ? subtype->identifier->name : type_to_str((Type *)subtype), base->identifier ? base->identifier->name : type_to_str((Type *)base), e->name);
+            report_error_ast(typer->parser, LABEL_HINT, NULL, "Make its first member '@embed head: %s;'", base->identifier ? base->identifier->name : type_to_str((Type *)base));
+            if (check) report_error_ast(typer->parser, LABEL_NOTE, check, "Here is the check of the kind");
+            e->subtype = NULL;   // Reported once
+            return NULL;
+        }
+    }
+    return result;
+}
+
+// 'NodeKind :: enum: Node': the base is a struct with one member of the enum, its kind, and each subtype embeds the
+// subtype of the group around it first, or the base. Checked once, where the file of the enum is checked or where a
+// kind narrows first. False when it has no base or has errors
+static bool check_kind_enum(Typer *typer, AstEnum *ast_enum) {
+    if (!ast_enum->base) return false;
+    if (ast_enum->base_checked) return ast_enum->kind_member != NULL;
+    ast_enum->base_checked = true;
+    Parser *parser = typer->parser;
+    char *name = ast_enum->identifier ? ast_enum->identifier->name : "the enum";
+    if (ast_enum->is_flags) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ast_enum->base, "An enumflags can't be the kind of a struct, as a value has more flags");
+        return false;
+    }
+
+    Typer saved_state = *typer;
+    typer->current_file  = ast_enum->head.file ? ast_enum->head.file : typer->current_file;
+    typer->current_scope = ast_enum->scope ? ast_enum->scope : typer->current_scope;
+    Type *resolved = resolve_type(typer, ast_enum->base);
+    typer_restore_state(typer, saved_state);
+    if (!resolved) return false;
+    if (resolved->kind != TYPE_STRUCT || !((TypeStruct *)resolved)->node) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ast_enum->base, "'%s' is the kind of a struct, not of %s", name, type_to_str(resolved));
+        return false;
+    }
+    TypeStruct *base = (TypeStruct *)resolved;
+    AstStruct  *node = base->node;
+    if (!(node->head.flags & AST_FLAG_IS_TYPE_CHECKED) && base->identifier && !check_declaration_of(typer, base->identifier)) return false;
+    ast_enum->base = resolved;
+
+    // The member of the base that has the enum is its kind
+    AstIdentifier *kind = NULL;
+    DynamicArray members = node->members ? node->members->identifiers : (DynamicArray){0};
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
+        if (member->flags & (IDENTIFIER_IS_CONSTANT | IDENTIFIER_IS_STRUCT_METHOD)) continue;
+        if (!member->type || member->type->kind != TYPE_ENUM || ((TypeEnum *)member->type)->node != ast_enum) continue;
+        if (kind) {
+            report_error_ast(parser, LABEL_ERROR, (Ast *)member, "%s has two members of type %s, and the one that is its kind isn't known", base->identifier->name, name);
+            report_error_ast(parser, LABEL_NOTE, (Ast *)kind, "Here is the other one");
+            return false;
+        }
+        kind = member;
+    }
+    if (!kind) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ast_enum->base, "%s has no member of type %s, which would be its kind", base->identifier->name, name);
+        report_error_ast(parser, LABEL_HINT, NULL, "e.g %s :: struct { kind: %s; ... }", base->identifier->name, name);
+        return false;
+    }
+
+    // The subtypes, of the values and of the groups
+    bool ok = true;
+    for (int i = 0; i < ast_enum->enumerators.count; i++) {
+        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+        if (etor->subtype && !kind_subtype(typer, etor, base, NULL)) ok = false;
+    }
+    for (int i = 0; i < ast_enum->groups.count; i++) {
+        AstEnumerator *group = ((AstEnumerator **)ast_enum->groups.items)[i];
+        if (group->subtype && !kind_subtype(typer, group, base, NULL)) ok = false;
+    }
+    if (!ok) return false;
+    ast_enum->kind_member = kind;
+    return true;
+}
+
+// Code that can be read twice without a difference: names and members of them, e.g x.kind
+static bool is_plain_place(AstExpr *expr);
+
+// e.kind of a member of an embedded struct is e.head.kind: the identifier e under the embedded members, or null
+static AstExpr *kind_holder_variable(AstExpr *left) {
+    while (left && left->head.kind == AST_MEMBER_ACCESS && !left->replacement) {
+        AstMemberAccess *step = (AstMemberAccess *)left;
+        if (step->access_kind != MEMBER_ACCESS_STRUCT_MEMBER || !step->struct_member || !(step->struct_member->flags & IDENTIFIER_IS_EMBEDDED)) return NULL;
+        left = step->left;
+    }
+    return left && is_literal_identifier(left) ? left : NULL;
+}
+
+static bool is_plain_place(AstExpr *expr) {
+    if (expr->replacement) return false;
+    if (is_literal_identifier(expr)) return true;
+    if (expr->head.kind == AST_MEMBER_ACCESS) return is_plain_place(((AstMemberAccess *)expr)->left);
+    return false;
+}
+
+// x.kind == .v (or !=) of a local or a parameter x, whose kind enum gives .v a subtype. Gives x and the pointer to the
+// subtype it is when the check is true
+static bool kind_check(Typer *typer, AstExpr *expr, AstIdentifier **variable, Type **narrowed, AstEnumerator **by, bool *equal) {
+    if (expr->head.kind != AST_BINARY) return false;
+    AstBinary *binary = (AstBinary *)expr;
+    if (binary->operator != TOKEN_DOUBLE_EQUAL && binary->operator != TOKEN_NOT_EQUAL) return false;
+    AstExpr *value = binary->right, *kind = binary->left;
+    if (value->head.kind != AST_ENUM_LITERAL) { value = binary->left; kind = binary->right; }
+    if (value->head.kind != AST_ENUM_LITERAL || kind->head.kind != AST_MEMBER_ACCESS) return false;
+    AstEnumerator *etor = ((AstEnumLiteral *)value)->enum_member;
+    AstMemberAccess *ma = (AstMemberAccess *)kind;
+    if (!ma->left) return false;
+    // e.kind of a member of an embedded struct is e.head.kind, so the variable is under the embedded members
+    AstExpr *base = kind_holder_variable(ma->left);
+    if (!base) return false;
+    AstIdentifier *x = ((AstLiteral *)base)->as.value.identifier.resolved_identifier;
+    if (!x) x = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)base)->as.value.identifier.name);
+    if (!x || (x->flags & (IDENTIFIER_IS_GLOBAL | IDENTIFIER_IS_CONSTANT | IDENTIFIER_IS_STRUCT_MEMBER)) || !x->type) return false;
+
+    AstIdentifier *member = NULL;
+    AstEnum *ast_enum = NULL;
+    if (x->type->kind == TYPE_CODE && base == ma->left && is_literal_identifier(ma->right) &&
+        strcmp(((AstLiteral *)ma->right)->as.value.identifier.name, "kind") == 0) {
+        // c.kind of a Code parameter c, which is known while compiling: the kind of an *ast.Code
+        Type *kinds = typer->parser->ast_file ? ast_type(typer, "AstKind", (Ast *)expr) : NULL;
+        if (!kinds || kinds->kind != TYPE_ENUM || !check_kind_enum(typer, ((TypeEnum *)kinds)->node)) return false;
+        ast_enum = ((TypeEnum *)kinds)->node;
+        member   = ast_enum->kind_member;
+    } else {
+        // e.kind of a member of an embedded struct is e.head.kind
+        AstMemberAccess *access = ma;
+        while (access->head.replacement && access->head.replacement->head.kind == AST_MEMBER_ACCESS) access = (AstMemberAccess *)access->head.replacement;
+        if (access->head.replacement || access->access_kind != MEMBER_ACCESS_STRUCT_MEMBER) return false;
+        member = access->struct_member;
+        if (!member || !member->type || member->type->kind != TYPE_ENUM) return false;
+        ast_enum = ((TypeEnum *)member->type)->node;
+    }
+    if (!ast_enum || !ast_enum->has_subtypes) return false;
+    if (!etor && ((AstEnumLiteral *)value)->identifier) {   // Of a condition that is known while compiling, which isn't checked
+        char *name = ((AstEnumLiteral *)value)->identifier->name;
+        etor = find_enum_member(ast_enum, name);
+        if (!etor) etor = find_enum_group(ast_enum, name);
+    }
+    if (!etor || etor->parent != ast_enum) return false;
+    Type *x_type = x->type;
+    if (x_type->kind == TYPE_CODE) {   // A Code parameter, which is an *ast.Code as a value
+        Type *code = typer->parser->ast_file ? ast_type(typer, "Code", (Ast *)expr) : NULL;
+        if (!code) return false;
+        x_type = pointer_to(typer, code);
+    }
+    if (x_type->kind != TYPE_POINTER) return false;
+    Type *pointee = ((TypePointer *)x_type)->pointer_to;
+    if (pointee->kind != TYPE_STRUCT) return false;
+    TypeStruct *x_struct = (TypeStruct *)pointee;
+    for (int i = typer->narrowings.count - 1; i >= 0; i--) {   // x may be narrowed already, e.g to an *Expr
+        Narrowing *n = &((Narrowing *)typer->narrowings.items)[i];
+        if (n->variable != x) continue;
+        if (!n->ended) x_struct = (TypeStruct *)((TypePointer *)n->type)->pointer_to;
+        break;
+    }
+
+    // Only the kind of the base narrows, e.g the kind of Node for 'NodeKind :: enum: Node'. Another struct may hold a
+    // NodeKind too, which is just a value
+    if (!check_kind_enum(typer, ast_enum) || member != ast_enum->kind_member) return false;
+    TypeStruct *subtype = kind_subtype(typer, etor, (TypeStruct *)ast_enum->base, (Ast *)expr);
+    if (!subtype) return false;
+    if (!embeds_first(subtype, x_struct) || same_struct(subtype, x_struct)) return false;   // e.g a .return of an *Expr, which is never true
+
+    *variable = x;
+    *narrowed = pointer_to(typer, (Type *)subtype);
+    *by       = etor;
+    *equal    = binary->operator == TOKEN_DOUBLE_EQUAL;
+    return true;
+}
+
+static void push_narrowing(Typer *typer, AstIdentifier *variable, Type *type, AstEnumerator *by, Ast *site) {
+    if (!typer->narrowings.items) typer->narrowings = da_init(8, sizeof(Narrowing));
+    Narrowing n = { .variable = variable, .type = type, .by = by, .site = site, .loop = typer->enclosing_loop };
+    da_append(&typer->narrowings, n);
+}
+
+// The narrowings of a condition that was checked, where it is true (or false)
+static void push_narrowings(Typer *typer, AstExpr *condition, bool when_true) {
+    if (!condition) return;
+    if (condition->head.kind == AST_UNARY && ((AstUnary *)condition)->operator == OP_NOT) {
+        push_narrowings(typer, ((AstUnary *)condition)->expr, !when_true);
+        return;
+    }
+    if (condition->head.kind == AST_BINARY) {
+        AstBinary *binary = (AstBinary *)condition;
+        if ((binary->operator == TOKEN_LOGICAL_AND && when_true) || (binary->operator == TOKEN_LOGICAL_OR && !when_true)) {
+            push_narrowings(typer, binary->left, when_true);
+            push_narrowings(typer, binary->right, when_true);
+            return;
+        }
+    }
+    AstIdentifier *variable; Type *type; AstEnumerator *by; bool equal;
+    if (kind_check(typer, condition, &variable, &type, &by, &equal) && equal == when_true) push_narrowing(typer, variable, type, by, (Ast *)condition);
+}
+
+static void pop_narrowings(Typer *typer, int count) {
+    if (typer->narrowings.count > count) typer->narrowings.count = count;
+}
+
+// The type of a variable where the code is now: what a check of its kind narrowed it to, or null
+static Type *narrowed_type(Typer *typer, AstIdentifier *variable) {
+    for (int i = typer->narrowings.count - 1; i >= 0; i--) {
+        Narrowing *n = &((Narrowing *)typer->narrowings.items)[i];
+        if (n->variable != variable) continue;
+        return n->ended ? NULL : n->type;
+    }
+    return NULL;
+}
+
+// x = value ends the narrowings of x. In a loop inside the narrowing, the code before it would have the wrong type in the next round
+static bool end_narrowings(Typer *typer, AstIdentifier *variable, Ast *at) {
+    for (int i = typer->narrowings.count - 1; i >= 0; i--) {
+        Narrowing *n = &((Narrowing *)typer->narrowings.items)[i];
+        if (n->variable != variable || n->ended) continue;
+        if (typer->enclosing_loop != n->loop) {
+            report_error_ast(typer->parser, LABEL_ERROR, at, "'%s' is given another value in a loop where its kind narrows it to %s", variable->name, type_to_str(n->type));
+            report_error_ast(typer->parser, LABEL_NOTE, n->site, "Here is the check of its kind");
+            report_error_ast(typer->parser, LABEL_HINT, NULL, "Give the value to another variable");
+            return false;
+        }
+        n->ended = true;
+    }
+    return true;
+}
+
+// x.kind == .expr of a group: the kind is one of the values in its braces
+static AstExpr *group_comparison(Typer *typer, AstBinary *binary, AstExpr *kind, AstEnumerator *group) {
+    Ast *at = (Ast *)binary;
+    if (!is_plain_place(kind)) {
+        report_error_ast(typer->parser, LABEL_ERROR, (Ast *)kind, "A group of values is compared to a variable or a member of one, e.g x.kind == .%s", group->name);
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "Give the kind to a variable first");
+        return NULL;
+    }
+    // A range when no other value is between its values, e.g kind >= 0 && kind <= 3, else a compare for each of them
+    AstEnum *ast_enum = group->parent;
+    int64_t min = INT64_MAX, max = INT64_MIN;
+    for (int i = 0; i < ast_enum->enumerators.count; i++) {
+        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+        if (!in_enum_group(etor, group)) continue;
+        if (etor->value < min) min = etor->value;
+        if (etor->value > max) max = etor->value;
+    }
+    bool range = true;
+    for (int i = 0; range && i < ast_enum->enumerators.count; i++) {
+        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+        if (!in_enum_group(etor, group) && etor->value >= min && etor->value <= max) range = false;
+    }
+    AstExpr *in = NULL;
+    if (range && min == max) {
+        in = (AstExpr *)make_binary(typer, TOKEN_DOUBLE_EQUAL, kind, tree_integer(typer, min, at), at);
+    } else if (range) {
+        AstExpr *first = (AstExpr *)make_binary(typer, TOKEN_GREATER_EQUAL, kind, tree_integer(typer, min, at), at);
+        AstExpr *last  = (AstExpr *)make_binary(typer, TOKEN_LESS_EQUAL, kind, tree_integer(typer, max, at), at);
+        in = (AstExpr *)make_binary(typer, TOKEN_LOGICAL_AND, first, last, at);
+    } else {
+        for (int i = 0; i < ast_enum->enumerators.count; i++) {
+            AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+            if (!in_enum_group(etor, group)) continue;
+            AstExpr *is = (AstExpr *)make_binary(typer, TOKEN_DOUBLE_EQUAL, kind, tree_integer(typer, etor->value, at), at);
+            in = in ? (AstExpr *)make_binary(typer, TOKEN_LOGICAL_OR, in, is, at) : is;
+        }
+    }
+    if (binary->operator == TOKEN_NOT_EQUAL) {
+        AstUnary *not = ast_allocate(typer->parser, sizeof(AstUnary));
+        not->head.head      = in->head;
+        not->head.head.kind = AST_UNARY;
+        not->operator       = OP_NOT;
+        not->expr           = in;
+        in = (AstExpr *)not;
+    }
+    return in;
+}
+
 Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
 
     Type *ti_lhs = NULL;
@@ -13887,6 +14498,18 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
 
     // The sides of a comparison don't take the type wanted of it, which is a bool, e.g of ok: bool = p == {1, 2}
     Type *side_ctx = is_comparison_operator(binary->operator) ? NULL : ctx_type;
+
+    // a && b: b is checked where a is true, so a check of a kind in a narrows in b, e.g t.kind == .struct && t.members.count > 0
+    if (binary->operator == TOKEN_LOGICAL_AND || binary->operator == TOKEN_LOGICAL_OR) {
+        ti_lhs = check_expression(typer, binary->left, side_ctx);
+        if (!ti_lhs) return NULL;
+        int narrowed = typer->narrowings.count;
+        push_narrowings(typer, binary->left, binary->operator == TOKEN_LOGICAL_AND);
+        ti_rhs = check_expression(typer, binary->right, side_ctx);
+        pop_narrowings(typer, narrowed);
+        if (!ti_rhs) return NULL;
+        checked_both_sides = true;
+    }
 
     // x == default and x != default: the other side gives default its type
     bool left_default  = binary->left->head.kind == AST_DEFAULT_VALUE;
@@ -13917,6 +14540,28 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
         checked_both_sides = true;
     }
 
+    // x == insertcode c, where c is the code of a group, e.g the .struct of an assert(t.kind == .struct): a group compare
+    if (!checked_both_sides && (binary->operator == TOKEN_DOUBLE_EQUAL || binary->operator == TOKEN_NOT_EQUAL)) {
+        for (int side = 0; side < 2; side++) {
+            AstExpr *insert = side == 0 ? binary->left : binary->right;
+            AstIdentifier *from = NULL;
+            if (insert->head.kind != AST_INSERT || !known_code(typer, ((AstInsert *)insert)->text, &from)) continue;
+            if (!check_expression(typer, insert, NULL)) return NULL;
+            AstExpr *value = code_unwrap(((AstInsert *)insert)->head.replacement);
+            if (!value || value->head.kind != AST_ENUM_LITERAL) continue;
+            AstEnumerator *group = ((AstEnumLiteral *)value)->enum_member;
+            if (!group || !group->is_group) continue;
+            AstExpr *other = side == 0 ? binary->right : binary->left;
+            if (!check_expression(typer, other, NULL)) return NULL;
+            AstExpr *in = group_comparison(typer, binary, other, group);
+            if (!in) return NULL;
+            Type *in_type = check_expression(typer, in, NULL);
+            if (!in_type) return NULL;
+            binary->head.replacement = in;
+            return in_type;
+        }
+    }
+
     bool is_flags_operator = binary->operator == '|' || binary->operator == '&' || binary->operator == '^';
     if (is_comparison_operator(binary->operator) || is_flags_operator) {
         // If one of the two sides contains an enum literal then use the other side to provide a potential enum
@@ -13930,8 +14575,21 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
             if (!os_type) return NULL;
 
             if (os_type->kind == TYPE_ENUM) {
+                bool allow_group = typer->allow_enum_group;
+                typer->allow_enum_group = binary->operator == TOKEN_DOUBLE_EQUAL || binary->operator == TOKEN_NOT_EQUAL;
                 Type *es_type = check_expression(typer, enum_side, os_type);
+                typer->allow_enum_group = allow_group;
                 if (!es_type) return NULL;
+
+                // x.kind == .expr: the kind is one of the values of the group
+                if (enum_side->head.kind == AST_ENUM_LITERAL && ((AstEnumLiteral *)enum_side)->enum_member && ((AstEnumLiteral *)enum_side)->enum_member->is_group) {
+                    AstExpr *in = group_comparison(typer, binary, other_side, ((AstEnumLiteral *)enum_side)->enum_member);
+                    if (!in) return NULL;
+                    Type *in_type = check_expression(typer, in, NULL);
+                    if (!in_type) return NULL;
+                    binary->head.replacement = in;
+                    return in_type;
+                }
 
                 ti_lhs = enum_lit_is_lhs ? es_type : os_type;
                 ti_rhs = enum_lit_is_lhs ? os_type : es_type;
@@ -14824,8 +15482,10 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
 
         if (ident->known_code) return check_code_part_value(typer, (AstExpr *)literal, ident->known_code, ident->known_from, ident->type);
         if (ident->known_bool || ident->known_string) {
-            AstExpr *constant = ident->known_string ? tree_string(typer, ident->known_string, (Ast *)literal) : tree_bool(typer, ident->known_bool == 2, (Ast *)literal);
-            Type *type = check_expression(typer, constant, NULL);
+            bool is_enum = ident->known_string && ident->type && ident->type->kind == TYPE_ENUM;   // op of op := b.op
+            AstExpr *constant = is_enum ? tree_enum_value(typer, ident->known_string, (Ast *)literal)
+                              : ident->known_string ? tree_string(typer, ident->known_string, (Ast *)literal) : tree_bool(typer, ident->known_bool == 2, (Ast *)literal);
+            Type *type = check_expression(typer, constant, is_enum ? ident->type : NULL);
             if (!type) return NULL;
             literal->head.replacement = constant;
             return type;
@@ -14834,6 +15494,11 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
             if (ident->code) return check_code_value(typer, literal, ident);
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)literal, "'%s' is code, which is only read where the function is called", ident->name);
             return NULL;
+        }
+        // Narrowed by a check of its kind, e.g t.kind == .struct. 'x = value' gives it a value of its own type
+        if (typer->narrowings.count > 0 && !(typer->current_place && typer->plain_assignment_target)) {
+            Type *narrowed = narrowed_type(typer, ident);
+            if (narrowed) return narrowed;
         }
         return ident->type;
     }}

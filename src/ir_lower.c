@@ -2491,6 +2491,44 @@ static AstStruct *runtime_struct(Lowerer *L, const char *name) {
     return ((TypeStruct *) ident->type)->node;
 }
 
+// The value of an enum of runtime.sd with the name, e.g the .union of TypeKind. Looked up by name, so the values can move
+static int64_t runtime_enum_value(Lowerer *L, const char *enum_name, const char *value_name) {
+    AstIdentifier *ident = L->runtime_scope ? find_identifier_in_scope(L->runtime_scope, (char *) enum_name) : NULL;
+    if (ident != NULL && ident->type != NULL && ident->type->kind == TYPE_ENUM) {
+        AstEnum *ast_enum = ((TypeEnum *) ident->type)->node;
+        for (int i = 0; i < ast_enum->enumerators.count; i++) {
+            AstEnumerator *e = ((AstEnumerator **) ast_enum->enumerators.items)[i];
+            if (!e->is_group && strcmp(e->name, value_name) == 0) return e->value;
+        }
+    }
+    lower_fail(L, NULL, "Compiler Error: The enum '%s' of runtime.sd has no value '%s'", enum_name, value_name);
+    return 0;
+}
+
+// The TypeKind of runtime.sd of a type
+static int64_t runtime_type_kind(Lowerer *L, Type *type) {
+    const char *name = "void";
+    switch (type->kind) {
+    case TYPE_VOID:     name = "void";     break;
+    case TYPE_BOOL:     name = "bool";     break;
+    case TYPE_INTEGER:  name = "int";      break;
+    case TYPE_FLOAT:    name = "float";    break;
+    case TYPE_STRING:   name = "string";   break;
+    case TYPE_ARRAY:    name = "array";    break;
+    case TYPE_POINTER:  name = "pointer";  break;
+    case TYPE_ENUM:     name = "enum";     break;
+    case TYPE_FUNCTION: name = "function"; break;
+    case TYPE_TUPLE:    name = "tuple";    break;
+    case TYPE_VARIADIC: name = "variadic"; break;
+    case TYPE_ANY:      name = "any";      break;
+    case TYPE_STRUCT:
+        name = ((TypeStruct *) type)->node->is_union ? "union" : is_optional_type(type) ? "optional" : "plainStruct";
+        break;
+    default: break;
+    }
+    return runtime_enum_value(L, "TypeKind", name);
+}
+
 static int runtime_size(Lowerer *L, const char *struct_name) {
     return runtime_struct(L, struct_name)->identifier->type->size;
 }
@@ -2751,17 +2789,17 @@ static int type_info_global(Lowerer *L, Type *type) {
 
     // The head, a Type :: struct { name: string; kind: TypeKind; size: int; flags: int; }
     write_string_field(L, global, runtime_offset(L, "Type", "name"), type_to_str(type)); // As it is written, e.g P of a local P
-    write_int_bytes(&global->data[runtime_offset(L, "Type", "kind")], type->kind - TYPE_VOID, 4);
+    write_int_bytes(&global->data[runtime_offset(L, "Type", "kind")], runtime_type_kind(L, type), 4);
     write_int_bytes(&global->data[runtime_offset(L, "Type", "size")], type->size, 4);
 
-    // What else the type is, a TypeFlags of runtime.sd: isUnion, isOptional, isFlags, isSigned, isChar, isList, isMap
-    int flags = 0;
+    // What else the type is, a TypeFlags of runtime.sd: isFlags, isSigned, isChar, isList, isMap
+    int64_t flags = 0;
     switch (type->kind) {
     case TYPE_INTEGER: {
         PrimitiveKind kind = ((TypePrimitive *) type)->kind;
         bool is_signed = kind == PRIMITIVE_INT || kind == PRIMITIVE_I8 || kind == PRIMITIVE_I16 || kind == PRIMITIVE_I32 || kind == PRIMITIVE_I64;
-        if (is_signed) flags |= 8;
-        if (kind == PRIMITIVE_CHAR) flags |= 16;
+        if (is_signed) flags |= runtime_enum_value(L, "TypeFlags", "isSigned");
+        if (kind == PRIMITIVE_CHAR) flags |= runtime_enum_value(L, "TypeFlags", "isChar");
         break;
     }
     case TYPE_POINTER: {
@@ -2781,7 +2819,7 @@ static int type_info_global(Lowerer *L, Type *type) {
         TypeEnum *enum_type = (TypeEnum *) type;
         write_pointer_field(global, runtime_offset(L, "TypeEnum", "backingType"), type_info_global(L, enum_type->backing_type));
         if (enum_type->node && enum_type->node->is_flags) {
-            flags |= 4;
+            flags |= runtime_enum_value(L, "TypeFlags", "isFlags");
         }
         int count = 0;
         int values = enum_values_global(L, enum_type, &count);
@@ -2807,10 +2845,8 @@ static int type_info_global(Lowerer *L, Type *type) {
             }
             write_slice_field(global, runtime_offset(L, "TypeStruct", "attributes"), attributes->index, attribute_count);
         }
-        if (struct_type->node->is_union) flags |= 1;
-        if (is_optional_type(type))      flags |= 2;
-        if (is_standard_collection(type, "List")) flags |= 32;
-        if (is_standard_collection(type, "Map"))  flags |= 64;
+        if (is_standard_collection(type, "List")) flags |= runtime_enum_value(L, "TypeFlags", "isList");
+        if (is_standard_collection(type, "Map"))  flags |= runtime_enum_value(L, "TypeFlags", "isMap");
         break;
     }
     default:

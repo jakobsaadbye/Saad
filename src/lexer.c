@@ -360,6 +360,9 @@ bool lex_file(Lexer *lexer) {
                 int ahead = keyword.length;
                 while (peek_char(lexer, ahead) == ' ' || peek_char(lexer, ahead) == '\t') ahead++;
                 declared = peek_char(lexer, ahead) == ':';
+                // Not the enum of 'NodeKind :: enum: Node { ... }', which names the struct it is the kind of
+                bool after_double_colon = lexer->tokens.count > 0 && ((Token *)lexer->tokens.items)[lexer->tokens.count - 1].type == TOKEN_DOUBLE_COLON;
+                if (after_double_colon && (keyword.token == TOKEN_ENUM || keyword.token == TOKEN_ENUMFLAGS)) declared = false;
             }
             if (keyword.matched && !after_dot && !declared) {
                 eat_characters(lexer, keyword.length);

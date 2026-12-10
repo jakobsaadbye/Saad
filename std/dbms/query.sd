@@ -107,7 +107,7 @@ Query :: struct <T> {
         empty: U;
         boxed: any = empty;
         q.single = boxed.type.kind != .struct;
-        if !q.single && q.selection.kind != .struct_literal && q.failure == "" {
+        if !q.single && q.selection.kind != .structLiteral && q.failure == "" {
             q.failure = "select gives a struct literal, e.g u => {u.name} or u => Summary{name: u.name}, or one value, e.g u => u.name";
         }
         return q;
@@ -266,18 +266,18 @@ Query :: struct <T> {
         }
 
         // The columns, then the conditions and the order. The joins they need come after FROM, so they are written last
-        if self.selection == null {
+        selection := self.selection;
+        if selection == null {
             if qualified { w.sb.addString("t0.*"); } else { w.sb.addString("*"); }
         } else if self.single {
-            w.write(self.selection);
+            w.write(selection);
             w.sb.addString(" AS \"value\"");
-        } else {
-            literal := self.selection as *ast.StructLiteral;
-            for value, i in literal.values {
+        } else if selection.kind == .structLiteral {
+            for value, i in selection.values {
                 if i > 0 { w.sb.addString(", "); }
                 w.write(value);
                 w.sb.addString(" AS ");
-                w.sb.addString(quoted(literal.names[i]));
+                w.sb.addString(quoted(selection.names[i]));
             }
         }
         columns := w.sb.toString();
@@ -339,7 +339,8 @@ Query :: struct <T> {
 // The expression of a lambda, e.g u.age >= 18 of u => u.age >= 18
 @private
 bodyOf :: (lambda: *ast.Code) -> *ast.Code {
-    return (lambda as *ast.Function).body;
+    if lambda.kind == .function { return lambda.body; }
+    return null;
 }
 
 // The query of every row of a table
@@ -421,18 +422,17 @@ SqlWriter :: struct {
                 }
             }
             case .unary {
-                unary := node as *ast.UnaryExpr;
-                if unary.op == "!" { self.sb.addString("NOT ("); } else { self.sb.addString("-("); }
-                self.write(unary.operand);
+                if node.op == .not { self.sb.addString("NOT ("); } else { self.sb.addString("-("); }
+                self.write(node.operand);
                 self.sb.addChar(')');
             }
             case .binary {
-                if isMember(node) { self.writeMember(node); } else { self.writeBinary(node as *ast.BinaryExpr); }
+                if isMember(node) { self.writeMember(node); } else { self.writeBinary(node); }
             }
             case .call {
                 self.writeCall(node);
             }
-            case .struct_literal {
+            case .structLiteral {
                 self.fail("A struct literal is only for select, e.g select(u => {name: u.name})");
             }
             case .function {
@@ -707,18 +707,18 @@ SqlWriter :: struct {
 
     writeBinary :: * (node: *ast.BinaryExpr) {
         // == null and != null are IS NULL and IS NOT NULL
-        if node.op == "==" || node.op == "!=" {
+        if node.op == .equal || node.op == .notEqual {
             other: *ast.Code = null;
             if isNull(node.right) { other = node.left; }
             if isNull(node.left)  { other = node.right; }
             if other != null {
                 self.sb.addChar('(');
                 self.write(other);
-                if node.op == "==" { self.sb.addString(" IS NULL)"); } else { self.sb.addString(" IS NOT NULL)"); }
+                if node.op == .equal { self.sb.addString(" IS NULL)"); } else { self.sb.addString(" IS NOT NULL)"); }
                 return;
             }
         }
-        if node.op == "??" {
+        if node.op == .orElse {
             self.sb.addString("coalesce(");
             self.write(node.left);
             self.sb.addString(", ");
@@ -726,16 +726,19 @@ SqlWriter :: struct {
             self.sb.addChar(')');
             return;
         }
-        if node.op == "[" {
+        if node.op == .index {
             self.fail(fmt.sprint("An index, e.g %, can't be made into SQL", node.text));
             return;
         }
 
-        op := node.op;
-        if op == "==" { op = "="; }
-        if op == "!=" { op = "<>"; }
-        if op == "&&" { op = "AND"; }
-        if op == "||" { op = "OR"; }
+        op := node.op.text();
+        switch node.op {
+            case .equal    { op = "="; }
+            case .notEqual { op = "<>"; }
+            case .and      { op = "AND"; }
+            case .or       { op = "OR"; }
+            else           {}
+        }
         self.sb.addChar('(');
         self.write(node.left);
         self.sb.addChar(' ');
@@ -837,34 +840,38 @@ columnIn :: (table: TableInfo, member: string) -> string {
 // A parameter of a lambda, e.g the u of u => u.age > 18, which is a row
 @private
 isParameter :: (node: *ast.Code) -> bool {
-    return node != null && node.kind == .identifier && (node as *ast.Identifier).parameter >= 0;
+    return node != null && node.kind == .identifier && node.parameter >= 0;
 }
 
 @private
 nameOf :: (node: *ast.Code) -> string {
-    return (node as *ast.Identifier).name;
+    if node.kind == .identifier { return node.name; }
+    return "";
 }
 
-// A member, e.g u.age, which is a BinaryExpr with the op "."
+// A member, e.g u.age, which is a BinaryExpr with the op .member
 @private
 isMember :: (node: *ast.Code) -> bool {
-    return node != null && node.kind == .binary && (node as *ast.BinaryExpr).op == ".";
+    return node != null && node.kind == .binary && node.op == .member;
 }
 
 @private
 memberLeft :: (node: *ast.Code) -> *ast.Code {
-    return (node as *ast.BinaryExpr).left;
+    if node.kind == .binary { return node.left; }
+    return null;
 }
 
 @private
 memberName :: (node: *ast.Code) -> string {
-    return nameOf((node as *ast.BinaryExpr).right);
+    if node.kind == .binary { return nameOf(node.right); }
+    return "";
 }
 
 // What a method is called on, e.g u.name of u.name.startsWith("A"), or null for a function, e.g f(x)
 @private
 callReceiver :: (call: *ast.Code) -> *ast.Code {
-    callee := (call as *ast.FunctionCall).callee;
+    if call.kind != .call { return null; }
+    callee := call.callee;
     if isMember(callee) { return memberLeft(callee); }
     return null;
 }
@@ -872,7 +879,8 @@ callReceiver :: (call: *ast.Code) -> *ast.Code {
 // The name of the function or method that is called, e.g startsWith
 @private
 callName :: (call: *ast.Code) -> string {
-    callee := (call as *ast.FunctionCall).callee;
+    if call.kind != .call { return ""; }
+    callee := call.callee;
     if isMember(callee) { return memberName(callee); }
     if callee.kind == .identifier { return nameOf(callee); }
     return "";
@@ -880,16 +888,19 @@ callName :: (call: *ast.Code) -> string {
 
 @private
 argumentsOf :: (call: *ast.Code) -> [..]*ast.Code {
-    return (call as *ast.FunctionCall).args;
+    if call.kind == .call { return call.args; }
+    none: [..]*ast.Code;
+    return none;
 }
 
 // The value of a part without the parameters, e.g minAge. It is computed the first time, and kept, so a query that is
 // written twice, e.g with joins, or the start of others, computes it once
 @private
 partValue :: (node: *ast.Code) -> any {
-    part := node as *ast.Value;
-    value := part.value();
-    part.value = escape(() -> any { return value; });
+    none: any;
+    if node.kind != .value { return none; }
+    value := node.value();
+    node.value = escape(() -> any { return value; });
     return value;
 }
 
@@ -926,8 +937,10 @@ isAggregate :: (name: string) -> bool {
 @private
 lambdaOf :: (call: *ast.Code) -> *ast.Function {
     args := argumentsOf(call);
-    if args.count != 1 || args[0].kind != .function { return null; }
-    return args[0] as *ast.Function;
+    if args.count != 1 { return null; }
+    arg := args[0];
+    if arg.kind == .function { return arg; }
+    return null;
 }
 
 @private
