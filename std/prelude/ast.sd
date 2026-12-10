@@ -6,30 +6,88 @@ namespace ast;
 //     show :: (c: Code) {
 //         node := c;   // a *ast.Code
 //         if node.kind == .binary {
-//             print("% % %", node.left.text, node.op, node.right.text);   // node is an *ast.BinaryExpr here
+//             print("% % %", node.left.text, node.op.text(), node.right.text);   // node is an *ast.BinaryExpr here
 //         }
 //     }
 //
 // Every node embeds a Code, its head of kind, type and text, so a node is a *Code where one is wanted, and a check of
 // its kind gives it the struct of its kind. The nodes are a simplified
-// version of the language, not the compiler's own. A member a.b and an index a[i] are binary, with the op "." and "[".
+// version of the language, not the compiler's own. A member a.b and an index a[i] are binary, with the op .member and .index.
 // An expression that has no node of its own yet is an Expr with its text, e.g a struct literal.
 // Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument
 
 // The kind of a node, and the struct of a node of that kind. A check of the kind gives a *Code the type of its struct,
-// e.g 'if c.kind == .binary { c.op }' (docs/kind_enums.md)
+// e.g 'if c.kind == .binary { c.op }' (docs/kind_enums.md). The comment of each is code of that kind
 AstKind :: enum: Code {
-    identifier:     Identifier,
-    literal:        Literal,
-    binary:         BinaryExpr,
-    unary:          UnaryExpr,
-    call:           FunctionCall,
-    expr:           Expr,
-    value:          Value,
-    function:       Function,
-    struct_literal: StructLiteral,
-    block:          Block,
-    statement:      Statement,
+    identifier:    Identifier,     // xs
+    literal:       Literal,        // 1, "hi", true or null
+    binary:        BinaryExpr,     // a + 1, a.b or a[i]
+    unary:         UnaryExpr,      // !done, -x or ...values
+    call:          FunctionCall,   // f(1) or xs.add(2)
+    expr:          Expr,           // an expression with no node of its own yet, e.g a struct literal
+    value:         Value,          // minAge in u => u.age >= minAge, which doesn't use the lambda's parameters
+    function:      Function,       // u => u.age >= minAge, or a function defined with ::
+    structLiteral: StructLiteral,  // {name: u.name}, in a lambda
+    block:         Block,          // { statements }
+    statement:     Statement,      // x := f(1), if, while, for or return
+}
+
+// The operator of a BinaryExpr. The comment of each is how it is written, which op.text() gives
+BinaryOperator :: enum {
+    or,            // ||
+    and,           // &&
+    equal,         // ==
+    notEqual,      // !=
+    less,          // <
+    greater,       // >
+    lessEqual,     // <=
+    greaterEqual,  // >=
+    add,           // +
+    subtract,      // -
+    multiply,      // *
+    divide,        // /
+    modulo,        // %
+    orElse,        // ??
+    member,        // .  of a.b
+    index,         // [  of a[i]
+}
+
+// The operator of a UnaryExpr. The comment of each is how it is written, which op.text() gives
+UnaryOperator :: enum {
+    not,     // !
+    negate,  // -
+    spread,  // ...  of an argument, e.g ...values of print(format, ...values)
+}
+
+// How the operator is written, e.g "+" of .add
+text :: method (op: BinaryOperator) -> string {
+    switch op {
+        case .or           { return "||"; }
+        case .and          { return "&&"; }
+        case .equal        { return "=="; }
+        case .notEqual     { return "!="; }
+        case .less         { return "<"; }
+        case .greater      { return ">"; }
+        case .lessEqual    { return "<="; }
+        case .greaterEqual { return ">="; }
+        case .add          { return "+"; }
+        case .subtract     { return "-"; }
+        case .multiply     { return "*"; }
+        case .divide       { return "/"; }
+        case .modulo       { return "%"; }
+        case .orElse       { return "??"; }
+        case .member       { return "."; }
+        case .index        { return "["; }
+    }
+}
+
+// How the operator is written, e.g "!" of .not
+text :: method (op: UnaryOperator) -> string {
+    switch op {
+        case .not    { return "!"; }
+        case .negate { return "-"; }
+        case .spread { return "..."; }
+    }
 }
 
 Code :: struct {
@@ -57,19 +115,19 @@ Literal :: struct {
     @embed head: Code;
 }
 
-// left op right, e.g a + 1, a == b or a && b. Also a member a.b, with the op "." and the Identifier b on the right, and
-// an index a[i], with the op "["
+// left op right, e.g a + 1, a == b or a && b. Also a member a.b, with the op .member and the Identifier b on the right,
+// and an index a[i], with the op .index
 BinaryExpr :: struct {
     @embed head: Code;
-    op:    string;
+    op:    BinaryOperator;
     left:  *Code;
     right: *Code;
 }
 
-// op operand, e.g !done or -x. A spread argument, e.g ...values of print(format, ...values), has the op "..."
+// op operand, e.g !done or -x. A spread argument, e.g ...values of print(format, ...values), has the op .spread
 UnaryExpr :: struct {
     @embed head: Code;
-    op:      string;
+    op:      UnaryOperator;
     operand: *Code;
 }
 
@@ -145,7 +203,7 @@ astLiteral :: (text: string) -> *Code {
     return astNode<Literal>(.literal, text);
 }
 
-astBinary :: (text: string, op: string, left: *Code, right: *Code) -> *Code {
+astBinary :: (text: string, op: BinaryOperator, left: *Code, right: *Code) -> *Code {
     node := astNode<BinaryExpr>(.binary, text);
     node.op    = op;
     node.left  = left;
@@ -153,7 +211,7 @@ astBinary :: (text: string, op: string, left: *Code, right: *Code) -> *Code {
     return node;
 }
 
-astUnary :: (text: string, op: string, operand: *Code) -> *Code {
+astUnary :: (text: string, op: UnaryOperator, operand: *Code) -> *Code {
     node := astNode<UnaryExpr>(.unary, text);
     node.op      = op;
     node.operand = operand;
@@ -196,7 +254,7 @@ astTreeParameter :: (index: int, name: string) -> *Code {
 }
 
 astTreeMember :: (left: *Code, name: string) -> *Code {
-    return astBinary("", ".", left, astIdentifier(name, name));
+    return astBinary("", .member, left, astIdentifier(name, name));
 }
 
 // A part that doesn't use the parameters: f computes it
@@ -228,24 +286,24 @@ astTreeNull :: () -> *Code {
     return node;
 }
 
-astTreeUnary :: (op: string, operand: *Code) -> *Code {
+astTreeUnary :: (op: UnaryOperator, operand: *Code) -> *Code {
     return astUnary("", op, operand);
 }
 
-astTreeBinary :: (op: string, left: *Code, right: *Code) -> *Code {
+astTreeBinary :: (op: BinaryOperator, left: *Code, right: *Code) -> *Code {
     return astBinary("", op, left, right);
 }
 
 // left.name(...), or name(...) when left is null
 astTreeCall :: (left: *Code, name: string) -> *Code {
     callee := astIdentifier(name, name);
-    if left != null { callee = astBinary("", ".", left, callee); }
+    if left != null { callee = astBinary("", .member, left, callee); }
     return astCall("", callee, "");
 }
 
 // Adds an argument to a call, or a member to a struct literal
 astTreeArgument :: (node: *Code, name: string, value: *Code) -> *Code {
-    if node.kind == .struct_literal {
+    if node.kind == .structLiteral {
         literal := node;
         literal.names.add(name);
         literal.values.add(value);
@@ -255,7 +313,7 @@ astTreeArgument :: (node: *Code, name: string, value: *Code) -> *Code {
 }
 
 astTreeObject :: () -> *Code {
-    return astNode<StructLiteral>(.struct_literal, "");
+    return astNode<StructLiteral>(.structLiteral, "");
 }
 
 astTreeLambda :: (param: string, body: *Code) -> *Code {

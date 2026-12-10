@@ -279,8 +279,8 @@ typedef struct AstIdentifier {
     struct AstFunctionDefn *code_function;
     AstExpr       *known_code;   // A local given a part of a Code that is known while compiling, e.g b := c as *ast.BinaryExpr: the part
     AstIdentifier *known_from;   // ... and the Code parameter it is a part of
-    char          *known_string; // A local given what is known of a Code, e.g op := b.op: the string, e.g "=="
-    signed char    known_bool;   // A local given a condition that is known, e.g isEqual := b.op == "==": 1 + its value, or 0
+    char          *known_string; // A local given what is known of a Code, e.g name := b.name: the string, or of op := b.op the name of its value, e.g "equal"
+    signed char    known_bool;   // A local given a condition that is known, e.g isEqual := b.op == .equal: 1 + its value, or 0
     AstIdentifier *ident_override; // Set on certain identifiers to tell codegen to use a lowered identifier representation instead. E.g variadic parameters are overriden
     int member_index;   // Used to know the insertion order of a struct member
     int member_offset;  // Relative positive offset of the member within the struct

@@ -23,12 +23,12 @@ show :: (node: *ast.Code) -> string {
         }
         case .unary {
             u := node;
-            return sprint("%(%)", u.op, show(u.operand));
+            return sprint("%(%)", u.op.text(), show(u.operand));
         }
         case .binary {
             b := node;
-            if b.op == "." { return sprint("%.%", show(b.left), show(b.right)); }
-            return sprint("(% % %)", show(b.left), b.op, show(b.right));
+            if b.op == .member { return sprint("%.%", show(b.left), show(b.right)); }
+            return sprint("(% % %)", show(b.left), b.op.text(), show(b.right));
         }
         case .call {
             call := node;
@@ -42,7 +42,7 @@ show :: (node: *ast.Code) -> string {
             sb.addChar(')');
             return sb.toString();
         }
-        case .struct_literal {
+        case .structLiteral {
             literal := node;
             sb: StringBuilder;
             sb.addChar('{');

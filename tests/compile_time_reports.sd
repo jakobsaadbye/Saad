@@ -10,14 +10,14 @@ divide :: (a: Code<int>, b: Code<int>) -> int {
     return (insertcode a) / (insertcode b);
 }
 
-// Locals of what is known: op is a string, and isComparison a bool, that are known while compiling
+// Locals of what is known: op is an ast.BinaryOperator, and isComparison a bool, that are known while compiling
 kindOf :: (c: Code<bool>) -> string {
     if c.kind == .binary {
         b := c;
         op := b.op;
-        isComparison := op == "==" || op == "!=" || op == "<" || op == ">";
-        if isComparison { return fmt.sprint("comparison %", op); }
-        if op == "&&" || op == "||" { return "logic"; }
+        isComparison := op == .equal || op == .notEqual || op == .less || op == .greater;
+        if isComparison { return fmt.sprint("comparison %", op.text()); }
+        if op == .and || op == .or { return "logic"; }
     }
     return "other";
 }

@@ -16,7 +16,7 @@ expectLog :: (call: *ast.FunctionCall) {
         }
         if name == "args" && arg.kind == .unary {
             spread := arg;
-            if spread.op != "..." || spread.operand.text != "values" { compiler.error(arg, "the spread is %", arg.text); }
+            if spread.op != .spread || spread.operand.text != "values" { compiler.error(arg, "the spread is %", arg.text); }
         }
         if name == "newline" && (arg.kind != .literal || arg.type.kind != .bool) { compiler.error(arg, "newline is %", arg.text); }
     }

@@ -64,7 +64,7 @@ explain :: (c: Code<bool>) -> string {
     if insertcode c { return ""; }
     if c.kind != .binary { return c.text; }
     b := c as *ast.BinaryExpr;
-    return fmt.sprint("% | % | % : %", b.left.text, b.op, b.right.text, b.left.type.name);
+    return fmt.sprint("% | % | % : %", b.left.text, b.op.text(), b.right.text, b.left.type.name);
 }
 
 // The tree of the code written out with the kind of each node
@@ -80,7 +80,7 @@ shape :: (c: *ast.Code) -> string {
             l := c;
             return fmt.sprint("% => %", l.params[0], shape(l.body));
         }
-        case .struct_literal {
+        case .structLiteral {
             literal := c;
             text := "{";
             for v, i in literal.values { text = fmt.sprint("% %: %", text, literal.names[i], shape(v)); }
@@ -89,13 +89,13 @@ shape :: (c: *ast.Code) -> string {
         case .literal { return fmt.sprint("lit(%)", c.text); }
         case .binary {
             b := c;
-            if b.op == "." { return fmt.sprint("%.%", shape(b.left), shape(b.right)); }
-            if b.op == "[" { return fmt.sprint("%[%]", shape(b.left), shape(b.right)); }
-            return fmt.sprint("(% % %)", shape(b.left), b.op, shape(b.right));
+            if b.op == .member { return fmt.sprint("%.%", shape(b.left), shape(b.right)); }
+            if b.op == .index { return fmt.sprint("%[%]", shape(b.left), shape(b.right)); }
+            return fmt.sprint("(% % %)", shape(b.left), b.op.text(), shape(b.right));
         }
         case .unary {
             u := c;
-            return fmt.sprint("%%", u.op, shape(u.operand));
+            return fmt.sprint("%%", u.op.text(), shape(u.operand));
         }
         case .call {
             call := c;
@@ -115,13 +115,13 @@ shape :: (c: *ast.Code) -> string {
 compare :: (c: Code<bool>, label := "cmp") -> string {
     if c.kind != .binary { return fmt.sprint("%: %", label, insertcode c); }
     b := c as *ast.BinaryExpr;
-    if b.op == "<" {
+    if b.op == .less {
         left := insertcode b.left;
         right := insertcode b.right;
         return fmt.sprint("%: % < % is %", label, left, right, left < right);
     }
     if b.left.kind == .literal { return fmt.sprint("%: % has no left", label, b.left.left.text); }   // Not checked: false
-    return fmt.sprint("%: % %", label, b.op, insertcode c);
+    return fmt.sprint("%: % %", label, b.op.text(), insertcode c);
 }
 
 argumentCount :: (c: Code) -> int {

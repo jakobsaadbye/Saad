@@ -22,7 +22,7 @@ checkFormat :: (call: *ast.FunctionCall) {
         if name == "format" {
             format = arg;
         } else if call.variadic.len > 0 && name == call.variadic {
-            if arg.kind == .unary && arg.op == "..." { return; }
+            if arg.kind == .unary && arg.op == .spread { return; }
             values += 1;
         }
     }

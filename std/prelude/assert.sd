@@ -18,16 +18,16 @@ assert :: (condition: Code<bool>, message := "") {
     if condition.kind == .binary {
         b := condition;
         // A comparison: its sides are worked out once, and given to assertFailed
-        isComparison := b.op == "==" || b.op == "!=" || b.op == "<" || b.op == ">" || b.op == "<=" || b.op == ">=";
+        isComparison := b.op == .equal || b.op == .notEqual || b.op == .less || b.op == .greater || b.op == .lessEqual || b.op == .greaterEqual;
         if isComparison && b.left.text != "null" && b.right.text != "null" {
             left  := insertcode b.left;
             right := insertcode b.right;
             ok := false;
-            if b.op == "==" { ok = left == right; }
-            else if b.op == "!=" { ok = left != right; }
-            else if b.op == "<" { ok = left < right; }
-            else if b.op == ">" { ok = left > right; }
-            else if b.op == "<=" { ok = left <= right; }
+            if b.op == .equal { ok = left == right; }
+            else if b.op == .notEqual { ok = left != right; }
+            else if b.op == .less { ok = left < right; }
+            else if b.op == .greater { ok = left > right; }
+            else if b.op == .lessEqual { ok = left <= right; }
             else { ok = left >= right; }
             if !ok { assertFailed(message, condition.text, left, right); }
             return;

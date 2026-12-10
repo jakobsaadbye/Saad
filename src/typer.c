@@ -113,6 +113,9 @@ static AstExpr *tree_integer(Typer *typer, long long value, Ast *at);
 static AstExpr *tree_bool(Typer *typer, bool value, Ast *at);
 static AstExpr *tree_call(Typer *typer, char *name, AstExpr **args, int count, Ast *at);
 static const char *tree_operator(TokenType op);
+static const char *tree_unary_operator(AstUnary *unary);
+static const char *code_operator(AstExpr *node);
+static AstExpr *tree_enum_value(Typer *typer, const char *name, Ast *at);
 static Type *error_type(Typer *typer);
 static bool is_null_type(Type *type);
 static bool is_void_pointer_to_typed(Type *wanted, Type *given);
@@ -7712,11 +7715,11 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
     }
     case AST_UNARY: {
         AstUnary *unary = (AstUnary *)expr;
-        const char *op = unary->operator == OP_NOT ? "!" : (unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS) ? "-" : NULL;
+        const char *op = tree_unary_operator(unary);
         if (!op) break;
         AstExpr *operand = code_node_of(typer, unary->expr, at);
         if (!operand) return NULL;
-        AstExpr *args[3] = { text, tree_string(typer, (char *)op, at), operand };
+        AstExpr *args[3] = { text, tree_enum_value(typer, op, at), operand };
         node = code_call(typer, "astUnary", args, 3, at);
         break;
     }
@@ -7728,7 +7731,7 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         if (!left) return NULL;
         AstExpr *right = code_node_of(typer, binary->right, at);
         if (!right) return NULL;
-        AstExpr *args[4] = { text, tree_string(typer, (char *)op, at), left, right };
+        AstExpr *args[4] = { text, tree_enum_value(typer, op, at), left, right };
         node = code_call(typer, "astBinary", args, 4, at);
         break;
     }
@@ -7741,7 +7744,7 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         AstExpr *ident[2] = { tree_string(typer, name, at), tree_string(typer, name, at) };
         AstExpr *right = code_call(typer, "astIdentifier", ident, 2, at);
         if (!right) return NULL;
-        AstExpr *args[4] = { text, tree_string(typer, ".", at), left, right };
+        AstExpr *args[4] = { text, tree_enum_value(typer, "member", at), left, right };
         node = code_call(typer, "astBinary", args, 4, at);
         break;
     }
@@ -7751,7 +7754,7 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         if (!left) return NULL;
         AstExpr *index = code_node_of(typer, access->index_expr, at);
         if (!index) return NULL;
-        AstExpr *args[4] = { text, tree_string(typer, "[", at), left, index };
+        AstExpr *args[4] = { text, tree_enum_value(typer, "index", at), left, index };
         node = code_call(typer, "astBinary", args, 4, at);
         break;
     }
@@ -7811,7 +7814,7 @@ static AstExpr *code_unwrap(AstExpr *expr) {
 // The kinds of trees, as AstKind of std/prelude/ast.sd names them
 enum { TK_IDENTIFIER, TK_LITERAL, TK_BINARY, TK_UNARY, TK_CALL, TK_EXPR, TK_VALUE, TK_FUNCTION, TK_STRUCT_LITERAL, TK_BLOCK, TK_STATEMENT, TK_COUNT };
 
-static const char *tree_kind_names[TK_COUNT] = { "identifier", "literal", "binary", "unary", "call", "expr", "value", "function", "struct_literal", "block", "statement" };
+static const char *tree_kind_names[TK_COUNT] = { "identifier", "literal", "binary", "unary", "call", "expr", "value", "function", "structLiteral", "block", "statement" };
 
 static int tree_kind_of(AstExpr *expr) {
     expr = code_unwrap(expr);
@@ -7973,12 +7976,7 @@ static char *known_code_string(Typer *typer, AstExpr *expr) {
     if (strcmp(member, "text") == 0) return code_text(node);
     if (strcmp(member, "kind") == 0) return (char *)kind;
     if (strcmp(member, "name") == 0 && strcmp(kind, "identifier") == 0) return ((AstLiteral *)node)->as.value.identifier.name;
-    if (strcmp(member, "op") == 0 && strcmp(kind, "binary") == 0) {
-        if (node->head.kind == AST_MEMBER_ACCESS) return ".";
-        if (node->head.kind == AST_ARRAY_ACCESS)  return "[";
-        return (char *)tree_operator(((AstBinary *)node)->operator);
-    }
-    if (strcmp(member, "op") == 0 && strcmp(kind, "unary") == 0) return ((AstUnary *)node)->operator == OP_NOT ? "!" : "-";
+    if (strcmp(member, "op") == 0 && (strcmp(kind, "binary") == 0 || strcmp(kind, "unary") == 0)) return (char *)code_operator(node);   // e.g "add" of .add
     return NULL;
 }
 
@@ -8016,7 +8014,13 @@ static bool fold_known_condition(Typer *typer, AstExpr *expr, bool *value, bool 
         char *a = known_code_string(typer, known);
         if (!a) { known = binary->right; other = binary->left; a = known_code_string(typer, known); }
         if (!a) return false;
-        bool is_kind = known->head.kind == AST_MEMBER_ACCESS && strcmp(((AstLiteral *)((AstMemberAccess *)known)->right)->as.value.identifier.name, "kind") == 0;
+        // kind and op are enums, e.g c.kind == .binary and b.op == .equal. The others are strings, e.g b.text == "x"
+        char *known_member = known->head.kind == AST_MEMBER_ACCESS ? ((AstLiteral *)((AstMemberAccess *)known)->right)->as.value.identifier.name : "";
+        bool is_kind = strcmp(known_member, "kind") == 0 || strcmp(known_member, "op") == 0;
+        if (is_literal_identifier(known)) {   // op of op := b.op
+            AstIdentifier *ident = lookup_from_scope(typer->parser, typer->current_scope, ((AstLiteral *)known)->as.value.identifier.name);
+            if (ident && ident->type && ident->type->kind == TYPE_ENUM) is_kind = true;
+        }
         char *b = NULL;
         if (is_kind && other->head.kind == AST_ENUM_LITERAL && !((AstEnumLiteral *)other)->explicit_type) b = ((AstEnumLiteral *)other)->identifier->name;
         if (!is_kind && other->head.kind == AST_LITERAL && ((AstLiteral *)other)->kind == LITERAL_STRING) b = ((AstLiteral *)other)->as.value.string.data;
@@ -8104,6 +8108,14 @@ static bool check_known_value_declaration(Typer *typer, AstDeclaration *decl, As
                strcmp(((AstLiteral *)((AstMemberAccess *)value)->right)->as.value.identifier.name, "kind") == 0 ||
                !(text = known_code_string(typer, value))) {
         return true;
+    } else if (strcmp(((AstLiteral *)((AstMemberAccess *)value)->right)->as.value.identifier.name, "op") == 0) {
+        // op := b.op: a known value of ast.BinaryOperator (or UnaryOperator), by its name, e.g "add"
+        AstIdentifier *from = NULL;
+        AstExpr *part = known_code(typer, ((AstMemberAccess *)value)->left, &from);
+        Type *ops = part ? ast_type(typer, strcmp(code_kind(code_unwrap(part)), "binary") == 0 ? "BinaryOperator" : "UnaryOperator", (Ast *)value) : NULL;
+        if (!ops) return true;
+        ident->known_string = text;
+        ident->type         = ops;
     } else {
         ident->known_string = text;
         ident->type         = (Type *)typer->type_string;
@@ -8235,6 +8247,12 @@ static Type *check_code_member(Typer *typer, AstMemberAccess *ma, bool *handled)
         if (!wanted) return NULL;
     } else if (strcmp(member, "type") == 0) {
         value = node->type ? make_type_value(typer, node->type, (Ast *)ma) : tree_null(typer, (Ast *)ma);
+    } else if (strcmp(member, "op") == 0 && (strcmp(kind, "binary") == 0 || strcmp(kind, "unary") == 0)) {
+        const char *op = code_operator(node);
+        if (!op) return NULL;
+        value  = tree_enum_value(typer, op, (Ast *)ma);
+        wanted = ast_type(typer, strcmp(kind, "binary") == 0 ? "BinaryOperator" : "UnaryOperator", (Ast *)ma);
+        if (!wanted) return NULL;
     } else if (strcmp(member, "text") == 0 || strcmp(member, "op") == 0 || strcmp(member, "name") == 0) {
         char *text = known_code_string(typer, (AstExpr *)ma);
         if (!text) {
@@ -8484,6 +8502,8 @@ typedef struct TreeLayout {
     int              offsets[TK_COUNT][TM_COUNT];  // Of each member of each kind, or -1 when it has none
     int              sizes[TK_COUNT][TM_COUNT];    // Of the ints, at most 8
     int              list_data, list_count, list_capacity, list_allocator;
+    TypeEnum        *binary_operators, *unary_operators;   // ast.BinaryOperator and ast.UnaryOperator
+    int              unary_ops[3];                         // The values of .not, .negate and .spread
 } TreeLayout;
 
 static TreeLayout tree_layout;
@@ -8660,7 +8680,7 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
     }
 
     if (spread) {
-        baker_set_string(B, node, kind, TM_OP, "...");
+        baker_set_int(B, node, kind, TM_OP, tree_layout.unary_ops[2]);   // .spread
         int operand = baker_node(B, expr, depth + 1, true);
         baker_set_node(B, node, kind, TM_OPERAND, operand);
         return node;
@@ -8680,12 +8700,9 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
     }
     case TK_BINARY:
     case TK_UNARY: {
-        const char *op = "";
-        if (expr->head.kind == AST_MEMBER_ACCESS)     op = ".";
-        else if (expr->head.kind == AST_ARRAY_ACCESS) op = "[";
-        else if (expr->head.kind == AST_BINARY)       op = tree_operator(((AstBinary *)expr)->operator);
-        else if (expr->head.kind == AST_UNARY)        op = ((AstUnary *)expr)->operator == OP_NOT ? "!" : "-";
-        baker_set_string(B, node, kind, TM_OP, op);
+        const char *op = code_operator(expr);
+        TypeEnum *ops = kind == TK_BINARY ? tree_layout.binary_operators : tree_layout.unary_operators;
+        if (op) baker_set_int(B, node, kind, TM_OP, ast_kind_value(ops, op));
         const char *names[2]     = { kind == TK_BINARY ? "left" : "operand", "right" };
         TreeMember  members[2]   = { kind == TK_BINARY ? TM_LEFT : TM_OPERAND, TM_RIGHT };
         for (int i = 0; i < (kind == TK_BINARY ? 2 : 1); i++) {
@@ -8876,6 +8893,12 @@ static bool find_tree_layout(Typer *typer, Ast *at) {
     Type *kinds = ast_type(typer, "AstKind", at);
     if (!kinds || kinds->kind != TYPE_ENUM) return false;
     for (int i = 0; i < TK_COUNT; i++) layout.kinds[i] = ast_kind_value((TypeEnum *)kinds, tree_kind_names[i]);
+    Type *binary_operators = ast_type(typer, "BinaryOperator", at), *unary_operators = ast_type(typer, "UnaryOperator", at);
+    if (!binary_operators || binary_operators->kind != TYPE_ENUM || !unary_operators || unary_operators->kind != TYPE_ENUM) return false;
+    layout.binary_operators = (TypeEnum *)binary_operators;
+    layout.unary_operators  = (TypeEnum *)unary_operators;
+    const char *unary_names[3] = { "not", "negate", "spread" };
+    for (int i = 0; i < 3; i++) layout.unary_ops[i] = ast_kind_value(layout.unary_operators, unary_names[i]);
     // The layout of a list, [..]T, from the member args: data, count, capacity and allocator
     AstIdentifier *args_member = tree_member(layout.types[TK_CALL], "args");
     Type *list_type = args_member ? args_member->type : NULL;
@@ -9754,24 +9777,52 @@ static AstExpr *tree_call(Typer *typer, char *name, AstExpr **args, int count, A
     return (AstExpr *)call;
 }
 
+// The name of the ast.BinaryOperator of an operator, e.g "add" of +, or NULL when a tree has no node for it
 static const char *tree_operator(TokenType op) {
     switch ((int)op) {
-    case TOKEN_LOGICAL_OR:    return "||";
-    case TOKEN_LOGICAL_AND:   return "&&";
-    case TOKEN_DOUBLE_EQUAL:  return "==";
-    case TOKEN_NOT_EQUAL:     return "!=";
-    case '<':                 return "<";
-    case '>':                 return ">";
-    case TOKEN_LESS_EQUAL:    return "<=";
-    case TOKEN_GREATER_EQUAL: return ">=";
-    case '+':                 return "+";
-    case '-':                 return "-";
-    case '*':                 return "*";
-    case '/':                 return "/";
-    case '%':                 return "%";
-    case TOKEN_DOUBLE_QUESTION: return "??";
-    default:                  return NULL;
+    case TOKEN_LOGICAL_OR:      return "or";
+    case TOKEN_LOGICAL_AND:     return "and";
+    case TOKEN_DOUBLE_EQUAL:    return "equal";
+    case TOKEN_NOT_EQUAL:       return "notEqual";
+    case '<':                   return "less";
+    case '>':                   return "greater";
+    case TOKEN_LESS_EQUAL:      return "lessEqual";
+    case TOKEN_GREATER_EQUAL:   return "greaterEqual";
+    case '+':                   return "add";
+    case '-':                   return "subtract";
+    case '*':                   return "multiply";
+    case '/':                   return "divide";
+    case '%':                   return "modulo";
+    case TOKEN_DOUBLE_QUESTION: return "orElse";
+    default:                    return NULL;
     }
+}
+
+// The name of the ast.UnaryOperator of an operator, e.g "not" of !, or NULL when a tree has no node for it
+static const char *tree_unary_operator(AstUnary *unary) {
+    if (unary->operator == OP_NOT) return "not";
+    if (unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS) return "negate";
+    return NULL;
+}
+
+// The op of a node of a tree, binary or unary, as the name of the value of ast.BinaryOperator or ast.UnaryOperator
+static const char *code_operator(AstExpr *node) {
+    if (node->head.kind == AST_MEMBER_ACCESS) return "member";
+    if (node->head.kind == AST_ARRAY_ACCESS)  return "index";
+    if (node->head.kind == AST_BINARY)        return tree_operator(((AstBinary *)node)->operator);
+    if (node->head.kind == AST_UNARY)         return tree_unary_operator((AstUnary *)node);
+    return NULL;
+}
+
+// A value of an enum of std/prelude/ast.sd, e.g .add, which takes the enum that is wanted where it is
+static AstExpr *tree_enum_value(Typer *typer, const char *name, Ast *at) {
+    AstEnumLiteral *literal = ast_allocate(typer->parser, sizeof(AstEnumLiteral));
+    literal->head.head       = *at;
+    literal->head.head.kind  = AST_ENUM_LITERAL;
+    literal->head.head.flags = AST_FLAG_COMPILER_GENERATED;
+    literal->identifier      = ast_allocate(typer->parser, sizeof(AstIdentifier));
+    literal->identifier->name = (char *)name;
+    return (AstExpr *)literal;
 }
 
 static void report_not_in_tree(Typer *typer, AstExpr *expr, const char *what) {
@@ -9899,11 +9950,11 @@ static AstExpr *tree_node_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, As
     }
     case AST_UNARY: {
         AstUnary *unary = (AstUnary *)b;
-        const char *op = unary->operator == OP_NOT ? "!" : unary->operator == OP_UNARY_MINUS ? "-" : NULL;
+        const char *op = unary->operator == OP_NOT ? "not" : unary->operator == OP_UNARY_MINUS ? "negate" : NULL;
         if (!op) { report_not_in_tree(typer, b, "This operator"); return NULL; }
         AstExpr *operand = tree_of(typer, copy, unary->expr, a ? ((AstUnary *)a)->expr : NULL);
         if (!operand) return NULL;
-        AstExpr *args[2] = { tree_string(typer, (char *)op, at), operand };
+        AstExpr *args[2] = { tree_enum_value(typer, op, at), operand };
         return tree_call(typer, "astTreeUnary", args, 2, at);
     }
     case AST_BINARY: {
@@ -9914,7 +9965,7 @@ static AstExpr *tree_node_of(Typer *typer, AstFunctionDefn *copy, AstExpr *b, As
         if (!left) return NULL;
         AstExpr *right = tree_of(typer, copy, binary->right, a ? ((AstBinary *)a)->right : NULL);
         if (!right) return NULL;
-        AstExpr *args[3] = { tree_string(typer, (char *)op, at), left, right };
+        AstExpr *args[3] = { tree_enum_value(typer, op, at), left, right };
         return tree_call(typer, "astTreeBinary", args, 3, at);
     }
     case AST_FUNCTION_CALL: {
@@ -15339,8 +15390,10 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
 
         if (ident->known_code) return check_code_part_value(typer, (AstExpr *)literal, ident->known_code, ident->known_from, ident->type);
         if (ident->known_bool || ident->known_string) {
-            AstExpr *constant = ident->known_string ? tree_string(typer, ident->known_string, (Ast *)literal) : tree_bool(typer, ident->known_bool == 2, (Ast *)literal);
-            Type *type = check_expression(typer, constant, NULL);
+            bool is_enum = ident->known_string && ident->type && ident->type->kind == TYPE_ENUM;   // op of op := b.op
+            AstExpr *constant = is_enum ? tree_enum_value(typer, ident->known_string, (Ast *)literal)
+                              : ident->known_string ? tree_string(typer, ident->known_string, (Ast *)literal) : tree_bool(typer, ident->known_bool == 2, (Ast *)literal);
+            Type *type = check_expression(typer, constant, is_enum ? ident->type : NULL);
             if (!type) return NULL;
             literal->head.replacement = constant;
             return type;

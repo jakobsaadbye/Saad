@@ -107,7 +107,7 @@ Query :: struct <T> {
         empty: U;
         boxed: any = empty;
         q.single = boxed.type.kind != .struct;
-        if !q.single && q.selection.kind != .struct_literal && q.failure == "" {
+        if !q.single && q.selection.kind != .structLiteral && q.failure == "" {
             q.failure = "select gives a struct literal, e.g u => {u.name} or u => Summary{name: u.name}, or one value, e.g u => u.name";
         }
         return q;
@@ -421,7 +421,7 @@ SqlWriter :: struct {
                 }
             }
             case .unary {
-                if node.op == "!" { self.sb.addString("NOT ("); } else { self.sb.addString("-("); }
+                if node.op == .not { self.sb.addString("NOT ("); } else { self.sb.addString("-("); }
                 self.write(node.operand);
                 self.sb.addChar(')');
             }
@@ -431,7 +431,7 @@ SqlWriter :: struct {
             case .call {
                 self.writeCall(node);
             }
-            case .struct_literal {
+            case .structLiteral {
                 self.fail("A struct literal is only for select, e.g select(u => {name: u.name})");
             }
             case .function {
@@ -706,18 +706,18 @@ SqlWriter :: struct {
 
     writeBinary :: * (node: *ast.BinaryExpr) {
         // == null and != null are IS NULL and IS NOT NULL
-        if node.op == "==" || node.op == "!=" {
+        if node.op == .equal || node.op == .notEqual {
             other: *ast.Code = null;
             if isNull(node.right) { other = node.left; }
             if isNull(node.left)  { other = node.right; }
             if other != null {
                 self.sb.addChar('(');
                 self.write(other);
-                if node.op == "==" { self.sb.addString(" IS NULL)"); } else { self.sb.addString(" IS NOT NULL)"); }
+                if node.op == .equal { self.sb.addString(" IS NULL)"); } else { self.sb.addString(" IS NOT NULL)"); }
                 return;
             }
         }
-        if node.op == "??" {
+        if node.op == .orElse {
             self.sb.addString("coalesce(");
             self.write(node.left);
             self.sb.addString(", ");
@@ -725,16 +725,19 @@ SqlWriter :: struct {
             self.sb.addChar(')');
             return;
         }
-        if node.op == "[" {
+        if node.op == .index {
             self.fail(fmt.sprint("An index, e.g %, can't be made into SQL", node.text));
             return;
         }
 
-        op := node.op;
-        if op == "==" { op = "="; }
-        if op == "!=" { op = "<>"; }
-        if op == "&&" { op = "AND"; }
-        if op == "||" { op = "OR"; }
+        op := node.op.text();
+        switch node.op {
+            case .equal    { op = "="; }
+            case .notEqual { op = "<>"; }
+            case .and      { op = "AND"; }
+            case .or       { op = "OR"; }
+            else           {}
+        }
         self.sb.addChar('(');
         self.write(node.left);
         self.sb.addChar(' ');
@@ -844,10 +847,10 @@ nameOf :: (node: *ast.Code) -> string {
     return (node as *ast.Identifier).name;
 }
 
-// A member, e.g u.age, which is a BinaryExpr with the op "."
+// A member, e.g u.age, which is a BinaryExpr with the op .member
 @private
 isMember :: (node: *ast.Code) -> bool {
-    return node != null && node.kind == .binary && node.op == ".";
+    return node != null && node.kind == .binary && node.op == .member;
 }
 
 @private

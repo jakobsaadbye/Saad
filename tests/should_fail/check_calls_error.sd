@@ -3,7 +3,7 @@
 
 positive :: (call: *ast.FunctionCall) {
     for arg in call.args {
-        if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "-" { compiler.error(arg, "% isn't positive", arg.text); }
+        if arg.kind == .unary && arg.op == .negate { compiler.error(arg, "% isn't positive", arg.text); }
     }
 }
 
