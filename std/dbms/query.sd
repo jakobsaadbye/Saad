@@ -639,7 +639,7 @@ SqlWriter :: struct {
             if aggregate == "min"     { inner.sb.addString("min("); }
             if aggregate == "max"     { inner.sb.addString("max("); }
             if aggregate == "average" { inner.sb.addString("avg("); }
-            inner.parameter = f.params[0];
+            inner.parameter = f.paramNames[0];
             inner.write(f.body);
             if aggregate == "sum" { inner.sb.addString("), 0)"); } else { inner.sb.addChar(')'); }
         }
@@ -652,7 +652,7 @@ SqlWriter :: struct {
         for step in steps {
             f := lambdaOf(step);
             if f == null { self.fail(fmt.sprint("% of the rows of a relation takes a lambda, e.g where(p => p.views > 10)", callName(step))); return; }
-            inner.parameter = f.params[0];
+            inner.parameter = f.paramNames[0];
             if callName(step) == "where" {
                 inner.sb.addString(" AND (");
                 inner.write(f.body);
@@ -662,7 +662,7 @@ SqlWriter :: struct {
         for step in steps {
             if callName(step) == "where" { continue; }
             f := lambdaOf(step);
-            inner.parameter = f.params[0];
+            inner.parameter = f.paramNames[0];
             if orderings == 0 { inner.sb.addString(" ORDER BY "); } else { inner.sb.addString(", "); }
             orderings += 1;
             inner.write(f.body);
@@ -887,9 +887,9 @@ callName :: (call: *ast.Code) -> string {
 }
 
 @private
-argumentsOf :: (call: *ast.Code) -> [..]*ast.Code {
+argumentsOf :: (call: *ast.Code) -> [..]*ast.Expr {
     if call.kind == .call { return call.args; }
-    none: [..]*ast.Code;
+    none: [..]*ast.Expr;
     return none;
 }
 
@@ -956,7 +956,7 @@ relationNamed :: (table: TableInfo, name: string) -> (Relation, bool) {
 // tree doesn't say
 @private
 partType :: (node: *ast.Code) -> *Type {
-    if node == null || node.type == null { return null; }
+    if node == null || node.kind != .expr || node.type == null { return null; }
     if node.type.isOptional() { return node.type.optionalType(); }
     return node.type;
 }

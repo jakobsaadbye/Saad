@@ -73,7 +73,7 @@ main :: () {
 
 // A lambda given as code, whose tree can be read
 matching :: (f: Code<(Circle) -> bool>) -> int {
-    return (f as *ast.Function).params.count as int;
+    return (f as *ast.Function).paramNames.count as int;
 }
 
 // An error that isn't taken is thrown

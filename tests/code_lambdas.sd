@@ -55,7 +55,7 @@ show :: (node: *ast.Code) -> string {
         }
         case .function {
             f := node;
-            return sprint("% => %", f.params[0], show(f.body));
+            return sprint("% => %", f.paramNames[0], show(f.body));
         }
         else { return node.text; }
     }

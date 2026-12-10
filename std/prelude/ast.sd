@@ -1,7 +1,7 @@
 namespace ast;
 
-// The code of a Code parameter as data: a tree of nodes, one struct for each kind of node. Every file has it like the
-// rest of the prelude. A Code parameter c read as a value is the *ast.Code of its argument, e.g
+// The syntax tree of Saad: one struct for each kind of node, for all of the language. A Code parameter c read as a value
+// is the *ast.Code of its argument, e.g
 //
 //     show :: (c: Code) {
 //         node := c;   // a *ast.Code
@@ -10,26 +10,105 @@ namespace ast;
 //         }
 //     }
 //
-// Every node embeds a Code, its head of kind, type and text, so a node is a *Code where one is wanted, and a check of
-// its kind gives it the struct of its kind. The nodes are a simplified
-// version of the language, not the compiler's own. A member a.b and an index a[i] are binary, with the op .member and .index.
-// An expression that has no node of its own yet is an Expr with its text, e.g a struct literal.
-// Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument
+// Every node embeds a Code: its kind, where it is and its text. So a node is a *Code where one is wanted, and a check of
+// its kind gives it the struct of its kind (docs/kind_enums.md). There are four groups of nodes:
+//
+//   * an expression (Expr) has a value and its type, e.g a + 1
+//   * a statement (Statement) does something, e.g return x. A declaration is a statement that names something, e.g x := 1
+//   * a type expression (TypeExpr) is a type as it is written, e.g *[..]int
+//   * a part (Part) is a piece of one of those, e.g a parameter of a function or a case of a switch
+//
+// Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument.
+//
+// The compiler doesn't make every node yet: a statement it has no node for is an OtherStatement with its parts, and an
+// expression an Expr of the kind .otherExpr. A member a.b and an index a[i] are still a BinaryExpr, with the op .member
+// and .index
 
-// The kind of a node, and the struct of a node of that kind. A check of the kind gives a *Code the type of its struct,
-// e.g 'if c.kind == .binary { c.op }' (docs/kind_enums.md). The comment of each is code of that kind
+// The kind of a node, and the struct of a node of that kind. The comment of each is code of that kind
 AstKind :: enum: Code {
-    identifier:    Identifier,     // xs
-    literal:       Literal,        // 1, "hi", true or null
-    binary:        BinaryExpr,     // a + 1, a.b or a[i]
-    unary:         UnaryExpr,      // !done, -x or ...values
-    call:          FunctionCall,   // f(1) or xs.add(2)
-    expr:          Expr,           // an expression with no node of its own yet, e.g a struct literal
-    value:         Value,          // minAge in u => u.age >= minAge, which doesn't use the lambda's parameters
-    function:      Function,       // u => u.age >= minAge, or a function defined with ::
-    structLiteral: StructLiteral,  // {name: u.name}, in a lambda
-    block:         Block,          // { statements }
-    statement:     Statement,      // x := f(1), if, while, for or return
+    expr: Expr {                                // Has a value, of a type
+        identifier: Identifier,                 // xs
+        literal:    Literal {
+            int:    IntLiteral,                 // 1, 0xFF or 1_000
+            float:  FloatLiteral,               // 1.5
+            string: StringLiteral,              // "hi"
+            char:   CharLiteral,                // 'a'
+            bool:   BoolLiteral,                // true
+            null,                               // null
+            enumValue: EnumLiteral,             // .red
+        },
+        binary:        BinaryExpr,              // a + 1 or a && b
+        unary:         UnaryExpr,               // !done, -x, &x, *p or ...values
+        member:        MemberExpr,              // a.b or a?.b
+        index:         IndexExpr,               // a[i]
+        call:          FunctionCall,            // f(1), xs.add(2) or max<f64>(a, b)
+        cast:          CastExpr,                // x as f64
+        range:         RangeExpr,               // 0..n or 1...10
+        ifExpr:        IfExpr,                  // if c then a else b
+        switchExpr:    SwitchExpr,              // switch x { case 1 => "one"; else => "many"; }
+        function:      Function,                // (a: int) -> int { return a; } or u => u.age
+        structLiteral: StructLiteral,           // Point{x: 1, y: 2} or {1, 2}
+        arrayLiteral:  ArrayLiteral,            // [1, 2, 3]
+        mapLiteral:    MapLiteral,              // ["alice": 31, "bob": 27]
+        new:           NewExpr,                 // new(Point), new(Point, &arena) or new Point{1, 2}
+        sizeof:        SizeofExpr,              // sizeof(Point)
+        typeValue:     TypeValue,               // User in t := User, or int.type
+        default:       DefaultExpr,             // default
+        eval:          EvalExpr,                // eval fib(10)
+        insertExpr:    InsertExpr,              // insertcode c
+        value:         Value,                   // minAge in u => u.age >= minAge, which doesn't use the lambda's parameters
+        otherExpr,                              // an expression the compiler has no node for yet
+    },
+    statement: Statement {                      // Does something
+        declaration: Declaration {              // Names something
+            variable:     VariableDecl,         // x := 1, x: int = 1, x: int or a, b := f()
+            constant:     ConstantDecl,         // Limit :: 10
+            functionDecl: FunctionDecl,         // add :: (a: int, b: int) -> int { ... }, or operator + :: ...
+            typeDecl:     TypeDecl,             // Point :: struct { ... }, Byte :: u8 or Meters :: newtype f64
+            import:       Import,               // import math;, import math.sin as s; or use fmt;
+            namespace:    NamespaceDecl,        // namespace game.physics;
+            extern:       ExternBlock,          // extern "kernel32.dll" { ... }
+            extend:       ExtendBlock,          // extend Point { ... }
+        },
+        block:           Block,                 // { statements }
+        exprStatement:   ExprStatement,         // f(1);
+        assignment:      Assignment,            // x = 1, x += 1 or a, b = b, a
+        return:          Return,                // return a, b
+        if:              If,                    // if done { ... } else { ... }
+        for:             For,                   // for x in xs { ... }, for *x, i in xs { ... }, for 0..n { ... } or for { ... }
+        while:           While,                 // while running { ... }
+        switch:          Switch,                // switch x { case 1 { ... } else { ... } }
+        break:           Break,                 // break
+        continue:        Continue,              // continue
+        defer:           Defer,                 // defer file.close();
+        try:             Try,                   // try { ... } catch (err) { ... }
+        throw:           Throw,                 // throw err
+        insertStatement: InsertStatement,       // insertcode "x := 1;";
+        compileIf:       CompileIf,             // #if OS == .windows { ... } else { ... }
+        otherStatement:  OtherStatement,        // a statement the compiler has no node for yet
+    },
+    typeExpr: TypeExpr {                        // A type as it is written
+        namedType:     NamedType,               // int, User, math.Vector2, List<int> or Code<bool>
+        pointerType:   PointerType,             // *User
+        arrayType:     ArrayType,               // [4]int, []int or [..]int
+        optionalType:  OptionalType,            // ?int
+        functionType:  FunctionType,            // (int, string) -> bool
+        structType:    StructType,              // struct { x: int; y: int; } or struct <T> { ... }
+        unionType:     UnionType,               // union { circle: Circle; empty; }
+        interfaceType: InterfaceType,           // interface { area :: method () -> f64; }
+        enumType:      EnumType,                // enum { open, closed }, enumflags { a, b } or enum: Node { ... }
+        typeofType:    TypeofType,              // typeof(x)
+        evalType:      EvalType,                // eval writer(T)
+    },
+    part: Part {                                // A piece of another node
+        parameter:     Parameter,               // a: int, format := "" or args: ...any
+        typeParameter: TypeParameter,           // T, or S: Shape
+        memberDecl:    MemberDecl,              // x: int = 0; in a struct, or circle: Circle; in a union
+        enumValueDecl: EnumValueDecl,           // open, open = 2, binary: Binary or expr: Expr { ... } in an enum
+        switchCase:    SwitchCase,              // case 1, 2 { ... } or else { ... }
+        switchArm:     SwitchArm,               // case 1 => "one"; or else => "many";
+        attribute:     Attribute,               // @private, @embed or @json.Field(name: "id")
+    },
 }
 
 // The operator of a BinaryExpr. The comment of each is how it is written, which op.text() gives
@@ -47,16 +126,39 @@ BinaryOperator :: enum {
     multiply,      // *
     divide,        // /
     modulo,        // %
+    bitAnd,        // &
+    bitOr,         // |
+    bitXor,        // ^
+    shiftLeft,     // <<
+    shiftRight,    // >>
     orElse,        // ??
-    member,        // .  of a.b
-    index,         // [  of a[i]
+    member,        // .  of a.b, until it is a MemberExpr
+    index,         // [  of a[i], until it is an IndexExpr
 }
 
 // The operator of a UnaryExpr. The comment of each is how it is written, which op.text() gives
 UnaryOperator :: enum {
-    not,     // !
-    negate,  // -
-    spread,  // ...  of an argument, e.g ...values of print(format, ...values)
+    not,          // !
+    negate,       // -
+    bitNot,       // ~
+    addressOf,    // &
+    dereference,  // *
+    spread,       // ...  of an argument, e.g ...values of print(format, ...values)
+}
+
+// The operator of an Assignment. The comment of each is how it is written, which op.text() gives
+AssignOperator :: enum {
+    assign,      // =
+    add,         // +=
+    subtract,    // -=
+    multiply,    // *=
+    divide,      // /=
+    modulo,      // %=
+    bitAnd,      // &=
+    bitOr,       // |=
+    bitXor,      // ^=
+    shiftLeft,   // <<=
+    shiftRight,  // >>=
 }
 
 // How the operator is written, e.g "+" of .add
@@ -75,6 +177,11 @@ text :: method (op: BinaryOperator) -> string {
         case .multiply     { return "*"; }
         case .divide       { return "/"; }
         case .modulo       { return "%"; }
+        case .bitAnd       { return "&"; }
+        case .bitOr        { return "|"; }
+        case .bitXor       { return "^"; }
+        case .shiftLeft    { return "<<"; }
+        case .shiftRight   { return ">>"; }
         case .orElse       { return "??"; }
         case .member       { return "."; }
         case .index        { return "["; }
@@ -84,51 +191,166 @@ text :: method (op: BinaryOperator) -> string {
 // How the operator is written, e.g "!" of .not
 text :: method (op: UnaryOperator) -> string {
     switch op {
-        case .not    { return "!"; }
-        case .negate { return "-"; }
-        case .spread { return "..."; }
+        case .not         { return "!"; }
+        case .negate      { return "-"; }
+        case .bitNot      { return "~"; }
+        case .addressOf   { return "&"; }
+        case .dereference { return "*"; }
+        case .spread      { return "..."; }
     }
 }
 
-Code :: struct {
-    kind: AstKind;
-    type: *Type;    // The type of the code, e.g int of xs.count, or null
-    text: string;   // The code as it is written, e.g "xs.count + 1"
+// How the operator is written, e.g "+=" of .add
+text :: method (op: AssignOperator) -> string {
+    switch op {
+        case .assign     { return "="; }
+        case .add        { return "+="; }
+        case .subtract   { return "-="; }
+        case .multiply   { return "*="; }
+        case .divide     { return "/="; }
+        case .modulo     { return "%="; }
+        case .bitAnd     { return "&="; }
+        case .bitOr      { return "|="; }
+        case .bitXor     { return "^="; }
+        case .shiftLeft  { return "<<="; }
+        case .shiftRight { return ">>="; }
+    }
 }
 
-// An expression that has no node of its own yet, e.g a struct literal
+//
+// Where code is
+//
+
+// A place in a file. line and column count from 1, and index from 0
+Position :: struct {
+    line:   int;
+    column: int;    // In bytes from the start of the line, e.g 5 of the b in "a := b;"
+    index:  int;    // In bytes from the start of the file
+}
+
+// Where a node is written: from start up to end, which is just after its last character
+Location :: struct {
+    file:  *File;
+    start: Position;
+    end:   Position;
+}
+
+// A file of the program
+File :: struct {
+    path:       string;            // From the project, e.g src/main.sd
+    text:       string;            // All of it
+    namespace:  string;            // e.g game.physics of 'namespace game.physics;', or empty
+    statements: [..]*Statement;    // The statements at the top, in the order they are written
+    generated:  bool;              // build/generated.sd, which has the code of insertcode's
+    standard:   bool;              // A file of the standard library
+}
+
+//
+// What every node has
+//
+
+Code :: struct {
+    kind:      AstKind;
+    location:  Location;
+    text:      string;    // The code as it is written, e.g "xs.count + 1"
+    parent:    *Code;     // The node it is in, or null for a statement at the top of a file
+    generated: bool;      // Made by the compiler or by an insertcode, not written in a file of its own
+}
+
+//
+// Expressions
+//
+
+// An expression: a node with a value. An expression the compiler has no node for yet is an Expr of the kind .otherExpr
 Expr :: struct {
     @embed head: Code;
+    type:    *Type;   // The type of its value, e.g int of xs.count, or null when it isn't known
+    isKnown: bool;    // Its value is known while compiling, e.g 2 * 3 or a constant
+    isPlace: bool;    // It can be assigned to and have its address taken, e.g x, p.name or xs[i]
 }
 
 // A name, e.g xs, or the b of a.b. In a lambda, parameter is the index of the lambda's parameter that it is, else -1.
 // The name of a constant has its value in constant, e.g the "% of %" of LINE :: "% of %", while compiling
 Identifier :: struct {
-    @embed head: Code;
-    name:      string;
-    parameter: int;
-    constant:  *Code;
+    @embed head: Expr;
+    name:        string;
+    parameter:   int;
+    constant:    *Expr;
+    declaration: *Code;   // Where the name is declared, e.g a VariableDecl, a Parameter or a FunctionDecl, or null
 }
 
-// A literal, e.g 1, "hi", true, null or .red
+// A literal, e.g 1, "hi", true, null or .red. null is only a Literal
 Literal :: struct {
-    @embed head: Code;
+    @embed head: Expr;
+}
+
+// e.g 42, 0xFF, 0b1010 or 1_000_000
+IntLiteral :: struct {
+    @embed head: Literal;
+    value: u64;
+    base:  int;    // 10, 16 for 0x, 2 for 0b or 8 for 0o
+}
+
+// e.g 1.5 or 2.0e10
+FloatLiteral :: struct {
+    @embed head: Literal;
+    value: f64;
+}
+
+// e.g "hi\n"
+StringLiteral :: struct {
+    @embed head: Literal;
+    value: string;   // Without the quotes, and with its escapes worked out, e.g hi and a newline of "hi\n"
+}
+
+// e.g 'a' or '\n', the number of the byte
+CharLiteral :: struct {
+    @embed head: Literal;
+    value: u8;
+}
+
+// true or false
+BoolLiteral :: struct {
+    @embed head: Literal;
+    value: bool;
+}
+
+// .name, a value of the enum that is wanted, e.g .red, or of an anonymous enum, e.g enum { open, closed }.open
+EnumLiteral :: struct {
+    @embed head: Literal;
+    name: string;
+    enum: *TypeExpr;   // The anonymous enum it is written with, or null
 }
 
 // left op right, e.g a + 1, a == b or a && b. Also a member a.b, with the op .member and the Identifier b on the right,
-// and an index a[i], with the op .index
+// and an index a[i], with the op .index, until those are a MemberExpr and an IndexExpr
 BinaryExpr :: struct {
-    @embed head: Code;
+    @embed head: Expr;
     op:    BinaryOperator;
-    left:  *Code;
-    right: *Code;
+    left:  *Expr;
+    right: *Expr;
 }
 
-// op operand, e.g !done or -x. A spread argument, e.g ...values of print(format, ...values), has the op .spread
+// op operand, e.g !done, -x, &x or *p. A spread argument, e.g ...values of print(format, ...values), has the op .spread
 UnaryExpr :: struct {
-    @embed head: Code;
+    @embed head: Expr;
     op:      UnaryOperator;
-    operand: *Code;
+    operand: *Expr;
+}
+
+// object.name, e.g p.name, xs.count, Color.red or math.pi. With optional, object?.name, which is null when object is
+MemberExpr :: struct {
+    @embed head: Expr;
+    object:   *Expr;
+    name:     string;
+    optional: bool;
+}
+
+// object[index], e.g xs[i] or m["key"]
+IndexExpr :: struct {
+    @embed head: Expr;
+    object: *Expr;
+    index:  *Expr;
 }
 
 // callee(args...), e.g f(1) or xs.add(2), whose callee is the member xs.add. The args are the arguments as they are
@@ -136,52 +358,531 @@ UnaryExpr :: struct {
 // and variadic is the variadic parameter of the function, e.g "args" of print(format: string, args: ...any), or empty.
 // attributes are the values of the attributes of the function that is called, e.g its compiler.CheckCalls, while compiling
 FunctionCall :: struct {
-    @embed head: Code;
-    callee:     *Code;
-    args:       [..]*Code;
-    names:      [..]string;
-    variadic:   string;
-    attributes: []any;
+    @embed head: Expr;
+    callee:       *Expr;
+    typeArgs:     [..]*TypeExpr;   // e.g f64 of max<f64>(a, b)
+    args:         [..]*Expr;
+    names:        [..]string;
+    named:        [..]bool;        // If each argument is written with its name, e.g format: "%" of print(format: "%", x)
+    variadic:     string;
+    attributes:   []any;
+    function:     *Function;       // The function that is called, or null when it is a function value
+    isMethodCall: bool;            // The value left of the . is the first argument, e.g xs of xs.add(2)
+    optional:     bool;            // object?.method(), which is null when object is
+    throws:       bool;            // It gives an error that isn't taken, e.g os.readFile(p), so the error is thrown
 }
 
-// In a lambda, a part that doesn't use the lambda's parameters, e.g minAge, or time.now().addDays(-7), of
-// p => p.createdAt > time.now().addDays(-7). value() computes it, with the captures of the lambda, when it is called,
-// like the lambda would. It runs only when a library calls it, e.g dbms when it runs the query. null gives an empty any
-Value :: struct {
-    @embed head: Code;
-    value: () -> any;
+// value as to, e.g x as f64. With withOk, c, ok := s as *Circle: the value and if it is of the type, instead of a Panic
+CastExpr :: struct {
+    @embed head: Expr;
+    value:  *Expr;
+    to:     *TypeExpr;
+    withOk: bool;
+}
+
+// start..end, or start...end with inclusive, e.g 0..n or 1...10. In a for, a case and a slice
+RangeExpr :: struct {
+    @embed head: Expr;
+    start:     *Expr;
+    end:       *Expr;
+    inclusive: bool;
+}
+
+// if condition then then else else, e.g if x < 0 then "negative" else "positive". It always has an else, which can be
+// another IfExpr
+IfExpr :: struct {
+    @embed head: Expr;
+    condition: *Expr;
+    then:      *Expr;
+    else:      *Expr;
+}
+
+// switch subject { case values => value; ... }, the value of the arm that matches. With binding, switch v in shape, v is
+// the value of the variant of a union in each arm
+SwitchExpr :: struct {
+    @embed head: Expr;
+    subject:      *Expr;
+    binding:      *Identifier;
+    arms:         [..]*SwitchArm;
+    isExhaustive: bool;   // Has an else, or handles every value of the enum or union
 }
 
 // A function: a lambda, e.g u => u.age >= minAge, with isLambda, or else a function defined with ::, by its name. A
 // function that compiler.functionChecked is given has its body as a Block, and calls has the calls in it of functions
 // with attributes, which are nodes of its body
 Function :: struct {
+    @embed head: Expr;
+    name:          string;              // Empty for a lambda
+    isLambda:      bool;
+    isShort:       bool;                // x => expr, whose body is the expression
+    isMethod:      bool;                // method (p: *Point), or method in a struct or extend with an implicit self
+    selfIsMutable: bool;                // method *: self can be changed
+    isExtern:      bool;                // In an extern block: it has no body
+    typeParams:    [..]*TypeParameter;  // e.g T of max :: <T>(a: T, b: T) -> T
+    params:        [..]*Parameter;
+    paramNames:    [..]string;          // The names of params, e.g u of u => u.age
+    results:       [..]*TypeExpr;       // e.g int and string of -> (int, string). Empty for none
+    body:          *Code;               // The Expr of a short lambda, e.g u.age >= minAge, or the Block of a function
+    calls:         [..]*FunctionCall;
+    captures:      [..]string;          // The locals of the functions around it that a lambda uses, e.g minAge
+}
+
+// Type{names[0]: values[0], ...}, e.g Point{x: 1, y: 2}, {name: u.name} or Point{1, 2}, whose names are empty
+StructLiteral :: struct {
+    @embed head: Expr;
+    written: *TypeExpr;   // The type it is written with, e.g Point, or null when it is the type that is wanted
+    names:   [..]string;
+    values:  [..]*Expr;
+}
+
+// [elements...], e.g [1, 2, 3]. A List, a slice or a fixed array, by the type that is wanted
+ArrayLiteral :: struct {
+    @embed head: Expr;
+    elements: [..]*Expr;
+}
+
+// [keys[0]: values[0], ...], e.g ["alice": 31, "bob": 27], a Map
+MapLiteral :: struct {
+    @embed head: Expr;
+    keys:   [..]*Expr;
+    values: [..]*Expr;
+}
+
+// new(allocated), new(allocated, allocator) or new value, e.g new(Point), new(Point, &arena) or new Point{1, 2}
+NewExpr :: struct {
+    @embed head: Expr;
+    allocated: *TypeExpr;   // null for new value
+    allocator: *Expr;       // null for the allocator of the thread
+    value:     *Expr;       // The value it is a copy of, or null
+}
+
+// sizeof(of), e.g sizeof(Point)
+SizeofExpr :: struct {
+    @embed head: Expr;
+    of: *TypeExpr;
+}
+
+// A type where a value is wanted, its *Type, e.g User in t := User, or int.type
+TypeValue :: struct {
+    @embed head: Expr;
+    of: *TypeExpr;
+}
+
+// default: the value that a variable of the type that is wanted starts with, e.g x == default
+DefaultExpr :: struct {
+    @embed head: Expr;
+}
+
+// eval value: the value is worked out while compiling, and is a constant, e.g eval fib(10)
+EvalExpr :: struct {
+    @embed head: Expr;
+    value: *Expr;
+}
+
+// insertcode code, where an expression is wanted: the code of a Code parameter, or of a string known while compiling
+InsertExpr :: struct {
+    @embed head: Expr;
+    code:     *Expr;
+    inserted: *Expr;   // What it is, once it is worked out
+}
+
+// In a lambda, a part that doesn't use the lambda's parameters, e.g minAge, or time.now().addDays(-7), of
+// p => p.createdAt > time.now().addDays(-7). value() computes it, with the captures of the lambda, when it is called,
+// like the lambda would. It runs only when a library calls it, e.g dbms when it runs the query. null gives an empty any
+Value :: struct {
+    @embed head: Expr;
+    value: () -> any;
+}
+
+//
+// Statements
+//
+
+// A statement: a node that does something, and has no value
+Statement :: struct {
     @embed head: Code;
-    name:     string;   // Empty for a lambda
-    isLambda: bool;
-    params:   [..]string;
-    body:     *Code;    // The expression of a short lambda, e.g u.age >= minAge, or the Block of a function
-    calls:    [..]*FunctionCall;
+}
+
+// A statement that names something: a variable, a constant, a function, a type, ...
+Declaration :: struct {
+    @embed head: Statement;
+    attributes: [..]*Attribute;   // e.g @private and @deprecated("use b") before it
+    doc:        string;           // The comment on the lines right before it, without the //
+    isPrivate:  bool;             // @private: only seen in its namespace, or its file when it has none
+    isGlobal:   bool;             // At the top of a file
+}
+
+// names: type = values, e.g x := 1, x: int = 1, x: int (its zero value) or a, b := f()
+VariableDecl :: struct {
+    @embed head: Declaration;
+    names:       [..]*Identifier;
+    declared:    *TypeExpr;   // e.g int of x: int = 1, or null when it is the type of the value
+    values:      [..]*Expr;   // Empty for x: int
+    threadLocal: bool;        // @threadLocal: each thread has its own
+}
+
+// name :: value, or name : type : value, e.g Limit :: 10
+ConstantDecl :: struct {
+    @embed head: Declaration;
+    name:     *Identifier;
+    declared: *TypeExpr;
+    value:    *Expr;
+}
+
+// name :: function, e.g add :: (a: int, b: int) -> int { ... }, area :: method (c: *Circle) -> f64 { ... } or
+// operator + :: (a: Vector2, b: Vector2) -> Vector2 { ... }
+FunctionDecl :: struct {
+    @embed head: Declaration;
+    name:     *Identifier;
+    function: *Function;
+    operator: string;    // e.g + of an operator +, else empty
+    isStatic: bool;      // @static: a function of the type, e.g Point.origin(), in a struct or an extend
+}
+
+// name :: definition, e.g Point :: struct { ... }, Shape :: union { ... }, Status :: enum { ... }, Byte :: u8 or
+// Meters :: newtype f64
+TypeDecl :: struct {
+    @embed head: Declaration;
+    name:       *Identifier;
+    definition: *TypeExpr;
+    isAlias:    bool;    // Another name of the type, e.g Byte :: u8, which is the same type
+    isNewtype:  bool;    // newtype: a type of its own, made of the type
+    implements: [..]*TypeExpr;   // The interfaces of @implements(...) before it
+}
+
+// What an import brings in
+ImportKind :: enum {
+    namespace,   // import math; or import math as m;: the namespace, as a qualified name, e.g math.sin(x)
+    name,        // import math.sin; or import math.sin as s;: one declaration of a namespace
+    use,         // use fmt;: every public declaration of the namespace
+    file,        // import "fmt";: every declaration of a file, which is the old way
+}
+
+// import path as alias, or use path, e.g import math;, import math.sin as s; or use fmt;
+Import :: struct {
+    @embed head: Declaration;
+    importKind: ImportKind;
+    path:       string;    // e.g math.sin, or the file of import "fmt"
+    alias:      string;    // The name after as, or empty
+}
+
+// namespace name;, e.g namespace game.physics;, at the top of a file
+NamespaceDecl :: struct {
+    @embed head: Declaration;
+    name: string;
+}
+
+// extern library { declarations }, e.g extern "kernel32.dll" { ... }: functions of C, which have no bodies
+ExternBlock :: struct {
+    @embed head: Declaration;
+    library:      string;    // e.g kernel32.dll, or C for the C runtime
+    declarations: [..]*Declaration;
+}
+
+// What an extend block adds its methods to
+ExtendKind :: enum {
+    type,         // extend Point { ... } or extend Grid<T> { ... }
+    slices,       // extend []T { ... }: every slice
+    enumFlags,    // extend enumflags F { ... }: every enum flags
+    enums,        // extend enum E { ... }: @static functions of every enum
+}
+
+// extend target { declarations }: methods of a type that is declared elsewhere, e.g extend Point { ... }
+ExtendBlock :: struct {
+    @embed head: Declaration;
+    extendKind:   ExtendKind;
+    target:       *TypeExpr;
+    typeParams:   [..]*TypeParameter;   // e.g T of extend Grid<T>
+    implements:   [..]*TypeExpr;        // The interfaces of @implements(...) before it
+    declarations: [..]*Declaration;
 }
 
 // { statements }, e.g the body of a function
 Block :: struct {
-    @embed head: Code;
-    statements: [..]*Code;
+    @embed head: Statement;
+    statements: [..]*Statement;
 }
 
-// A statement that isn't an expression, e.g x := f(1), if, while, for or return, by its text. parts are its expressions
-// and blocks, in the order they are written, e.g the condition and the blocks of an if
-Statement :: struct {
-    @embed head: Code;
+// expr;, an expression that is a statement, e.g f(1);
+ExprStatement :: struct {
+    @embed head: Statement;
+    expr: *Expr;
+}
+
+// targets op values, e.g x = 1, x += 1 or a, b = b, a
+Assignment :: struct {
+    @embed head: Statement;
+    op:      AssignOperator;
+    targets: [..]*Expr;
+    values:  [..]*Expr;
+}
+
+// return values, e.g return a, b. A plain return has none
+Return :: struct {
+    @embed head: Statement;
+    values:   [..]*Expr;
+    function: *Function;   // The function it returns from
+}
+
+// if condition then else, e.g if done { ... } else { ... }. else is a Block, the If of an else if, or null
+If :: struct {
+    @embed head: Statement;
+    condition: *Expr;
+    then:      *Block;
+    else:      *Statement;
+    isKnown:   bool;    // The condition is known while compiling, e.g c.kind == .binary of a Code c: only one block is compiled
+}
+
+// for value, index in iterable body, e.g for x in xs { ... }, for *x, i in xs { ... }, for i in 0..n { ... }, for xs { ... }
+// or for { ... }
+For :: struct {
+    @embed head: Statement;
+    value:     *Identifier;   // e.g x, or null when it isn't named
+    index:     *Identifier;   // e.g i of for x, i in xs, or null
+    byPointer: bool;          // for *x in xs: x points at each element
+    iterable:  *Expr;         // e.g xs, or 0..n. null for for { ... }, which runs until a break
+    body:      *Block;
+}
+
+// while condition body, e.g while running { ... }
+While :: struct {
+    @embed head: Statement;
+    condition: *Expr;
+    body:      *Block;
+}
+
+// switch subject { cases }, e.g switch x { case 1 { ... } case 2, 3 { ... } else { ... } }. With binding, switch v in
+// shape, v is the value of the variant of a union in each case
+Switch :: struct {
+    @embed head: Statement;
+    subject:      *Expr;
+    binding:      *Identifier;
+    cases:        [..]*SwitchCase;
+    isExhaustive: bool;   // Has an else, or handles every value of the enum or union
+}
+
+// break, out of the loop it is in
+Break :: struct {
+    @embed head: Statement;
+    loop: *Statement;   // The For or While
+}
+
+// continue, with the next turn of the loop it is in
+Continue :: struct {
+    @embed head: Statement;
+    loop: *Statement;   // The For or While
+}
+
+// defer statement: the statement runs when the block is left, e.g defer file.close();
+Defer :: struct {
+    @embed head: Statement;
+    statement: *Statement;
+}
+
+// try body catch (error) handler, e.g try { ... } catch (err) { ... }
+Try :: struct {
+    @embed head: Statement;
+    body:    *Block;
+    error:   *Identifier;   // e.g err
+    handler: *Block;
+}
+
+// throw value, e.g throw errors.make("no port");
+Throw :: struct {
+    @embed head: Statement;
+    value: *Expr;
+}
+
+// insertcode code;, where a statement is wanted: statements from a string known while compiling, or a Code parameter
+InsertStatement :: struct {
+    @embed head: Statement;
+    code:       *Expr;
+    statements: [..]*Statement;   // What it is, once it is worked out
+}
+
+// #if condition then else, e.g #if OS == .windows { ... } else #if OS == .linux { ... }. What a block declares is in the
+// scope around it. else is a Block, the CompileIf of an else #if, or null
+CompileIf :: struct {
+    @embed head: Statement;
+    condition: *Expr;
+    then:      *Block;
+    else:      *Statement;
+    holds:     bool;   // The condition holds for the target: then is the code, else is left out
+}
+
+// A statement the compiler has no node for yet, by its text. parts are its expressions and blocks, in the order they are
+// written
+OtherStatement :: struct {
+    @embed head: Statement;
     parts: [..]*Code;
 }
 
-// {names[0]: values[0], ...}, e.g {name: u.name}, in a lambda
-StructLiteral :: struct {
+//
+// Type expressions
+//
+
+// A type as it is written, e.g *[..]int
+TypeExpr :: struct {
     @embed head: Code;
-    names:  [..]string;
-    values: [..]*Code;
+    resolved: *Type;   // The type it is, once it is known, or null
+}
+
+// name<args>, e.g int, User, math.Vector2, List<int>, Map<string, int> or Code<bool>
+NamedType :: struct {
+    @embed head: TypeExpr;
+    name: string;            // With its namespace as written, e.g math.Vector2
+    args: [..]*TypeExpr;     // e.g int of List<int>
+}
+
+// *to, e.g *User
+PointerType :: struct {
+    @embed head: TypeExpr;
+    to: *TypeExpr;
+}
+
+// What an array type holds its elements in
+ArrayTypeKind :: enum {
+    fixed,   // [4]int: count elements, in the value
+    slice,   // []int: a pointer and a count
+    list,    // [..]int: a List<int>, which grows
+}
+
+// [count]element, []element or [..]element
+ArrayType :: struct {
+    @embed head: TypeExpr;
+    arrayKind: ArrayTypeKind;
+    count:     *Expr;   // Of a fixed array, e.g 4 or N, else null
+    element:   *TypeExpr;
+}
+
+// ?of, e.g ?int
+OptionalType :: struct {
+    @embed head: TypeExpr;
+    of: *TypeExpr;
+}
+
+// (params) -> results, e.g (int, string) -> bool, the type of a function value
+FunctionType :: struct {
+    @embed head: TypeExpr;
+    params:  [..]*TypeExpr;
+    results: [..]*TypeExpr;
+}
+
+// struct <typeParams> { members }, e.g struct { x: int; y: int; }. The declarations written in it are its constants and
+// methods, e.g make :: () -> List<T>
+StructType :: struct {
+    @embed head: TypeExpr;
+    typeParams:   [..]*TypeParameter;
+    members:      [..]*MemberDecl;
+    declarations: [..]*Declaration;
+    isAttribute:  bool;   // @attribute: its values can be given to declarations, e.g @json.Field(name: "id")
+}
+
+// union <typeParams> { variants }, e.g union { circle: Circle; empty; }. A variant without a type holds nothing
+UnionType :: struct {
+    @embed head: TypeExpr;
+    typeParams:   [..]*TypeParameter;
+    variants:     [..]*MemberDecl;
+    declarations: [..]*Declaration;
+}
+
+// interface { methods }, e.g interface { area :: method () -> f64; }. A method without a body is one each type must
+// have, and one with a body is given to the types that implement it
+InterfaceType :: struct {
+    @embed head: TypeExpr;
+    typeParams: [..]*TypeParameter;
+    methods:    [..]*FunctionDecl;
+}
+
+// enum: base { values }, or enumflags { values }, e.g enum { open, closed } or enum: Node { binary: Binary, ... }
+EnumType :: struct {
+    @embed head: TypeExpr;
+    isFlags: bool;               // enumflags: the values are 1, 2, 4, ..., combined with | & ^ ~
+    base:    *TypeExpr;          // The struct it is the kind of, e.g Node of enum: Node, or null
+    values:  [..]*EnumValueDecl; // As they are written: a group has its values in it
+}
+
+// typeof(expr), the type of an expression, e.g typeof(x)
+TypeofType :: struct {
+    @embed head: TypeExpr;
+    expr: *Expr;
+}
+
+// eval expr, a type that is worked out while compiling, e.g eval writer(T)
+EvalType :: struct {
+    @embed head: TypeExpr;
+    expr: *Expr;
+}
+
+//
+// Parts
+//
+
+// A piece of another node, e.g a parameter of a function
+Part :: struct {
+    @embed head: Code;
+}
+
+// name: type = default, e.g a: int, format := "" or args: ...any. A parameter of a short lambda has no type
+Parameter :: struct {
+    @embed head: Part;
+    name:       string;
+    declared:   *TypeExpr;          // null for a parameter of a short lambda, e.g x of x => x * 2
+    default:    *Expr;              // The value when the argument isn't given, or null
+    isVariadic: bool;               // ...T: any number of arguments, as a slice
+    isCode:     bool;               // Code or Code<T>: it takes the code of its argument
+    attributes: [..]*Attribute;
+}
+
+// name: constraint, e.g T, or S: Shape, which must be a type that implements Shape
+TypeParameter :: struct {
+    @embed head: Part;
+    name:       string;
+    constraint: *TypeExpr;   // null for none
+}
+
+// name: type = default; in a struct, or a variant name: type; of a union, e.g x: int = 0; or empty;
+MemberDecl :: struct {
+    @embed head: Part;
+    name:       string;
+    declared:   *TypeExpr;   // null for a variant that holds nothing
+    default:    *Expr;       // The value it starts with, or null for zero
+    isEmbedded: bool;        // @embed: its members and methods are the struct's too
+    attributes: [..]*Attribute;
+}
+
+// name: subtype = value, e.g open, open = 2, binary: Binary, or a group expr: Expr { ... } with its values in it
+EnumValueDecl :: struct {
+    @embed head: Part;
+    name:    string;
+    value:   *Expr;               // e.g 2 of open = 2, or null for the next number
+    subtype: *TypeExpr;           // e.g Binary of binary: Binary, or null
+    isGroup: bool;                // A name for the values in its braces, which has no value of its own
+    values:  [..]*EnumValueDecl;  // Of a group
+}
+
+// case values body, or else body with isElse, e.g case 1, 2 { ... } or case 0..10 { ... }
+SwitchCase :: struct {
+    @embed head: Part;
+    values: [..]*Expr;   // Values or ranges. Empty for the else
+    isElse: bool;
+    body:   *Block;
+}
+
+// case values => value; or else => value; with isElse, of a switch expression
+SwitchArm :: struct {
+    @embed head: Part;
+    values: [..]*Expr;
+    isElse: bool;
+    value:  *Expr;
+}
+
+// @name(args), e.g @private, @embed, @deprecated("use b"), @implements(Shape) or @json.Field(name: "id")
+Attribute :: struct {
+    @embed head: Part;
+    name:  string;       // With its namespace as written, e.g json.Field
+    args:  [..]*Expr;
+    names: [..]string;   // The name of each argument, or empty
 }
 
 // The functions that the compiler makes the nodes with
@@ -192,18 +893,27 @@ astNode :: <T>(kind: AstKind, text: string) -> *T {
     return node;
 }
 
-astIdentifier :: (text: string, name: string) -> *Code {
+astIdentifier :: (text: string, name: string) -> *Expr {
     node := astNode<Identifier>(.identifier, text);
     node.name      = name;
     node.parameter = -1;
     return node;
 }
 
-astLiteral :: (text: string) -> *Code {
-    return astNode<Literal>(.literal, text);
+// A literal of the kind, e.g .int of 1. Its value isn't set yet
+astLiteral :: (text: string, kind: AstKind) -> *Expr {
+    switch kind {
+        case .int       { return astNode<IntLiteral>(kind, text); }
+        case .float     { return astNode<FloatLiteral>(kind, text); }
+        case .string    { return astNode<StringLiteral>(kind, text); }
+        case .bool      { return astNode<BoolLiteral>(kind, text); }
+        case .enumValue { return astNode<EnumLiteral>(kind, text); }
+        case .literal   { return astNode<Literal>(kind, text); }   // null
+        else            { return astNode<Expr>(.otherExpr, text); }
+    }
 }
 
-astBinary :: (text: string, op: BinaryOperator, left: *Code, right: *Code) -> *Code {
+astBinary :: (text: string, op: BinaryOperator, left: *Expr, right: *Expr) -> *Expr {
     node := astNode<BinaryExpr>(.binary, text);
     node.op    = op;
     node.left  = left;
@@ -211,21 +921,21 @@ astBinary :: (text: string, op: BinaryOperator, left: *Code, right: *Code) -> *C
     return node;
 }
 
-astUnary :: (text: string, op: UnaryOperator, operand: *Code) -> *Code {
+astUnary :: (text: string, op: UnaryOperator, operand: *Expr) -> *Expr {
     node := astNode<UnaryExpr>(.unary, text);
     node.op      = op;
     node.operand = operand;
     return node;
 }
 
-astCall :: (text: string, callee: *Code, variadic: string) -> *Code {
+astCall :: (text: string, callee: *Expr, variadic: string) -> *Expr {
     node := astNode<FunctionCall>(.call, text);
     node.callee   = callee;
     node.variadic = variadic;
     return node;
 }
 
-astArgument :: (call: *Code, arg: *Code, name: string) -> *Code {
+astArgument :: (call: *Expr, arg: *Expr, name: string) -> *Expr {
     if call.kind == .call {
         call.args.add(arg);
         call.names.add(name);
@@ -233,35 +943,35 @@ astArgument :: (call: *Code, arg: *Code, name: string) -> *Code {
     return call;
 }
 
-astExpr :: (text: string) -> *Code {
-    return astNode<Expr>(.expr, text);
+astExpr :: (text: string) -> *Expr {
+    return astNode<Expr>(.otherExpr, text);
 }
 
 // Gives a node its type T
-astTyped :: <T>(node: *Code) -> *Code {
+astTyped :: <T>(node: *Expr) -> *Expr {
     node.type = typeInfo<T>();
     return node;
 }
 
 // The functions that make the nodes of the code of a lambda, like those of expression trees. astText gives a node its text
-astText :: (node: *Code, text: string) -> *Code {
+astText :: (node: *Expr, text: string) -> *Expr {
     node.text = text;
     return node;
 }
 
-astTreeParameter :: (index: int, name: string) -> *Code {
+astTreeParameter :: (index: int, name: string) -> *Expr {
     node := astNode<Identifier>(.identifier, name);
     node.name      = name;
     node.parameter = index;
     return node;
 }
 
-astTreeMember :: (left: *Code, name: string) -> *Code {
+astTreeMember :: (left: *Expr, name: string) -> *Expr {
     return astBinary("", .member, left, astIdentifier(name, name));
 }
 
 // A part that doesn't use the parameters: f computes it
-astTreeLazy :: <T>(f: () -> T) -> *Code {
+astTreeLazy :: <T>(f: () -> T) -> *Expr {
     node := astNode<Value>(.value, "");
     node.type  = typeInfo<T>();
     node.value = escape(() -> any {
@@ -275,12 +985,12 @@ astTreeLazy :: <T>(f: () -> T) -> *Code {
     return node;
 }
 
-astTreeTyped :: <T>(node: *Code) -> *Code {
+astTreeTyped :: <T>(node: *Expr) -> *Expr {
     node.type = typeInfo<T>();
     return node;
 }
 
-astTreeNull :: () -> *Code {
+astTreeNull :: () -> *Expr {
     node := astNode<Value>(.value, "null");
     node.value = () -> any {
         empty: any;
@@ -289,23 +999,23 @@ astTreeNull :: () -> *Code {
     return node;
 }
 
-astTreeUnary :: (op: UnaryOperator, operand: *Code) -> *Code {
+astTreeUnary :: (op: UnaryOperator, operand: *Expr) -> *Expr {
     return astUnary("", op, operand);
 }
 
-astTreeBinary :: (op: BinaryOperator, left: *Code, right: *Code) -> *Code {
+astTreeBinary :: (op: BinaryOperator, left: *Expr, right: *Expr) -> *Expr {
     return astBinary("", op, left, right);
 }
 
 // left.name(...), or name(...) when left is null
-astTreeCall :: (left: *Code, name: string) -> *Code {
+astTreeCall :: (left: *Expr, name: string) -> *Expr {
     callee := astIdentifier(name, name);
     if left != null { callee = astBinary("", .member, left, callee); }
     return astCall("", callee, "");
 }
 
 // Adds an argument to a call, or a member to a struct literal
-astTreeArgument :: (node: *Code, name: string, value: *Code) -> *Code {
+astTreeArgument :: (node: *Expr, name: string, value: *Expr) -> *Expr {
     if node.kind == .structLiteral {
         literal := node;
         literal.names.add(name);
@@ -315,20 +1025,20 @@ astTreeArgument :: (node: *Code, name: string, value: *Code) -> *Code {
     return astArgument(node, value, name);
 }
 
-astTreeObject :: () -> *Code {
+astTreeObject :: () -> *Expr {
     return astNode<StructLiteral>(.structLiteral, "");
 }
 
-astTreeLambda :: (param: string, body: *Code) -> *Code {
+astTreeLambda :: (param: string, body: *Expr) -> *Expr {
     node := astNode<Function>(.function, "");
     node.isLambda = true;
-    node.params.add(param);
+    node.paramNames.add(param);
     node.body = body;
     return node;
 }
 
 // Adds a parameter to a lambda
-astTreeLambdaParameter :: (node: *Code, param: string) -> *Code {
-    if node.kind == .function { node.params.add(param); }
+astTreeLambdaParameter :: (node: *Expr, param: string) -> *Expr {
+    if node.kind == .function { node.paramNames.add(param); }
     return node;
 }
