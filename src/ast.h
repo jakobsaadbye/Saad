@@ -149,6 +149,14 @@ typedef struct Ast {
     Pos      end;
 } Ast;
 
+// Where something is written in its file, from the start of its first token to the end of its last, e.g the f64 of
+// 'n as f64'. A type is swapped for the type it resolves to, which is where that is declared, so a node keeps where its
+// types are written. Zero when it isn't written, e.g a type that is inferred
+typedef struct Span {
+    Pos start;
+    Pos end;
+} Span;
+
 typedef struct AstExpr {
     Ast   head;
     Type *type;
@@ -310,6 +318,7 @@ typedef struct AstDeclaration {
     Ast              head;
     DynamicArray     idents; // of *AstIdentifier
     Type            *type;   // type is *TypeTuple if doing a multi declaration
+    Span             written_type; // Where type is written, e.g the int of n: int
     DynamicArray     values; // of *AstExpr. For a struct member, its default value
     DeclarationFlags flags;
     int              values_token_index; // The first token of the values. Instances of generic structs parse the default values of their members again from here
@@ -477,6 +486,7 @@ typedef struct AstFunctionDefn {
     int             variadic_parameter_index; // set to the index of a variadic parameter in the parameter list
     int             default_parameter_index;   // set to the first index where a default parameter appears. Set to -1 if the function contains no default parameters
     DynamicArray    return_types;  // of *Type
+    DynamicArray    written_returns; // of Span. Where each of return_types is written, e.g int and string of -> (int, string)
     AstBlock       *body;
     CallingConv     calling_convention;
     bool            is_method;
@@ -581,6 +591,7 @@ typedef struct AstFunctionCall {
     bool             is_lambda_call;    // If the function symbol name is not known at compile time, and we only have a function pointer. Some languages calls these annonymous functions
     bool             has_positional_arguments;
     DynamicArray     type_args;              // of *Type. The type arguments given at the call e.g the f64 in max<f64>(a, b)
+    DynamicArray     written_type_args;      // of Span. Where each of type_args is written
 
     DynamicArray     lowered_arguments;      // of *AstExpr. A lowered representation of the argument list including hidden return arguments
     Type            *results;                // With AST_FLAG_THROWS_ON_ERROR: all the results, with the error last
@@ -635,6 +646,7 @@ typedef struct AstRun {
 typedef struct AstSizeof {
     AstExpr  head;
     Type    *type;
+    Span     written_type; // Where type is written, inside the parens
 } AstSizeof;
 
 // defer statement; or defer { ... }: the statement runs when the block it is in ends, also by return, break or continue
@@ -834,6 +846,7 @@ typedef struct AstCast {
     AstExpr  head;
     AstExpr *expr;
     Type    *cast_to;     // Explicit type cast e.g "x as f64"
+    Span     written_to;  // Where cast_to is written
     bool     is_as_cast;  // E.g `a := 5 as int`
     bool     with_ok;     // `c, ok := s as *Circle` of an interface: the pointer and if it is that type, instead of a Panic when it isn't
     bool     is_type_test; // If an interface is of the type, a bool. For the cases of a switch on an interface
@@ -843,6 +856,7 @@ typedef struct AstCast {
 typedef struct AstStructLiteral {
     AstExpr       head;
     Type         *explicit_type; // In `v := Vector2{4, 9}`, the explicit_type is Vector2
+    Span          written_type;  // Where explicit_type is written
     DynamicArray  initializers; // of *AstStructInitializer
 } AstStructLiteral;
 
