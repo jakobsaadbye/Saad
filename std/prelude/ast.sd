@@ -274,8 +274,7 @@ Identifier :: struct {
     name:        string;
     parameter:   int;
     constant:    *Expr;
-    declaration: *Code;   // Where the name is declared, e.g a VariableDecl, a Parameter or a FunctionDecl, or null. Only a
-                          // Parameter for now, of a function in the tree
+    declaration: *Code;   // Where the name is declared, e.g a Parameter of a function in the tree, or null
 }
 
 // A literal, e.g 1, "hi", true, null or .red. null is only a Literal
