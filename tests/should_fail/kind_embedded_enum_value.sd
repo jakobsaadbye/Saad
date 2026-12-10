@@ -1,6 +1,0 @@
-// expect-error: A value of an embedded enum can't have a number of its own
-
-ExprKind :: enum { name = 4, binary }
-NodeKind :: enum { @embed expr: ExprKind }
-
-main :: () { k: NodeKind = .name; }

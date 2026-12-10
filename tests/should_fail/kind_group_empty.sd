@@ -1,0 +1,5 @@
+// expect-error: The group 'expr' has no values
+
+NodeKind :: enum { expr {}, return }
+
+main :: () { k: NodeKind = .return; }

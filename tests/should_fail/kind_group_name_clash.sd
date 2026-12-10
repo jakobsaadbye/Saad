@@ -1,6 +1,5 @@
-// expect-error: 'expr' is a value and an embedded enum of 'NodeKind'
+// expect-error: 'expr' is the name of a group and of a value of 'NodeKind'
 
-ExprKind :: enum { name, binary }
-NodeKind :: enum { expr, @embed expr: ExprKind }
+NodeKind :: enum { expr, statement { return }, expr { name } }
 
-main :: () { k: NodeKind = .name; }
+main :: () { k: NodeKind = .return; }

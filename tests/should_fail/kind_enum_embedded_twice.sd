@@ -1,7 +1,0 @@
-// expect-error: 'ExprKind' is embedded in 'A' already
-
-ExprKind :: enum { name, binary }
-A :: enum { @embed expr: ExprKind }
-B :: enum { @embed expr: ExprKind }
-
-main :: () { a: A = .name; b: B = .name; }

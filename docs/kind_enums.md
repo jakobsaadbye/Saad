@@ -6,17 +6,23 @@ type, without a cast.
 
 ```odin
 NodeKind :: enum {
-    @embed expr:      ExprKind,      // the values of ExprKind are values of NodeKind, and .expr is all of them
-    @embed statement: StmtKind,
-    comment,
+    expr: Expr {                 // a group: a name, its subtype, and the values in its braces
+        name:    Name,           // 0
+        binary:  Binary,         // 1
+        literal: Literal {       // groups can be in groups
+            int: IntLiteral,     // 2
+            str: StrLiteral,     // 3
+        },
+    },
+    statement: Stmt {
+        return:   Return = 100,  // a number of its own, like any enum value
+        exprStmt: ExprStmt,      // 101
+    },
+    comment,                     // 102
 }
-ExprKind :: enum { name: Name, binary: Binary }
-StmtKind :: enum { return: Return, exprStmt: ExprStmt }
 
 Node   :: struct { kind: NodeKind; text: string; }
 Expr   :: struct { @embed head: Node; type: string; }
-Stmt   :: struct { @embed head: Node; }
-Name   :: struct { @embed head: Expr; name: string; }
 Binary :: struct { @embed head: Expr; op: string; left: *Expr; right: *Expr; }
 ...
 
@@ -30,22 +36,18 @@ describe :: (n: *Node) -> string {
 }
 ```
 
-## Subtypes
+## Values and groups
 
-* `value: Type` gives a value of an enum its subtype: the struct that a struct holding that kind is. It is not a
-  payload: the enum is still a number, and `value: Type = 5` gives it a number too.
-* The subtype embeds the struct that has the kind as its first member, e.g `Binary` embeds `Expr`, which embeds
-  `Node`, so a pointer to one is a pointer to the other. Otherwise it is an error where the kind is checked.
-
-## Embedded enums
-
-* `@embed name: OtherEnum` spreads the values of `OtherEnum` into the enum, numbered where it is embedded:
-  `NodeKind.name` is 0, `.binary` 1, `.return` 2, `.exprStmt` 3 and `.comment` 4.
-* An `ExprKind` is a `NodeKind` where one is wanted (`k: NodeKind = ExprKind.binary`), but not the other way around.
-* The name of the group, e.g `.expr`, is all of its values: `k == .expr` is `k >= .name && k <= .binary`. It is for
-  `==`, `!=` and the cases of a switch, since it isn't one value.
-* The subtype of a group is the deepest struct that the subtypes of its values all embed, e.g `Expr` for `.expr`.
-* An enum is embedded in one enum, which numbers it, so its values can't have numbers of their own.
+* The enum is a plain integer. Its values are numbered in the order they are written, inside groups or not, and
+  `= n` gives a value its number, as in any enum. A group has no number of its own.
+* `value: Type` gives a value its subtype: the struct that a struct holding that kind is. It is not a payload.
+* `name: Type { ... }` is a group: a name for the values written in its braces, and the subtype they all have in
+  common. The type can be left out, `name { ... }`. A value without a subtype of its own has the subtype of its group.
+* A subtype embeds the subtype of the group it is in as its first member, or the struct that has the kind when it is in
+  no group with a subtype, e.g `Binary` embeds `Expr`, which embeds `Node`. So a pointer to one is a pointer to the
+  other. Otherwise it is an error where the kind is checked.
+* The name of a group, e.g `.expr`, is all of its values: `k == .expr` is `k >= 0 && k <= 3`, or a compare for each value
+  when other values are between them. It is for `==`, `!=` and the cases of a switch, since it isn't one value.
 
 ## Narrowing
 
@@ -54,7 +56,8 @@ where the check is known to be true:
 
 * the block of the `if`, and the `else` (and `else if`s) of `x.kind != .v`;
 * the right side of `&&`, and of `||` after `x.kind != .v`; `!` turns it around;
-* the cases of `switch x.kind`. A case of a group takes the values that the other cases don't name.
+* the cases of `switch x.kind`. The cases of values come first, then those of groups, the groups inside others first,
+  so a case of a group takes the values that the other cases don't name.
 
 `x.kind` can be a member of an embedded struct, e.g `e.kind` of an `e: *Expr` is `e.head.kind`.
 
@@ -62,4 +65,5 @@ where the check is known to be true:
 error, since the code before it in the loop would have the wrong type in the next round. Give the value to another
 variable instead.
 
-The compiler's code is `check_enum_group()`, `kind_check()` and `push_narrowings()` in `typer.c`.
+The compiler's code is `parse_enum_items()` in `parser.c`, and `kind_subtype()`, `kind_check()`, `push_narrowings()`
+and `group_comparison()` in `typer.c`.

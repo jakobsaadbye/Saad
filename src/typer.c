@@ -70,8 +70,6 @@ typedef struct Typer {
     bool         plain_assignment_target; // Set while checking the place of 'x = value', which gives x a value without using it
 
     // Kind enums (docs/kind_enums.md)
-    bool numbering_embedded_enums;  // The enums that embed others are being checked first, so that they number the embedded ones
-    DynamicArray embedding_enums;  // of *AstEnum. The enums at the top of a file that embed other enums, which number their values
     DynamicArray narrowings;       // of Narrowing. The variables narrowed by a check of their kind where the code is now
     bool         allow_enum_group; // Set while checking the value of 'x.kind == .expr' or a case: a group of a kind enum may be there
 } Typer;
@@ -121,7 +119,7 @@ static bool is_void_pointer_to_typed(Type *wanted, Type *given);
 bool value_fits(Type *wanted, Type *given);
 Type *check_typeof(Typer *typer, AstTypeof *ast_typeof);
 Type *check_enum_defn(Typer *typer, AstEnum *ast_enum);
-Type *check_enum_values(Typer *typer, AstEnum *ast_enum, int first_value);
+Type *check_enum_values(Typer *typer, AstEnum *ast_enum);
 Type *check_function_defn(Typer *typer, AstFunctionDefn *func_defn);
 static Type *check_run(Typer *typer, AstRun *run);
 static void fold_type_descriptor_reads(Typer *typer, AstExpr **ptr);
@@ -167,6 +165,8 @@ static void mark_runs_only_as_tree(Typer *typer);
 bool always_returns(Ast *stmt);
 static AstExpr *tree_null(Typer *typer, Ast *at);
 static AstExpr *kind_holder_variable(AstExpr *left);
+static bool in_enum_group(AstEnumerator *etor, AstEnumerator *group);
+static bool check_enum_groups(Typer *typer, AstEnum *ast_enum);
 static Type *pointer_to(Typer *typer, Type *type);
 static void push_narrowings(Typer *typer, AstExpr *condition, bool when_true);
 static AstEnumerator *find_enum_group(AstEnum *enum_defn, char *name);
@@ -2111,11 +2111,6 @@ bool register_methods_early(Typer *typer, AstFile *file) {
     bool all_ok = true;
     for (int i = 0; i < file->statements.count; i++) {
         Ast *stmt = ((Ast **)file->statements.items)[i];
-
-        if (stmt->kind == AST_ENUM && ((AstEnum *)stmt)->groups.count > 0) {
-            if (!typer->embedding_enums.items) typer->embedding_enums = da_init(4, sizeof(AstEnum *));
-            da_append(&typer->embedding_enums, stmt);
-        }
 
         if (stmt->kind == AST_STRUCT) {
             AstStruct *ast_struct = (AstStruct *)stmt;
@@ -4417,8 +4412,6 @@ bool types_fit_either_way(Type *wanted, Type *given) {
     if (types_are_equal(wanted, given)) return true;
     if (is_primitive_type(wanted->kind) && is_primitive_type(given->kind) && !wanted->newtype && !given->newtype) return false;
     if (is_optional_type(given) && !is_optional_type(wanted)) return false;
-    // Nor a CodeKind where an ExprKind, an enum it embeds, is wanted
-    if (wanted->kind == TYPE_ENUM && given->kind == TYPE_ENUM) return false;
     // Nor a *Inner where a *Outer is wanted, as not every Inner is in an Outer
     if (wanted->kind == TYPE_POINTER && given->kind == TYPE_POINTER) {
         Type *a = ((TypePointer *)wanted)->pointer_to, *b = ((TypePointer *)given)->pointer_to;
@@ -4433,9 +4426,6 @@ bool types_are_equal(Type *lhs, Type *rhs) {
         // Type names should have been resolved at this point
         assert(false && "Comparing an unresolved struct or enum in types_are_equal()"); 
     }
-    // A value of an embedded enum is a value of the enum that embeds it, e.g an ExprKind where a CodeKind is wanted
-    if (lhs->kind == TYPE_ENUM && rhs->kind == TYPE_ENUM && lhs != rhs && can_cast_implicitly(rhs, lhs)) return true;
-
     // A pointer to a value of a type that has the methods of an interface, or null, where the interface is wanted. The
     // backend makes the interface value of the pointer and the table of the methods (convert_aggregate)
     // A value of an interface that implements the wanted one, e.g a Sequence<int> where an Iterable<int> is wanted
@@ -6360,23 +6350,27 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
         kind_of     = ((AstLiteral *)kind_holder_variable(ma->left))->as.value.identifier.resolved_identifier;
         kind_member = ((AstLiteral *)ma->right)->as.value.identifier.name;
     }
+    // The cases of values first, then those of groups, the groups inside others first, e.g .literal before .expr
     int *order = malloc((sw->cases.count + 1) * sizeof(int));
+    int *rank  = malloc((sw->cases.count + 1) * sizeof(int));
     int  order_count = 0;
-    for (int pass = 0; pass < 2; pass++) {
-        for (int i = 0; i < sw->cases.count; i++) {
-            AstCase *c = ((AstCase **)sw->cases.items)[i];
-            if (c->is_else) continue;
-            bool has_group = false;
-            for (int j = 0; kind_of && j < c->values.count; j++) {
-                AstExpr *value = ((AstExpr **)c->values.items)[j];
-                if (value->head.kind != AST_ENUM_LITERAL) continue;
-                TypeEnum *kind_type = (TypeEnum *)subject->type;
-                char *name = ((AstEnumLiteral *)value)->identifier->name;
-                if (!find_enum_member(kind_type->node, name) && find_enum_group(kind_type->node, name)) has_group = true;
-            }
-            if (has_group == (pass == 1)) order[order_count++] = i;
+    for (int i = 0; i < sw->cases.count; i++) {
+        AstCase *c = ((AstCase **)sw->cases.items)[i];
+        if (c->is_else) continue;
+        int r = INT_MAX;
+        for (int j = 0; subject && subject->type->kind == TYPE_ENUM && ((TypeEnum *)subject->type)->node && j < c->values.count; j++) {
+            AstExpr *value = ((AstExpr **)c->values.items)[j];
+            if (value->head.kind != AST_ENUM_LITERAL) continue;
+            AstEnum *ast_enum = ((TypeEnum *)subject->type)->node;
+            char *name = ((AstEnumLiteral *)value)->identifier->name;
+            AstEnumerator *group = find_enum_member(ast_enum, name) ? NULL : find_enum_group(ast_enum, name);
+            if (group && group->depth < r) r = group->depth;
         }
+        int at = order_count++;
+        while (at > 0 && rank[at - 1] < r) { order[at] = order[at - 1]; rank[at] = rank[at - 1]; at--; }
+        order[at] = i; rank[at] = r;
     }
+    free(rank);
     for (int i = 0; i < sw->cases.count; i++) {
         if (((AstCase **)sw->cases.items)[i]->is_else) order[order_count++] = i;
     }
@@ -6452,14 +6446,18 @@ bool check_switch(Typer *typer, AstSwitch *sw) {
         AstEnum *node = ((TypeEnum *)subject->type)->node;
         StringBuilder missing = sb_init(32);
         int missing_count = 0;
-        // A case of a group handles the values of its embedded enum
+        // A case of a group handles the values in it
         for (int i = 0; i < sw->cases.count; i++) {
             AstCase *c = ((AstCase **)sw->cases.items)[i];
             for (int j = 0; j < c->values.count; j++) {
                 AstExpr *value = ((AstExpr **)c->values.items)[j];
                 if (value->head.kind != AST_ENUM_LITERAL || !((AstEnumLiteral *)value)->enum_member || !((AstEnumLiteral *)value)->enum_member->is_group) continue;
                 AstEnumerator *group = ((AstEnumLiteral *)value)->enum_member;
-                for (int64_t v = group->first_value; v <= group->last_value; v++) da_append(&seen, v);
+                for (int k = 0; k < node->enumerators.count; k++) {
+                    AstEnumerator *etor = ((AstEnumerator **)node->enumerators.items)[k];
+                    int64_t v = etor->value;
+                    if (in_enum_group(etor, group)) da_append(&seen, v);
+                }
             }
         }
         for (int i = 0; i < node->enumerators.count; i++) {
@@ -10418,135 +10416,25 @@ Type *check_enum_defn(Typer *typer, AstEnum *ast_enum) {
     if (ast_enum->head.flags & AST_FLAG_IS_TYPE_CHECKED) {
         return (Type *) enum_defn;
     }
+
     if (ast_enum->failed) return NULL;
 
-    // An enum that another enum embeds is numbered by it, so the enums that embed others are checked first
-    if (!ast_enum->embedded_in && !ast_enum->is_being_checked && !typer->numbering_embedded_enums) {
-        typer->numbering_embedded_enums = true;
-        for (int i = 0; i < typer->embedding_enums.count; i++) {
-            AstEnum *embedding = ((AstEnum **)typer->embedding_enums.items)[i];
-            if (embedding == ast_enum || (embedding->head.flags & AST_FLAG_IS_TYPE_CHECKED) || embedding->is_being_checked || embedding->failed) continue;
-            Typer saved_state = *typer;
-            check_enum_defn(typer, embedding);
-            typer_restore_state(typer, saved_state);
-        }
-        typer->numbering_embedded_enums = false;
-        if (ast_enum->head.flags & AST_FLAG_IS_TYPE_CHECKED) return (Type *) enum_defn;
-        if (ast_enum->failed) return NULL;
-    }
-
     ast_enum->is_being_checked = true;
-    Type *result = check_enum_values(typer, ast_enum, 0);
+    Type *result = check_enum_values(typer, ast_enum);
     ast_enum->is_being_checked = false;
     if (!result) ast_enum->failed = true;
     return result;
 }
 
-static AstEnumerator *find_enum_group(AstEnum *enum_defn, char *name) {
-    for (int i = 0; i < enum_defn->groups.count; i++) {
-        AstEnumerator *group = ((AstEnumerator **)enum_defn->groups.items)[i];
-        if (strcmp(group->name, name) == 0) return group;
-    }
-    return NULL;
-}
-
-// '@embed expr: ExprKind': the embedded enum, numbered from first_value. Its values become values of the enum too
-static bool check_enum_group(Typer *typer, AstEnum *ast_enum, AstEnumerator *group, int first_value, DynamicArray *values) {
-    Parser *parser = typer->parser;
-    if (group->embedded->kind != TYPE_NAME) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)group->embedded, "An embedded enum is the name of an enum, e.g @embed expr: ExprKind");
-        return false;
-    }
-    AstBlock *saved_scope = typer->current_scope;
-    if (ast_enum->scope) typer->current_scope = ast_enum->scope;
-    AstIdentifier *ident = lookup_type_identifier(typer, group->embedded->name, (Ast *)group->embedded);
-    typer->current_scope = saved_scope;
-    if (!ident) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)group->embedded, "Unknown type '%s'", group->embedded->name);
-        return false;
-    }
-    if (!ident->type || ident->type->kind != TYPE_ENUM || !((TypeEnum *)ident->type)->node) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)group->embedded, "'%s' isn't an enum. Only an enum can be embedded in an enum", ident->name);
-        return false;
-    }
-    TypeEnum *embedded_type = (TypeEnum *)ident->type;
-    AstEnum  *embedded      = embedded_type->node;
-    index_type_name_use((Ast *)group->embedded, ident);
-
-    if (embedded == ast_enum) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)group, "An enum can't embed itself");
-        return false;
-    }
-    if (embedded->embedded_in && embedded->embedded_in != ast_enum) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)group, "'%s' is embedded in '%s' already. An enum is embedded in one enum, which numbers its values", ident->name, embedded->embedded_in->identifier->name);
-        return false;
-    }
-    if ((embedded->head.flags & AST_FLAG_IS_TYPE_CHECKED) || embedded->is_being_checked) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)group, "'%s' was numbered before '%s', which embeds it", ident->name, ast_enum->identifier->name);
-        return false;
-    }
-    if (embedded->is_flags || ast_enum->is_flags) {
-        report_error_ast(parser, LABEL_ERROR, (Ast *)group, "An enum flags can't embed or be embedded");
-        return false;
-    }
-
-    embedded->embedded_in = ast_enum;
-    Typer saved_state = *typer;
-    typer->current_file  = embedded->head.file ? embedded->head.file : typer->current_file;
-    typer->current_scope = embedded->scope ? embedded->scope : typer->current_scope;
-    embedded->is_being_checked = true;
-    Type *ok = check_enum_values(typer, embedded, first_value);
-    embedded->is_being_checked = false;
-    typer_restore_state(typer, saved_state);
-    if (!ok) { embedded->failed = true; return false; }
-
-    group->embedded    = (Type *)embedded_type;
-    group->first_value = first_value;
-    group->last_value  = first_value + embedded->enumerators.count - 1;
-    group->value       = first_value;
-    for (int i = 0; i < embedded->enumerators.count; i++) {
-        AstEnumerator *value = ((AstEnumerator **)embedded->enumerators.items)[i];
-        da_append(values, value);
-    }
-    // The groups of the embedded enum are groups of this one too, e.g .literal of an ExprKind that embeds a LiteralKind
-    for (int i = 0; i < embedded->groups.count; i++) {
-        AstEnumerator *inner = ((AstEnumerator **)embedded->groups.items)[i];
-        da_append(&ast_enum->groups, inner);
-    }
-    ast_enum->has_subtypes |= embedded->has_subtypes;
-    group->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
-    return true;
-}
-
-// The values of an enum, numbered from first_value (0, or where the enum that embeds it puts it)
-Type *check_enum_values(Typer *typer, AstEnum *ast_enum, int first_value) {
+Type *check_enum_values(Typer *typer, AstEnum *ast_enum) {
     TypeEnum *enum_defn = (TypeEnum *) ast_enum->identifier->type;
-    int min_value = first_value;
-    int max_value = first_value;
-    int auto_increment_value = first_value;
-
-    // The values with those of the embedded enums in their place. The groups are left out, they are in groups
-    DynamicArray values = da_init(ast_enum->enumerators.count + 1, sizeof(AstEnumerator *));
-    DynamicArray own_groups = ast_enum->groups;
-    ast_enum->groups = da_init(own_groups.count + 1, sizeof(AstEnumerator *));
+    int min_value = 0;
+    int max_value = 0;
+    int auto_increment_value = 0;
 
     for (int i = 0; i < ast_enum->enumerators.count; i++) {
         AstEnumerator *etor = ((AstEnumerator **)(ast_enum->enumerators.items))[i];
-        if (etor->is_group) {
-            da_append(&ast_enum->groups, etor);
-            if (!check_enum_group(typer, ast_enum, etor, auto_increment_value, &values)) return NULL;
-            if (etor->last_value >= etor->first_value) {
-                if (etor->first_value < min_value) min_value = etor->first_value;
-                if (etor->last_value > max_value) max_value = etor->last_value;
-                auto_increment_value = etor->last_value + 1;
-            }
-            continue;
-        }
         if (etor->expr) {
-            if (ast_enum->embedded_in) {
-                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(etor->expr), "A value of an embedded enum can't have a number of its own: '%s' numbers the values of '%s'", ast_enum->embedded_in->identifier->name, ast_enum->identifier->name);
-                return NULL;
-            }
             Type *ok = check_expression(typer, etor->expr, (Type *)(enum_defn)); // Type definition of the enum gets to be the ctx type so we can refer to enum members inside the enum with the shorthand syntax .ENUM_MEMBER
             if (!ok) return NULL;
 
@@ -10574,49 +10462,73 @@ Type *check_enum_values(Typer *typer, AstEnum *ast_enum, int first_value) {
 
         if (etor->value < min_value) min_value = etor->value;
         if (etor->value > max_value) max_value = etor->value;
-        da_append(&values, etor);
+        
+        AstEnumerator *enumerator_with_same_value = enum_value_is_unique(ast_enum, etor->value);
+        if (enumerator_with_same_value) {
+            Ast *site = (Ast *) etor->expr;
+            if (!site) site = (Ast *) etor;
+            report_error_ast(typer->parser, LABEL_ERROR, site, "Enum values must be unique. Both '%s' and '%s' have value %d", etor->name, enumerator_with_same_value->name, etor->value);
+            report_error_ast(typer->parser, LABEL_NOTE, (Ast *)(enumerator_with_same_value), "Here is the enum member with the same value ...");
+            return NULL;
+        }
 
         // A value may be named like what every enum has, e.g count: the enum's own value comes first, see extend enum E
         etor->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
     }
 
-    // The values and the groups have names and values of their own
-    for (int i = 0; i < values.count; i++) {
-        AstEnumerator *etor = ((AstEnumerator **)values.items)[i];
-        for (int j = 0; j < i; j++) {
-            AstEnumerator *other = ((AstEnumerator **)values.items)[j];
-            if (other->value == etor->value) {
-                Ast *site = (Ast *) etor->expr;
-                if (!site) site = (Ast *) etor;
-                report_error_ast(typer->parser, LABEL_ERROR, site, "Enum values must be unique. Both '%s' and '%s' have value %d", etor->name, other->name, etor->value);
-                report_error_ast(typer->parser, LABEL_NOTE, (Ast *)(other), "Here is the enum member with the same value ...");
-                return NULL;
-            }
-            if (strcmp(other->name, etor->name) == 0) {
-                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)etor, "'%s' is a value of '%s' twice", etor->name, ast_enum->identifier->name);
-                report_error_ast(typer->parser, LABEL_NOTE, (Ast *)other, "Here is the other '%s'", other->name);
-                return NULL;
-            }
-        }
-        for (int j = 0; j < ast_enum->groups.count; j++) {
-            AstEnumerator *group = ((AstEnumerator **)ast_enum->groups.items)[j];
-            if (strcmp(group->name, etor->name) == 0) {
-                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)etor, "'%s' is a value and an embedded enum of '%s'", etor->name, ast_enum->identifier->name);
-                report_error_ast(typer->parser, LABEL_NOTE, (Ast *)group, "Here is the embedded enum '%s'", group->name);
-                return NULL;
-            }
-        }
-    }
-    (void) own_groups;
-
-    ast_enum->enumerators = values;
     enum_defn->head.size = enum_defn->backing_type->size;
     enum_defn->min_value = min_value;
     enum_defn->max_value = max_value;
 
+    if (!check_enum_groups(typer, ast_enum)) return NULL;
+
     ast_enum->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
 
     return (Type *)enum_defn;
+}
+
+static AstEnumerator *find_enum_group(AstEnum *enum_defn, char *name) {
+    for (int i = 0; i < enum_defn->groups.count; i++) {
+        AstEnumerator *group = ((AstEnumerator **)enum_defn->groups.items)[i];
+        if (strcmp(group->name, name) == 0) return group;
+    }
+    return NULL;
+}
+
+// The names of the values and of the groups of an enum, 'expr: Expr { ... }', are each used once
+static bool check_enum_groups(Typer *typer, AstEnum *ast_enum) {
+    for (int i = 1; i < ast_enum->enumerators.count; i++) {
+        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+        for (int j = 0; j < i; j++) {
+            AstEnumerator *before = ((AstEnumerator **)ast_enum->enumerators.items)[j];
+            if (strcmp(before->name, etor->name) != 0) continue;
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)etor, "'%s' is the name of two values of '%s'", etor->name, ast_enum->identifier->name);
+            report_error_ast(typer->parser, LABEL_NOTE, (Ast *)before, "Here is the other one");
+            return false;
+        }
+    }
+    if (ast_enum->groups.count == 0) return true;
+    if (ast_enum->is_flags) {
+        report_error_ast(typer->parser, LABEL_ERROR, ((Ast **)ast_enum->groups.items)[0], "An enum flags can't have groups of values");
+        return false;
+    }
+    for (int i = 0; i < ast_enum->groups.count; i++) {
+        AstEnumerator *group = ((AstEnumerator **)ast_enum->groups.items)[i];
+        AstEnumerator *other = find_enum_member(ast_enum, group->name);
+        if (!other) {
+            for (int j = 0; j < i; j++) {
+                AstEnumerator *before = ((AstEnumerator **)ast_enum->groups.items)[j];
+                if (strcmp(before->name, group->name) == 0) { other = before; break; }
+            }
+        }
+        if (other) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)group, "'%s' is the name of a group and of %s of '%s'", group->name, other->is_group ? "another group" : "a value", ast_enum->identifier->name);
+            report_error_ast(typer->parser, LABEL_NOTE, (Ast *)other, "Here is the other one");
+            return false;
+        }
+        group->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
+    }
+    return true;
 }
 
 AstEnumerator *find_enum_member(AstEnum *enum_defn, char *name) {
@@ -10670,26 +10582,18 @@ Type *check_enum_literal(Typer *typer, AstEnumLiteral *literal, Type *lhs_type) 
 
 
     AstEnumerator *found = find_enum_member(enum_defn->node, enum_name);
-    if (!found && enum_defn->node->is_being_checked == false && !(enum_defn->node->head.flags & AST_FLAG_IS_TYPE_CHECKED)) {
-        // The values of embedded enums are known once it is checked
-        Typer saved_state = *typer;
-        Type *ok = check_enum_defn(typer, enum_defn->node);
-        typer_restore_state(typer, saved_state);
-        if (!ok) return NULL;
-        found = find_enum_member(enum_defn->node, enum_name);
-    }
     if (!found) {
-        // A group, the values of an embedded enum, e.g the .expr of 'c.kind == .expr'
+        // A group of values, e.g the .expr of 'c.kind == .expr'
         AstEnumerator *group = find_enum_group(enum_defn->node, enum_name);
         if (group) {
             if (!typer->allow_enum_group) {
-                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)literal, "'.%s' is the values of the enum '%s' that '%s' embeds, not one value", enum_name, group->embedded->name, enum_defn->identifier->name);
+                report_error_ast(typer->parser, LABEL_ERROR, (Ast *)literal, "'.%s' is a group of values of '%s', not one value", enum_name, enum_defn->identifier->name);
                 report_error_ast(typer->parser, LABEL_HINT, NULL, "It is for == and != and the cases of a switch, e.g x.kind == .%s", enum_name);
                 return NULL;
             }
             literal->enum_member = group;
             index_enumerator_use(literal->identifier && literal->identifier->head.start.line > 0 ? (Ast *)literal->identifier : (Ast *)literal, group);
-            return lhs_type;
+            return (Type *)enum_defn;
         }
 
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(literal), "'%s' is not a member of enum '%s'", enum_name, enum_defn->identifier->name);
@@ -14177,31 +14081,39 @@ static TypeStruct *enumerator_subtype(Typer *typer, AstEnumerator *etor) {
     return (TypeStruct *)etor->subtype;
 }
 
-// The subtype of a group: the struct that the subtypes of all of its values embed, e.g Expr of the values of ExprKind.
-// Null when a value has no subtype
-static TypeStruct *group_subtype(Typer *typer, AstEnum *ast_enum, AstEnumerator *group) {
-    TypeStruct *first = NULL;
-    for (int i = 0; i < ast_enum->enumerators.count; i++) {
-        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
-        if (etor->value < group->first_value || etor->value > group->last_value) continue;
-        TypeStruct *subtype = enumerator_subtype(typer, etor);
+// A value or a group is in a group when it is written in its braces, or in those of a group in it
+static bool in_enum_group(AstEnumerator *etor, AstEnumerator *group) {
+    for (AstEnumerator *g = etor->group; g; g = g->group) if (g == group) return true;
+    return false;
+}
+
+// What x is when x.kind is the value (or in the group): its own subtype, or that of the nearest group it is in. Each
+// subtype on the way must embed the one of the group around it first, or the struct that has the kind. Null when none
+static TypeStruct *kind_subtype(Typer *typer, AstEnumerator *etor, TypeStruct *holder, Ast *check) {
+    TypeStruct *result = NULL;
+    for (AstEnumerator *e = etor; e; e = e->group) {
+        if (!e->subtype) continue;
+        TypeStruct *subtype = enumerator_subtype(typer, e);
         if (!subtype) return NULL;
-        if (!first) first = subtype;
-    }
-    if (!first) return NULL;
-    for (TypeStruct *candidate = first; candidate; candidate = first_embedded_struct(candidate)) {
-        bool all = true;
-        for (int i = 0; all && i < ast_enum->enumerators.count; i++) {
-            AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
-            if (etor->value < group->first_value || etor->value > group->last_value) continue;
-            if (!embeds_first((TypeStruct *)etor->subtype, candidate)) all = false;
+        if (!result) result = subtype;
+        AstEnumerator *outer = e->group;
+        while (outer && !outer->subtype) outer = outer->group;
+        TypeStruct *base = outer ? enumerator_subtype(typer, outer) : holder;
+        if (!base) return outer ? NULL : result;
+        if (!embeds_first(subtype, base)) {
+            report_error_ast(typer->parser, LABEL_ERROR, (Ast *)e->subtype, "%s must embed %s first to be the subtype of '.%s'", subtype->identifier ? subtype->identifier->name : type_to_str((Type *)subtype), base->identifier ? base->identifier->name : type_to_str((Type *)base), e->name);
+            report_error_ast(typer->parser, LABEL_HINT, NULL, "Make its first member '@embed head: %s;'", base->identifier ? base->identifier->name : type_to_str((Type *)base));
+            if (check) report_error_ast(typer->parser, LABEL_NOTE, check, "Here is the check of the kind");
+            e->subtype = NULL;   // Reported once
+            return NULL;
         }
-        if (all) return candidate;
     }
-    return NULL;
+    return result;
 }
 
 // Code that can be read twice without a difference: names and members of them, e.g x.kind
+static bool is_plain_place(AstExpr *expr);
+
 // e.kind of a member of an embedded struct is e.head.kind: the identifier e under the embedded members, or null
 static AstExpr *kind_holder_variable(AstExpr *left) {
     while (left && left->head.kind == AST_MEMBER_ACCESS && !left->replacement) {
@@ -14256,18 +14168,11 @@ static bool kind_check(Typer *typer, AstExpr *expr, AstIdentifier **variable, Ty
         break;
     }
 
-    TypeStruct *subtype = etor->is_group ? group_subtype(typer, ast_enum, etor) : enumerator_subtype(typer, etor);
-    if (!subtype) return false;
-
     // The subtype embeds the struct that has the kind, so a pointer to one is a pointer to the other
     AstStruct  *holder_node = member->scope ? member->scope->belongs_to_struct : NULL;
     TypeStruct *holder = holder_node && holder_node->identifier ? (TypeStruct *)holder_node->identifier->type : NULL;
-    if (holder && !embeds_first(subtype, holder)) {
-        report_error_ast(typer->parser, LABEL_ERROR, etor->is_group ? (Ast *)etor : (Ast *)etor->subtype, "%s must embed %s first to be the subtype of '.%s'", subtype->identifier ? subtype->identifier->name : type_to_str((Type *)subtype), holder->identifier->name, etor->name);
-        report_error_ast(typer->parser, LABEL_HINT, NULL, "Make its first member '@embed head: %s;'", holder->identifier->name);
-        report_error_ast(typer->parser, LABEL_NOTE, (Ast *)expr, "Here is the check of the kind");
-        return false;
-    }
+    TypeStruct *subtype = kind_subtype(typer, etor, holder, (Ast *)expr);
+    if (!subtype) return false;
     if (!embeds_first(subtype, x_struct) || same_struct(subtype, x_struct)) return false;   // e.g a .return of an *Expr, which is never true
 
     *variable = x;
@@ -14332,7 +14237,7 @@ static bool end_narrowings(Typer *typer, AstIdentifier *variable, Ast *at) {
     return true;
 }
 
-// x.kind == .expr of a group: the kind is one of the values of the embedded enum, first ..= last
+// x.kind == .expr of a group: the kind is one of the values in its braces
 static AstExpr *group_comparison(Typer *typer, AstBinary *binary, AstExpr *kind, AstEnumerator *group) {
     Ast *at = (Ast *)binary;
     if (!is_plain_place(kind)) {
@@ -14340,9 +14245,35 @@ static AstExpr *group_comparison(Typer *typer, AstBinary *binary, AstExpr *kind,
         report_error_ast(typer->parser, LABEL_HINT, NULL, "Give the kind to a variable first");
         return NULL;
     }
-    AstExpr *first = (AstExpr *)make_binary(typer, TOKEN_GREATER_EQUAL, kind, tree_integer(typer, group->first_value, at), at);
-    AstExpr *last  = (AstExpr *)make_binary(typer, TOKEN_LESS_EQUAL, kind, tree_integer(typer, group->last_value, at), at);
-    AstExpr *in    = (AstExpr *)make_binary(typer, TOKEN_LOGICAL_AND, first, last, at);
+    // A range when no other value is between its values, e.g kind >= 0 && kind <= 3, else a compare for each of them
+    AstEnum *ast_enum = group->parent;
+    int64_t min = INT64_MAX, max = INT64_MIN;
+    for (int i = 0; i < ast_enum->enumerators.count; i++) {
+        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+        if (!in_enum_group(etor, group)) continue;
+        if (etor->value < min) min = etor->value;
+        if (etor->value > max) max = etor->value;
+    }
+    bool range = true;
+    for (int i = 0; range && i < ast_enum->enumerators.count; i++) {
+        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+        if (!in_enum_group(etor, group) && etor->value >= min && etor->value <= max) range = false;
+    }
+    AstExpr *in = NULL;
+    if (range && min == max) {
+        in = (AstExpr *)make_binary(typer, TOKEN_DOUBLE_EQUAL, kind, tree_integer(typer, min, at), at);
+    } else if (range) {
+        AstExpr *first = (AstExpr *)make_binary(typer, TOKEN_GREATER_EQUAL, kind, tree_integer(typer, min, at), at);
+        AstExpr *last  = (AstExpr *)make_binary(typer, TOKEN_LESS_EQUAL, kind, tree_integer(typer, max, at), at);
+        in = (AstExpr *)make_binary(typer, TOKEN_LOGICAL_AND, first, last, at);
+    } else {
+        for (int i = 0; i < ast_enum->enumerators.count; i++) {
+            AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+            if (!in_enum_group(etor, group)) continue;
+            AstExpr *is = (AstExpr *)make_binary(typer, TOKEN_DOUBLE_EQUAL, kind, tree_integer(typer, etor->value, at), at);
+            in = in ? (AstExpr *)make_binary(typer, TOKEN_LOGICAL_OR, in, is, at) : is;
+        }
+    }
     if (binary->operator == TOKEN_NOT_EQUAL) {
         AstUnary *not = ast_allocate(typer->parser, sizeof(AstUnary));
         not->head.head      = in->head;
@@ -14426,7 +14357,7 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
                 typer->allow_enum_group = allow_group;
                 if (!es_type) return NULL;
 
-                // x.kind == .expr: the kind is one of the values of the embedded enum
+                // x.kind == .expr: the kind is one of the values of the group
                 if (enum_side->head.kind == AST_ENUM_LITERAL && ((AstEnumLiteral *)enum_side)->enum_member && ((AstEnumLiteral *)enum_side)->enum_member->is_group) {
                     AstExpr *in = group_comparison(typer, binary, other_side, ((AstEnumLiteral *)enum_side)->enum_member);
                     if (!in) return NULL;
@@ -14776,12 +14707,6 @@ Type *check_unary(Typer *typer, AstUnary *unary, Type *ctx_type) {
 }
 
 bool can_cast_implicitly(Type *from, Type *to) {
-    // A value of an embedded enum is a value of the enum that embeds it, with the same number, e.g an ExprKind is a CodeKind
-    if (from->kind == TYPE_ENUM && to->kind == TYPE_ENUM && ((TypeEnum *)from)->node && ((TypeEnum *)to)->node) {
-        for (AstEnum *e = ((TypeEnum *)from)->node->embedded_in; e; e = e->embedded_in) {
-            if (e == ((TypeEnum *)to)->node) return true;
-        }
-    }
     // Only when every value fits: a signed integer into a signed one at least as big, an unsigned one into an unsigned one
     // at least as big, or into a signed one that is bigger. Anything else, e.g i64 to i32, u64 to i64 or i32 to u64, is
     // written with 'as'. An untyped number fits when its value does, which is checked where it is used

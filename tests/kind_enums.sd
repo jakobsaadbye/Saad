@@ -1,27 +1,30 @@
 use fmt;
 
-// A kind enum: each value names the struct that a node of that kind is. An embedded enum spreads its values in
+// A kind enum: each value names the struct that a node of that kind is, and a group names some of the values
 NodeKind :: enum {
-    @embed expr:      ExprKind,
-    @embed statement: StmtKind,
+    expr: Expr {
+        name:    Name,
+        binary:  Binary,
+        literal: Literal {
+            int: IntLiteral,
+            str: StrLiteral,
+        },
+    },
+    statement: Stmt {
+        return:   Return = 100,
+        exprStmt: ExprStmt,
+    },
     comment,
-}
-
-ExprKind :: enum {
-    name:   Name,
-    binary: Binary,
-}
-
-StmtKind :: enum {
-    return:   Return,
-    exprStmt: ExprStmt,
 }
 
 Node :: struct { kind: NodeKind; text: string; }
 Expr :: struct { @embed head: Node; type: string; }
 Stmt :: struct { @embed head: Node; }
 
-Name     :: struct { @embed head: Expr; name: string; }
+Name       :: struct { @embed head: Expr; name: string; }
+Literal    :: struct { @embed head: Expr; }
+IntLiteral :: struct { @embed head: Literal; value: int; }
+StrLiteral :: struct { @embed head: Literal; value: string; }
 Binary   :: struct { @embed head: Expr; op: string; left: *Expr; right: *Expr; }
 Return   :: struct { @embed head: Stmt; value: *Expr; }
 ExprStmt :: struct { @embed head: Stmt; expr: *Expr; }
@@ -29,6 +32,8 @@ ExprStmt :: struct { @embed head: Stmt; expr: *Expr; }
 describe :: (n: *Node) -> string {
     switch n.kind {
         case .binary    { return fmt.sprint("(% % %)", describe(n.left), n.op, describe(n.right)); }
+        case .int       { return fmt.sprint("%", n.value); }   // n is an *IntLiteral
+        case .literal   { return "literal"; }                  // the other literals, before .expr
         case .return    { return fmt.sprint("return %", describe(n.value)); }
         case .expr      { return fmt.sprint("%: %", n.text, n.type); }  // the other expressions
         case .statement { return "statement"; }
@@ -44,7 +49,8 @@ typeOf :: (n: *Node) -> string {
 
 count :: (e: *Expr) -> int {   // e.kind is e.head.kind
     switch e.kind {
-        case .name   { return 1; }
+        case .name    { return 1; }
+        case .literal { return 1; }
         case .binary { return count(e.left) + count(e.right); }
         else         { return 0; }
     }
@@ -69,11 +75,12 @@ leftmost :: (n: *Node) -> *Node {
 }
 
 main :: () {
-    // The values are numbered where the enums are embedded, and the group is the range
-    assert(NodeKind.name == 0 && NodeKind.binary == 1 && NodeKind.return == 2 && NodeKind.exprStmt == 3 && NodeKind.comment == 4);
-    k: NodeKind = ExprKind.binary;
-    assert(k == .binary && k == .expr && k != .statement);
-    assert(fmt.sprint("%", k) == ".binary");
+    // The values are numbered in the order they are written, and a group is the values in its braces
+    assert(NodeKind.name == 0 && NodeKind.binary == 1 && NodeKind.int == 2 && NodeKind.str == 3);
+    assert(NodeKind.return == 100 && NodeKind.exprStmt == 101 && NodeKind.comment == 102);
+    k := NodeKind.str;
+    assert(k == .str && k == .literal && k == .expr && k != .statement);
+    assert(fmt.sprint("%", k) == ".str");
 
     a   := Name{head: {head: {kind: .name, text: "a"}, type: "int"}, name: "a"};
     b   := Name{head: {head: {kind: .name, text: "b"}, type: "int"}, name: "b"};
@@ -87,6 +94,9 @@ main :: () {
     assert(describe(&c) == "comment");
     assert(typeOf(&a.head.head) == "int" && typeOf(&ret.head.head) == "none");
     assert(count(&sum.head) == 2);
+    i := IntLiteral{head: {head: {head: {kind: .int, text: "7"}, type: "int"}}, value: 7};
+    t := StrLiteral{head: {head: {head: {kind: .str, text: "\"x\""}, type: "string"}}, value: "x"};
+    assert(describe(&i.head.head.head) == "7" && describe(&t.head.head.head) == "literal");
     assert(nameOf(&b.head.head) == "b" && nameOf(&c) == "");
     assert(isPlus(&sum.head.head) && !isPlus(&a.head.head));
     assert(leftmost(&sum.head.head) == &a.head.head);

@@ -2963,46 +2963,24 @@ char *keyword_as_name(Parser *parser, Token token) {
 }
 
 // Parses the enumerators of an enum, from the '{' to the '}' e.g { open, closed = 5 }
-bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
+static Token enumerator_name_token(Parser *parser) {
+    // A keyword can be the name of an enumerator e.g TypeKind :: enum { int, float, struct }
     Token next = peek_next_token(parser);
-    expect(parser, next, '{');
-    eat_token(parser);
+    char *keyword = keyword_as_name(parser, next);
+    if (keyword) {
+        next.type = TOKEN_LITERAL_IDENTIFIER;
+        next.as_value.value.identifier.name   = keyword;
+        next.as_value.value.identifier.length = (int) strlen(keyword);
+    }
+    return next;
+}
 
-    ast_enum->enumerators = da_init(2, sizeof(AstEnumerator *));
-    ast_enum->scope       = parser->current_scope;
-
-    next = peek_next_token(parser);
-    int enum_index = 0;
+// The values of an enum up to its '}', or of a group, 'expr: Expr { name: Name, binary: Binary }', up to the group's '}'.
+// The values of a group are values of the enum, in the order they are written
+static bool parse_enum_items(Parser *parser, AstEnum *ast_enum, AstEnumerator *group) {
+    Token next = peek_next_token(parser);
     while (next.type != '}' && next.type != TOKEN_END) {
-        // A keyword can be the name of an enumerator e.g TypeKind :: enum { int, float, struct }
-        char *keyword = keyword_as_name(parser, next);
-        if (keyword) {
-            next.type = TOKEN_LITERAL_IDENTIFIER;
-            next.as_value.value.identifier.name   = keyword;
-            next.as_value.value.identifier.length = (int) strlen(keyword);
-        }
-
-        // '@embed name: OtherEnum': the values of another enum are values of this one too
-        bool is_group = false;
-        if (next.type == '@') {
-            Token attribute = peek_token(parser, 1);
-            if (attribute.type != TOKEN_LITERAL_IDENTIFIER || strcmp(attribute.as_value.value.identifier.name, "embed") != 0) {
-                report_error_token(parser, LABEL_ERROR, attribute, "The values of an enum only take @embed, e.g @embed expr: ExprKind");
-                stop_parsing(parser);
-                return false;
-            }
-            eat_token(parser);
-            eat_token(parser);
-            is_group = true;
-            next = peek_next_token(parser);
-            keyword = keyword_as_name(parser, next);
-            if (keyword) {
-                next.type = TOKEN_LITERAL_IDENTIFIER;
-                next.as_value.value.identifier.name   = keyword;
-                next.as_value.value.identifier.length = (int) strlen(keyword);
-            }
-        }
-
+        next = enumerator_name_token(parser);
         if (next.type != TOKEN_LITERAL_IDENTIFIER) {
             report_error_token(parser, LABEL_ERROR, next, "Expected name of the enumerator");
             stop_parsing(parser);
@@ -3017,43 +2995,57 @@ bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
         etor->head.end   = next.end;
         etor->parent     = ast_enum;
         etor->name       = next.as_value.value.identifier.name; // @Robustness - Should probably do a copy here so that we are not tied to the token array
-        etor->index      = enum_index;
-        etor->is_group   = is_group;
+        etor->group      = group;
+        etor->depth      = group ? group->depth + 1 : 0;
 
-        // 'struct: TypeStruct': the subtype of the value, or of '@embed expr: ExprKind' the embedded enum
+        // 'struct: TypeStruct': what a struct whose kind is the value is
         if (peek_next_token(parser).type == ':') {
             eat_token(parser);
             Type *type = parse_type(parser);
             if (!type) return false;
-            if (is_group) etor->embedded = type;
-            else          etor->subtype  = type;
-            ast_enum->has_subtypes |= !is_group;
-        } else if (is_group) {
-            report_error_token(parser, LABEL_ERROR, next, "An embedded enum is written with its name and the enum, e.g @embed expr: ExprKind");
-            stop_parsing(parser);
-            return false;
+            etor->subtype = type;
+            ast_enum->has_subtypes = true;
         }
 
-        if (peek_next_token(parser).type == '=') {
-            // Explicit value
-            Token equal = peek_next_token(parser);
+        if (peek_next_token(parser).type == '{') {
+            // 'expr: Expr { ... }': a group of values with a name
+            Token open = peek_next_token(parser);
             eat_token(parser);
-            if (is_group) {
-                report_error_token(parser, LABEL_ERROR, equal, "An embedded enum has no value of its own: its values are numbered after the values before it");
+            etor->is_group = true;
+            etor->index    = -1;
+            if (!ast_enum->groups.items) ast_enum->groups = da_init(2, sizeof(AstEnumerator *));
+            da_append(&ast_enum->groups, etor);
+            int before = ast_enum->enumerators.count;
+            if (!parse_enum_items(parser, ast_enum, etor)) return false;
+            if (ast_enum->enumerators.count == before) {
+                report_error_ast(parser, LABEL_ERROR, (Ast *)etor, "The group '%s' has no values", etor->name);
                 stop_parsing(parser);
                 return false;
             }
-            AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
-            if (!expr) return false;
-            etor->expr = expr;
+            next = peek_next_token(parser);
+            if (next.type != '}') {
+                report_error_token(parser, LABEL_ERROR, open, "The group '%s' has no '}'", etor->name);
+                stop_parsing(parser);
+                return false;
+            }
+            etor->head.end = next.end;
+            eat_token(parser);
+            if (peek_next_token(parser).type == '=') {
+                report_error_token(parser, LABEL_ERROR, peek_next_token(parser), "A group has no value of its own. Give the first value in it a number, e.g %s { a = 100, ... }", etor->name);
+                stop_parsing(parser);
+                return false;
+            }
+        } else {
+            if (peek_next_token(parser).type == '=') {
+                // Explicit value
+                eat_token(parser);
+                AstExpr *expr = parse_expression(parser, MIN_PRECEDENCE);
+                if (!expr) return false;
+                etor->expr = expr;
+            }
+            etor->index = ast_enum->enumerators.count;
+            da_append(&ast_enum->enumerators, etor);
         }
-
-        if (is_group) {
-            if (!ast_enum->groups.items) ast_enum->groups = da_init(2, sizeof(AstEnumerator *));
-            da_append(&ast_enum->groups, etor);
-        }
-        da_append(&ast_enum->enumerators, etor);
-        enum_index++;
 
         next = peek_next_token(parser);
         if (next.type == ',' && peek_token(parser, 1).type == '}') {
@@ -3061,7 +3053,7 @@ bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
             eat_token(parser);
             next = peek_next_token(parser);
         } else if (next.type == '}') {
-            break; 
+            break;
         } else if (next.type == ',') {
             // Fallthrough and parse the next
             eat_token(parser);
@@ -3070,8 +3062,22 @@ bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
             Token token_missing_comma = peek_token(parser, -1);
             report_error_range(parser, token_missing_comma.end, token_missing_comma.end, "Expected a comma");
             stop_parsing(parser);
+            return false;
         }
     }
+    return true;
+}
+
+bool parse_enumerators(Parser *parser, AstEnum *ast_enum) {
+    Token next = peek_next_token(parser);
+    expect(parser, next, '{');
+    eat_token(parser);
+
+    ast_enum->enumerators = da_init(2, sizeof(AstEnumerator *));
+    ast_enum->scope       = parser->current_scope;
+
+    if (!parse_enum_items(parser, ast_enum, NULL)) return false;
+    next = peek_next_token(parser);
     expect(parser, next, '}');
     eat_token(parser);
     return true;

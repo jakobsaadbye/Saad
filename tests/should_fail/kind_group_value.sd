@@ -1,0 +1,5 @@
+// expect-error: A group has no value of its own
+
+NodeKind :: enum { expr { name, binary } = 10, return }
+
+main :: () { k: NodeKind = .return; }
