@@ -1,4 +1,3 @@
-#include <ctype.h>
 #include "const_expr.c"
 #include "index.h"
 #include "lib/string_builder.h"
@@ -7836,180 +7835,65 @@ static int integer_base(AstExpr *expr) {
     return 10;
 }
 
-// A type as it is written: the type, and where it is written in its file. A type that isn't found in the file has no
-// file, and its text is its name, e.g of a type that was inferred
+// A type as it is written: the type, and where it is written in its file. A type that isn't written has no file, and
+// its text is its name, e.g of a type that was inferred
 typedef struct WrittenType { Type *type; AstFile *file; Pos start, end; } WrittenType;
 
-// The position of the index of the text, from a position before it
-static Pos pos_after(AstFile *file, Pos from, int to) {
-    Pos at = from;
-    for (int i = from.input_idx; i < to && file->text[i]; i++) {
-        if (file->text[i] == '\n') { at.line++; at.col = 1; } else at.col++;
-    }
-    at.input_idx = to;
-    return at;
-}
-
-// The type, written from start up to end in the file, without the spaces around it. ref is a position before start
-static WrittenType written_at(Type *type, AstFile *file, Pos ref, int start, int end) {
+// The type, written at the span of the file. The parser keeps where each type is written, see Span
+static WrittenType written_type(Type *type, AstFile *file, Span span) {
     WrittenType written = { type, NULL, {0}, {0} };
-    if (!file || !file->text || start < ref.input_idx || end <= start) return written;
-    while (start < end && isspace((unsigned char)file->text[start])) start++;
-    while (end > start && isspace((unsigned char)file->text[end - 1])) end--;
-    if (end <= start) return written;
+    if (!file || !file->text || span.end.input_idx <= span.start.input_idx) return written;
     written.file  = file;
-    written.start = pos_after(file, ref, start);
-    written.end   = pos_after(file, written.start, end);
+    written.start = span.start;
+    written.end   = span.end;
     return written;
 }
 
-// The index of the bracket that closes the one at open, e.g the ) of (, or -1
-static int closing_bracket(const char *text, int open, int end) {
-    int depth = 0;
-    for (int i = open; i < end && text[i]; i++) {
-        char c = text[i];
-        if (c == '"' || c == '\'') {   // A string or a char, whose brackets don't count
-            for (i++; i < end && text[i] && text[i] != c; i++) if (text[i] == '\\') i++;
-            continue;
-        }
-        if (c == '(' || c == '[' || c == '{' || c == '<') depth++;
-        else if (c == ')' || c == ']' || c == '}' || (c == '>' && text[i - 1] != '-')) { if (--depth == 0) return i; }
+// The types of a list as they are written, e.g the results of a function: the spans are of Span, and there can be fewer
+// of them than types, e.g the void of a function without results
+static void written_list(WrittenType *out, Type **types, int count, AstFile *file, DynamicArray spans) {
+    for (int i = 0; i < count; i++) {
+        Span none = {0};
+        out[i] = written_type(types[i], file, i < spans.count ? ((Span *)spans.items)[i] : none);
     }
-    return -1;
-}
-
-// The types of a list as they are written, e.g (int, string) of -> (int, string) or <f64, int> of max<f64, int>: count
-// of them, split at the commas that are in no brackets. Each has no file when the text isn't count types
-static void written_list(WrittenType *out, Type **types, int count, AstFile *file, Pos ref, int start, int end) {
-    for (int i = 0; i < count; i++) out[i] = (WrittenType){ types[i], NULL, {0}, {0} };
-    if (!file || !file->text || count == 0) return;
-    const char *text = file->text;
-    while (start < end && isspace((unsigned char)text[start])) start++;
-    while (end > start && isspace((unsigned char)text[end - 1])) end--;
-    if (end > start && (text[start] == '(' || text[start] == '<') && closing_bracket(text, start, end) == end - 1) { start++; end--; }
-    int pieces = 0, piece_start = start, depth = 0;
-    for (int i = start; i <= end; i++) {
-        char c = i < end ? text[i] : ',';
-        if (c == '(' || c == '[' || c == '{' || c == '<') depth++;
-        else if (c == ')' || c == ']' || c == '}' || (c == '>' && text[i - 1] != '-')) depth--;
-        else if (c == ',' && depth == 0) {
-            if (pieces < count) out[pieces] = written_at(types[pieces], file, ref, piece_start, i);
-            pieces++;
-            piece_start = i + 1;
-        }
-    }
-    if (pieces != count) for (int i = 0; i < count; i++) out[i].file = NULL;
-}
-
-static bool is_word_at(const char *text, int at, const char *word) {
-    int length = strlen(word);
-    bool before = at == 0 || !(isalnum((unsigned char)text[at - 1]) || text[at - 1] == '_');
-    bool after  = !(isalnum((unsigned char)text[at + length]) || text[at + length] == '_');
-    return before && after && strncmp(text + at, word, length) == 0;
 }
 
 // The type of a cast, e.g f64 of x as f64
 static WrittenType written_cast_type(AstCast *cast) {
-    AstFile *file = cast->head.head.file;
-    WrittenType none = { cast->cast_to, NULL, {0}, {0} };
-    if (!file || !file->text || !cast->expr || cast->head.head.flags & AST_FLAG_COMPILER_GENERATED) return none;
-    int end = cast->head.head.end.input_idx;
-    for (int i = cast->expr->head.end.input_idx; i + 2 < end; i++) {
-        if (is_word_at(file->text, i, "as")) return written_at(cast->cast_to, file, cast->head.head.start, i + 2, end);
-    }
-    return none;
+    return written_type(cast->cast_to, cast->head.head.file, cast->written_to);
 }
 
 // The type a struct literal is written with, e.g Point of Point{1, 2}
 static WrittenType written_literal_type(AstStructLiteral *literal) {
-    AstFile *file = literal->head.head.file;
-    WrittenType none = { literal->explicit_type, NULL, {0}, {0} };
-    if (!file || !file->text) return none;
-    int start = literal->head.head.start.input_idx, end = literal->head.head.end.input_idx;
-    for (int i = start; i < end; i++) if (file->text[i] == '{') return written_at(literal->explicit_type, file, literal->head.head.start, start, i);
-    return none;
+    return written_type(literal->explicit_type, literal->head.head.file, literal->written_type);
 }
 
 // The type in the parens of sizeof(T), or the whole of a type value, e.g User of t := User
 static WrittenType written_type_of(AstExpr *expr, Type *type) {
-    AstFile *file = expr->head.file;
-    WrittenType none = { type, NULL, {0}, {0} };
-    if (!file || !file->text) return none;
-    int start = expr->head.start.input_idx, end = expr->head.end.input_idx;
-    if (expr->head.kind == AST_SIZEOF) {
-        for (int i = start; i < end; i++) {
-            if (file->text[i] != '(') continue;
-            int close = closing_bracket(file->text, i, end + 1);
-            return close < 0 ? none : written_at(type, file, expr->head.start, i + 1, close);
-        }
-        return none;
-    }
-    return written_at(type, file, expr->head.start, start, end);
+    Span whole = { expr->head.start, expr->head.end };
+    return written_type(type, expr->head.file, expr->head.kind == AST_SIZEOF ? ((AstSizeof *)expr)->written_type : whole);
 }
 
-// The type of a parameter, e.g int of n: int or n: int = 0, after its ':'. None for one of the type of its default, e.g
-// format := ""
+// The type of a parameter, e.g int of n: int or n: int = 0. None for one of the type of its default, e.g format := ""
 static WrittenType written_parameter_type(AstIdentifier *param) {
-    WrittenType none = { param->type, NULL, {0}, {0} };
+    Span none = {0};
     AstDeclaration *decl = param->decl;
-    AstFile *file = decl ? decl->head.file : NULL;
-    if (!file || !file->text) return none;
-    const char *text = file->text;
-    int start = decl->head.start.input_idx, end = decl->head.end.input_idx;
-    int colon = -1, depth = 0;
-    for (int i = start; i < end; i++) {
-        if (text[i] == ':' && depth == 0) { colon = i; break; }
-        if (text[i] == '(') depth++; else if (text[i] == ')') depth--;
-    }
-    if (colon < 0) return none;
-    int type_start = colon + 1;
-    while (type_start < end && isspace((unsigned char)text[type_start])) type_start++;
-    if (type_start >= end || text[type_start] == '=' || text[type_start] == ':') return none;
-    int type_end = end;
-    depth = 0;
-    for (int i = type_start; i < end; i++) {
-        char c = text[i];
-        if (c == '(' || c == '[' || c == '{' || c == '<') depth++;
-        else if (c == ')' || c == ']' || c == '}' || (c == '>' && text[i - 1] != '-')) depth--;
-        else if (c == '=' && depth == 0 && text[i + 1] != '=' && text[i + 1] != '>') { type_end = i; break; }
-    }
-    return written_at(param->type, file, decl->head.start, type_start, type_end);
+    return written_type(param->type, decl ? decl->head.file : NULL, decl ? decl->written_type : none);
 }
 
 // The results of a function as they are written, e.g int and string of -> (int, string)
 static void written_results(AstFunctionDefn *func, WrittenType *out, int count) {
-    AstFile *file = func->head.head.file;
-    Type **types = (Type **)func->return_types.items;
-    written_list(out, types, count, NULL, func->head.head.start, 0, 0);
-    if (!file || !file->text || func->paren_start_token.type != '(') return;
-    int open = func->paren_start_token.start.input_idx;
-    int end  = func->body ? func->body->head.start.input_idx : func->head.head.end.input_idx;
-    int close = closing_bracket(file->text, open, end);
-    if (close < 0) return;
-    for (int i = close + 1; i + 1 < end; i++) {
-        if (isspace((unsigned char)file->text[i])) continue;
-        if (file->text[i] == '-' && file->text[i + 1] == '>') written_list(out, types, count, file, func->paren_start_token.start, i + 2, end);
-        return;
-    }
+    written_list(out, (Type **)func->return_types.items, count, func->head.head.file, func->written_returns);
 }
 
 // The type arguments of a call as they are written, e.g f64 of max<f64>(a, b)
 static void written_type_args(AstFunctionCall *call, WrittenType *out, int count) {
-    AstFile *file = call->head.head.file;
-    Type **types = (Type **)call->type_args.items;
-    written_list(out, types, count, NULL, call->head.head.start, 0, 0);
-    if (!file || !file->text || !call->expression || call->paren_start_token.type != '(') return;
-    int start = call->expression->head.end.input_idx, end = call->paren_start_token.start.input_idx;
-    if (start >= end) return;
-    written_list(out, types, count, file, call->expression->head.start, start, end);
+    written_list(out, (Type **)call->type_args.items, count, call->head.head.file, call->written_type_args);
 }
 
 // The type a method is a method of, e.g *Point of method (p: *Point), the type of its first parameter
 static WrittenType written_receiver_type(AstFunctionDefn *func) {
-    AstIdentifier *self = ((AstIdentifier **)func->parameters.items)[0];
-    WrittenType written = written_parameter_type(self);
-    written.type = self->type;
-    return written;
+    return written_parameter_type(((AstIdentifier **)func->parameters.items)[0]);
 }
 
 // A type that has a *Type of the program: not one only the compiler has, e.g the ast.Code of a parameter

@@ -65,7 +65,8 @@ bool parse_expression_list(Parser *parser, DynamicArray *exprs);
 TypeEnum *make_enum_type(Parser *parser, AstEnum *ast_enum, AstIdentifier *ident);
 TypeStruct *parse_anonymous_struct_type(Parser *parser);
 TypeEnum *parse_anonymous_enum_type(Parser *parser);
-bool parse_type_arguments(Parser *parser, DynamicArray *type_args);
+bool parse_type_arguments(Parser *parser, DynamicArray *type_args, DynamicArray *written);
+Type *parse_written_type(Parser *parser, Span *written);
 
 void *ast_allocate(Parser *parser, size_t size);
 void expect(Parser *parser, Token given, TokenType expected_type);
@@ -2114,7 +2115,8 @@ void add_struct_member(Parser *parser, TypeStruct *struct_defn, char *name, Type
 
 // A parameter of a function type that is only its type e.g the T of (T) -> U. It gets a name that can't be written, $0, $1, ...
 static AstDeclaration *parse_unnamed_parameter(Parser *parser, int index) {
-    Type *type = parse_type(parser);
+    Span written = {0};
+    Type *type = parse_written_type(parser, &written);
     if (!type) return NULL;
 
     AstDeclaration *decl = ast_allocate(parser, sizeof(AstDeclaration));
@@ -2125,6 +2127,7 @@ static AstDeclaration *parse_unnamed_parameter(Parser *parser, int index) {
     decl->idents     = da_init(1, sizeof(AstIdentifier *));
     decl->values     = da_init(1, sizeof(AstExpr *));
     decl->type       = type;
+    decl->written_type = written;
     decl->flags     |= DECLARATION_TYPED_NO_EXPR;
 
     char *name = malloc(16);
@@ -2242,11 +2245,13 @@ bool parse_function_return_types(Parser *parser, AstFunctionDefn *func_defn) {
                 return_types_wrapped_in_parenthesis = true;
             }
 
-            Type *return_type = parse_type(parser);
+            Span written = {0};
+            Type *return_type = parse_written_type(parser, &written);
             if (!return_type) {
                 return false;
             }
             da_append(&func_defn->return_types, return_type);
+            da_append(&func_defn->written_returns, written);
 
             next = peek_next_token(parser);
 
@@ -2287,6 +2292,7 @@ AstFunctionDefn *new_function_defn(Parser *parser) {
     AstFunctionDefn *func_defn = ast_allocate(parser, sizeof(AstFunctionDefn));
     func_defn->parameters   = da_init(2, sizeof(AstIdentifier *));
     func_defn->return_types = da_init(2, sizeof(Type *));
+    func_defn->written_returns = da_init(2, sizeof(Span));
     func_defn->parent_function = parser->enclosing_function;
     func_defn->is_lambda = true;
 
@@ -2331,6 +2337,22 @@ TypeFunction *parse_function_signature(Parser *parser) {
     func_defn->identifier = ident;
 
     return func_type;
+}
+
+// parse_type(), and where the type is written
+Type *parse_written_type(Parser *parser, Span *written) {
+    Token first = peek_next_token(parser);
+    Type *type = parse_type(parser);
+    if (!type) return NULL;
+    written->start = first.start;
+    written->end   = peek_token(parser, -1).end;
+    // The type ends with the first > of a >> that closes it and a list around it, e.g List<int> of f<List<int>>(x)
+    if (parser->split_shift_right_token == parser->current_token_index + 1) {
+        written->end = peek_next_token(parser).start;
+        written->end.input_idx++;
+        written->end.col++;
+    }
+    return type;
 }
 
 Type *parse_type(Parser *parser) {
@@ -2473,7 +2495,7 @@ Type *parse_type(Parser *parser) {
         if (peek_next_token(parser).type == '<' && scan_type_arguments(parser, 0) != -1) {
             TypeGenericInstance *instance = type_alloc(&parser->type_table, sizeof(TypeGenericInstance));
             instance->type_args = da_init(1, sizeof(Type *));
-            bool ok = parse_type_arguments(parser, &instance->type_args);
+            bool ok = parse_type_arguments(parser, &instance->type_args, NULL);
             if (!ok) return NULL;
 
             instance->head.head.kind  = AST_TYPE;
@@ -2502,7 +2524,7 @@ Type *parse_type(Parser *parser) {
         TypeGenericInstance *instance = type_alloc(&parser->type_table, sizeof(TypeGenericInstance));
         instance->type_args = da_init(1, sizeof(Type *));
 
-        bool ok = parse_type_arguments(parser, &instance->type_args);
+        bool ok = parse_type_arguments(parser, &instance->type_args, NULL);
         if (!ok) return NULL;
 
         instance->head.head.kind  = AST_TYPE;
@@ -2858,16 +2880,19 @@ bool parse_type_parameters(Parser *parser, DynamicArray *type_params) {
     }
 }
 
-// Parses the type arguments of a generic struct e.g the '<int, *float>' in Pair<int, *float>
-bool parse_type_arguments(Parser *parser, DynamicArray *type_args) {
+// Parses the type arguments of a generic struct e.g the '<int, *float>' in Pair<int, *float>. written, if not null,
+// gets where each is written
+bool parse_type_arguments(Parser *parser, DynamicArray *type_args, DynamicArray *written) {
     Token open = peek_next_token(parser);
     expect(parser, open, '<');
     eat_token(parser);
 
     while (true) {
-        Type *arg = parse_type(parser);
+        Span at = {0};
+        Type *arg = parse_written_type(parser, &at);
         if (!arg) return false;
         da_append(type_args, arg);
+        if (written) da_append(written, at);
 
         Token next = peek_next_token(parser);
         if (next.type == ',') {
@@ -3819,12 +3844,15 @@ AstReturn *parse_return(Parser *parser) {
 
 AstStructLiteral *parse_struct_literal(Parser *parser) {
     Type *explicit_type = NULL;
+    Span  written = {0};
     Token start_token = peek_next_token(parser);
     if (start_token.type == TOKEN_LITERAL_IDENTIFIER || start_token.type == TOKEN_STRUCT) {
-        explicit_type = parse_type(parser);
+        explicit_type = parse_written_type(parser, &written);
         if (!explicit_type) return NULL;
     }
-    return parse_struct_literal_body(parser, explicit_type, start_token, '{', '}');
+    AstStructLiteral *literal = parse_struct_literal_body(parser, explicit_type, start_token, '{', '}');
+    if (literal) literal->written_type = written;
+    return literal;
 }
 
 // The initializers of a struct literal between the brackets e.g {age: 18} or (name: "id") for the value of an attribute
@@ -5146,7 +5174,8 @@ AstSizeof *parse_sizeof(Parser *parser) {
     expect(parser, next, '(');
     eat_token(parser);
 
-    Type *type = parse_type(parser);
+    Span written = {0};
+    Type *type = parse_written_type(parser, &written);
     if (!type) return NULL;
 
     next = peek_next_token(parser);
@@ -5159,6 +5188,7 @@ AstSizeof *parse_sizeof(Parser *parser) {
     ast_sizeof->head.head.start = start_token.start;
     ast_sizeof->head.head.end   = next.end;
     ast_sizeof->type            = type;
+    ast_sizeof->written_type    = written;
 
     return ast_sizeof;
 }
@@ -5353,7 +5383,7 @@ AstDeclaration *parse_declaration(Parser *parser) {
     else if (next.type == ':') {
         eat_token(parser);
 
-        Type *type = parse_type(parser);
+        Type *type = parse_written_type(parser, &decl->written_type);
         if (type == NULL) return NULL;
         decl->type = type;
 
@@ -5960,7 +5990,8 @@ AstExpr *parse_expression(Parser *parser, int min_prec) {
         if (next.type == TOKEN_AS && get_operator_precedence((OperatorType) TOKEN_AS) > min_prec) {
             eat_token(parser);
             
-            Type *type = parse_type(parser);
+            Span written = {0};
+            Type *type = parse_written_type(parser, &written);
             if (!type) return NULL;
 
             AstCast *as_cast = ast_allocate(parser, sizeof(AstCast));
@@ -5970,6 +6001,7 @@ AstExpr *parse_expression(Parser *parser, int min_prec) {
             as_cast->head.head.end   = type->head.end;
             as_cast->expr            = left;
             as_cast->cast_to         = type;
+            as_cast->written_to      = written;
             as_cast->is_as_cast      = true;
 
             left = (AstExpr *)as_cast;
@@ -5982,11 +6014,13 @@ AstExpr *parse_expression(Parser *parser, int min_prec) {
             int end = scan_type_arguments(parser, 0);
             if (end != -1 && peek_token(parser, end).type == '(') {
                 DynamicArray type_args = da_init(1, sizeof(Type *));
-                if (!parse_type_arguments(parser, &type_args)) return NULL;
+                DynamicArray written   = da_init(1, sizeof(Span));
+                if (!parse_type_arguments(parser, &type_args, &written)) return NULL;
 
                 AstFunctionCall *call = parse_function_call(parser, left);
                 if (!call) return NULL;
                 call->type_args = type_args;
+                call->written_type_args = written;
                 left = (AstExpr *)call;
                 continue;
             }
