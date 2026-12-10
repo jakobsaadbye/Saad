@@ -18,14 +18,14 @@ namespace ast;
 //
 //   * an expression (Expr) has a value and its type, e.g a + 1
 //   * a statement (Statement) does something, e.g return x. A declaration is a statement that names something, e.g x := 1
-//   * a type expression (TypeExpr) is a type as it is written, e.g *[..]int
+//   * a type expression (TypeExpr) is a type as it is written, e.g *[..]int, with the Type it is
 //   * a part (Part) is a piece of one of those, e.g a parameter of a function or a case of a switch
 //
-// As the type of a parameter, ast.Code and ast.Expr<T> take the code of the argument, and so do ast.Expr<T> and the nodes
-// of expressions, e.g ast.FunctionCall, whose argument must be that node. Elsewhere they are the structs.
+// As the type of a parameter, ast.Code takes the code of the argument. ast.Expr<T> takes an expression of type T, and a
+// node of an expression, e.g ast.FunctionCall, takes code that must be that node. Elsewhere they are the structs.
 //
-// The compiler makes the nodes of every expression. It doesn't make every statement and type yet: a statement it has no
-// node for is an OtherStatement with its parts, and a type expression is null, e.g the to of a CastExpr
+// The compiler makes the nodes of every expression and type expression. It doesn't make every statement yet: a statement
+// it has no node for is an OtherStatement with its parts
 
 // The kind of a node, and the struct of a node of that kind. The comment of each is code of that kind
 AstKind :: enum: Code {
@@ -66,11 +66,17 @@ AstKind :: enum: Code {
         declaration: Declaration {              // Names something
             variable:     VariableDecl,         // x := 1, x: int = 1, a, b := f(), or the constant Limit :: 10
             functionDecl: FunctionDecl,         // add :: (a: int, b: int) -> int { ... }, or operator + :: ...
-            typeDecl:     TypeDecl,             // Point :: struct { ... }, Byte :: u8 or Meters :: newtype f64
-            import:       Import,               // import math;, import math.sin as s; or use fmt;
-            namespace:    NamespaceDecl,        // namespace game.physics;
-            extern:       ExternBlock,          // extern "kernel32.dll" { ... }
-            extend:       ExtendBlock,          // extend Point { ... }
+            typeDecl:     TypeDecl {            // Names a type
+                aliasDecl:     AliasDecl,       // Byte :: u8 or Meters :: newtype f64
+                structDecl:    StructDecl,      // Point :: struct { x: int; y: int; }
+                unionDecl:     UnionDecl,       // Shape :: union { circle: Circle; empty; }
+                interfaceDecl: InterfaceDecl,   // Shape :: interface { area :: method () -> f64; }
+                enumDecl:      EnumDecl,        // Color :: enum { red, green }, enumflags { ... } or enum: Node { ... }
+            },
+            import:    Import,                  // import math;, import math.sin as s; or use fmt;
+            namespace: NamespaceDecl,           // namespace game.physics;
+            extern:    ExternBlock,             // extern "kernel32.dll" { ... }
+            extend:    ExtendBlock,             // extend Point { ... }
         },
         block:           Block,                 // { statements }
         exprStatement:   ExprStatement,         // f(1);
@@ -89,20 +95,8 @@ AstKind :: enum: Code {
         compileIf:       CompileIf,             // #if OS == .windows { ... } else { ... }
         otherStatement:  OtherStatement,        // a statement the compiler has no node for yet
     },
-    typeExpr: TypeExpr {                        // A type as it is written
-        namedType:     NamedType,               // int, User, math.Vector2, List<int> or ast.Expr<bool>
-        pointerType:   PointerType,             // *User
-        arrayType:     ArrayType,               // [4]int, []int or [..]int
-        optionalType:  OptionalType,            // ?int
-        functionType:  FunctionType,            // (int, string) -> bool
-        structType:    StructType,              // struct { x: int; y: int; } or struct <T> { ... }
-        unionType:     UnionType,               // union { circle: Circle; empty; }
-        interfaceType: InterfaceType,           // interface { area :: method () -> f64; }
-        enumType:      EnumType,                // enum { open, closed }, enumflags { a, b } or enum: Node { ... }
-        typeofType:    TypeofType,              // typeof(x)
-        evalType:      EvalType,                // eval writer(T)
-    },
-    part: Part {                                // A piece of another node
+    typeExpr: TypeExpr,                         // A type as it is written, e.g *[..]int, User or struct { x: int; }
+    part:     Part {                            // A piece of another node
         parameter:     Parameter,               // a: int, format := "" or args: ...any
         typeParameter: TypeParameter,           // T, or S: Shape
         memberDecl:    MemberDecl,              // x: int = 0; in a struct, or circle: Circle; in a union
@@ -235,10 +229,10 @@ Location :: struct {
 
 // A file of the program
 File :: struct {
-    path:       string;            // From the project, e.g src/main.sd
-    text:       string;            // All of it
+    path:       string;            // As the compiler was given it, e.g src/main.sd
+    text:       string;            // All of it, in the tree of compiler.functionChecked. Empty in a Code value of the program
     namespace:  string;            // e.g game.physics of 'namespace game.physics;', or empty
-    statements: [..]*Statement;    // The statements at the top, in the order they are written
+    statements: [..]*Statement;    // The statements at the top, in the order they are written. Not made yet
     generated:  bool;              // build/generated.sd, which has the code of insertcode's
     standard:   bool;              // A file of the standard library
 }
@@ -274,7 +268,7 @@ Identifier :: struct {
     name:        string;
     parameter:   int;
     constant:    *Expr;
-    declaration: *Code;   // Where the name is declared, e.g a VariableDecl, a Parameter or a FunctionDecl, or null
+    declaration: *Code;   // Where the name is declared, e.g a Parameter of a function in the tree, or null
 }
 
 // A literal, e.g 1, "hi", true, null or .red. null is only a Literal
@@ -363,7 +357,7 @@ FunctionCall :: struct {
     named:        [..]bool;        // If each argument is written with its name, e.g format: "%" of print(format: "%", x)
     variadic:     string;
     attributes:   []any;
-    function:     *Function;       // The function that is called, or null when it is a function value
+    function:     *Function;       // The function that is called, without its body, or null when it is a function value
     isMethodCall: bool;            // The value left of the . is the first argument, e.g xs of xs.add(2)
     optional:     bool;            // object?.method(), which is null when object is
     throws:       bool;            // It gives an error that isn't taken, e.g os.readFile(p), so the error is thrown
@@ -539,14 +533,55 @@ FunctionDecl :: struct {
     operator: string;    // e.g + of an operator +, else empty
 }
 
-// name :: definition, a constant that is a type, e.g Point :: struct { ... }, Shape :: union { ... }, Byte :: u8 or
-// Meters :: newtype f64. It has the name, and no values
+// name :: definition, a constant that is a type, e.g Point :: struct { ... }, Byte :: u8 or Meters :: newtype f64. It has
+// the name in names, and no values
 TypeDecl :: struct {
     @embed head: Declaration;
-    definition: *TypeExpr;
-    isAlias:    bool;    // Another name of the type, e.g Byte :: u8, which is the same type
-    isNewtype:  bool;    // newtype: a type of its own, made of the type
+    declared:   *Type;           // The type it names
     implements: [..]*TypeExpr;   // The interfaces of @implements(...) before it
+}
+
+// name :: of, or name :: newtype of, e.g Byte :: u8, which is another name of the same type, or Meters :: newtype f64, a
+// type of its own made of f64
+AliasDecl :: struct {
+    @embed head: TypeDecl;
+    of:        *TypeExpr;
+    isNewtype: bool;
+}
+
+// name :: struct <typeParams> { members }, e.g Point :: struct { x: int; y: int; }. The declarations written in it are
+// its constants and methods, e.g make :: () -> List<T>
+StructDecl :: struct {
+    @embed head: TypeDecl;
+    typeParams:   [..]*TypeParameter;
+    members:      [..]*MemberDecl;
+    declarations: [..]*Declaration;
+    isAttribute:  bool;   // @attribute: its values can be given to declarations, e.g @json.Field(name: "id")
+}
+
+// name :: union <typeParams> { variants }, e.g Shape :: union { circle: Circle; empty; }. A variant without a type holds
+// nothing
+UnionDecl :: struct {
+    @embed head: TypeDecl;
+    typeParams:   [..]*TypeParameter;
+    variants:     [..]*MemberDecl;
+    declarations: [..]*Declaration;
+}
+
+// name :: interface { methods }, e.g Shape :: interface { area :: method () -> f64; }. A method without a body is one
+// each type must have, and one with a body is given to the types that implement it
+InterfaceDecl :: struct {
+    @embed head: TypeDecl;
+    typeParams: [..]*TypeParameter;
+    methods:    [..]*FunctionDecl;
+}
+
+// name :: enum: base { values }, or enumflags { values }, e.g Color :: enum { red, green } or AstKind :: enum: Code { ... }
+EnumDecl :: struct {
+    @embed head: TypeDecl;
+    isFlags: bool;               // enumflags: the values are 1, 2, 4, ..., combined with | & ^ ~
+    base:    *TypeExpr;          // The struct it is the kind of, e.g Node of enum: Node, or null
+    values:  [..]*EnumValueDecl; // As they are written: a group has its values in it
 }
 
 // What an import brings in
@@ -720,97 +755,11 @@ OtherStatement :: struct {
 // Type expressions
 //
 
-// A type as it is written, e.g *[..]int
+// A type as it is written, e.g *[..]int, User, List<int> or struct { x: int; }: its text and where it is. What the type is
+// made of is its Type, e.g the *Type it points to of a TypePointer (std/prelude/runtime.sd)
 TypeExpr :: struct {
     @embed head: Code;
-    resolved: *Type;   // The type it is, once it is known, or null
-}
-
-// name<args>, e.g int, User, math.Vector2, List<int>, Map<string, int> or ast.Expr<bool>
-NamedType :: struct {
-    @embed head: TypeExpr;
-    name: string;            // With its namespace as written, e.g math.Vector2
-    args: [..]*TypeExpr;     // e.g int of List<int>
-}
-
-// *to, e.g *User
-PointerType :: struct {
-    @embed head: TypeExpr;
-    to: *TypeExpr;
-}
-
-// What an array type holds its elements in
-ArrayTypeKind :: enum {
-    fixed,   // [4]int: count elements, in the value
-    slice,   // []int: a pointer and a count
-    list,    // [..]int: a List<int>, which grows
-}
-
-// [count]element, []element or [..]element
-ArrayType :: struct {
-    @embed head: TypeExpr;
-    arrayKind: ArrayTypeKind;
-    count:     *Expr;   // Of a fixed array, e.g 4 or N, else null
-    element:   *TypeExpr;
-}
-
-// ?of, e.g ?int
-OptionalType :: struct {
-    @embed head: TypeExpr;
-    of: *TypeExpr;
-}
-
-// (params) -> results, e.g (int, string) -> bool, the type of a function value
-FunctionType :: struct {
-    @embed head: TypeExpr;
-    params:  [..]*TypeExpr;
-    results: [..]*TypeExpr;
-}
-
-// struct <typeParams> { members }, e.g struct { x: int; y: int; }. The declarations written in it are its constants and
-// methods, e.g make :: () -> List<T>
-StructType :: struct {
-    @embed head: TypeExpr;
-    typeParams:   [..]*TypeParameter;
-    members:      [..]*MemberDecl;
-    declarations: [..]*Declaration;
-    isAttribute:  bool;   // @attribute: its values can be given to declarations, e.g @json.Field(name: "id")
-}
-
-// union <typeParams> { variants }, e.g union { circle: Circle; empty; }. A variant without a type holds nothing
-UnionType :: struct {
-    @embed head: TypeExpr;
-    typeParams:   [..]*TypeParameter;
-    variants:     [..]*MemberDecl;
-    declarations: [..]*Declaration;
-}
-
-// interface { methods }, e.g interface { area :: method () -> f64; }. A method without a body is one each type must
-// have, and one with a body is given to the types that implement it
-InterfaceType :: struct {
-    @embed head: TypeExpr;
-    typeParams: [..]*TypeParameter;
-    methods:    [..]*FunctionDecl;
-}
-
-// enum: base { values }, or enumflags { values }, e.g enum { open, closed } or enum: Node { binary: Binary, ... }
-EnumType :: struct {
-    @embed head: TypeExpr;
-    isFlags: bool;               // enumflags: the values are 1, 2, 4, ..., combined with | & ^ ~
-    base:    *TypeExpr;          // The struct it is the kind of, e.g Node of enum: Node, or null
-    values:  [..]*EnumValueDecl; // As they are written: a group has its values in it
-}
-
-// typeof(expr), the type of an expression, e.g typeof(x)
-TypeofType :: struct {
-    @embed head: TypeExpr;
-    expr: *Expr;
-}
-
-// eval expr, a type that is worked out while compiling, e.g eval writer(T)
-EvalType :: struct {
-    @embed head: TypeExpr;
-    expr: *Expr;
+    type: *Type;   // The type it is, or null when it isn't one yet, e.g T in a function that is generic
 }
 
 //
@@ -902,6 +851,111 @@ astAdopt :: (parent: *Code, part: *Code) {
 astAt :: (node: *Expr, startLine: int, startColumn: int, startIndex: int, endLine: int, endColumn: int, endIndex: int) -> *Expr {
     node.location.start = Position{startLine, startColumn, startIndex};
     node.location.end   = Position{endLine, endColumn, endIndex};
+    return node;
+}
+
+// The File of a path, made once for each path. Its text and statements are only there while compiling
+astFiles: [..]*File;
+
+astFile :: (path: string, inNamespace: string, generated: bool, standard: bool) -> *File {
+    for file in astFiles {
+        if file.path == path { return file; }
+    }
+    file := new(File);
+    file.path      = path;
+    file.namespace = inNamespace;
+    file.generated = generated;
+    file.standard  = standard;
+    astFiles.add(file);
+    return file;
+}
+
+// Gives a node its file, and what is known of it
+astFacts :: (node: *Expr, file: *File, generated: bool, isKnown: bool, isPlace: bool) -> *Expr {
+    node.location.file = file;
+    node.generated     = generated;
+    node.isKnown       = isKnown;
+    node.isPlace       = isPlace;
+    return node;
+}
+
+// The function that a call calls, without its body: its name, parameters and attributes
+astCallee :: (call: *Expr, function: *Expr) -> *Expr {
+    if call.kind == .call && function.kind == .function { call.function = function; }
+    return call;
+}
+
+astFunction :: (text: string, name: string, isLambda: bool, isShort: bool, isMethod: bool, isExtern: bool) -> *Expr {
+    node := astNode<Function>(.function, text);
+    node.name     = name;
+    node.isLambda = isLambda;
+    node.isShort  = isShort;
+    node.isMethod = isMethod;
+    node.isExtern = isExtern;
+    return node;
+}
+
+// Adds a parameter to a function, whose default can be null
+astParameter :: (node: *Expr, text: string, name: string, declared: *TypeExpr, fallback: *Expr, isVariadic: bool, isCode: bool) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    param := astNode<Parameter>(.parameter, text);
+    param.name       = name;
+    param.declared   = declared;
+    param.default    = fallback;
+    param.isVariadic = isVariadic;
+    param.isCode     = isCode;
+    astAdopt(param, declared);
+    astAdopt(param, fallback);
+    astAdopt(function, param);
+    function.params.add(param);
+    function.paramNames.add(name);
+    return node;
+}
+
+// Adds a type parameter to a function, e.g T of max :: <T>(a: T, b: T) -> T
+astTypeParameter :: (node: *Expr, text: string, name: string) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    param := astNode<TypeParameter>(.typeParameter, text);
+    param.name = name;
+    astAdopt(function, param);
+    function.typeParams.add(param);
+    return node;
+}
+
+// Adds an attribute to a function, e.g @json.Field(name: "id"), whose arguments astAttributeArgument adds
+astAttribute :: (node: *Expr, text: string, name: string) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    attribute := astNode<Attribute>(.attribute, text);
+    attribute.name = name;
+    astAdopt(function, attribute);
+    function.attributes.add(attribute);
+    return node;
+}
+
+// Adds an argument to the last attribute of a function
+astAttributeArgument :: (node: *Expr, name: string, value: *Expr) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    if function.attributes.count == 0 { return node; }
+    attribute := function.attributes[function.attributes.count - 1];
+    attribute.args.add(value);
+    attribute.names.add(name);
+    astAdopt(attribute, value);
+    return node;
+}
+
+// Adds a captured local to a lambda, e.g minAge of u => u.age >= minAge
+astCapture :: (node: *Expr, name: string) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    capture := astNode<Identifier>(.identifier, name);
+    capture.name      = name;
+    capture.parameter = -1;
+    astAdopt(function, capture);
+    function.captures.add(capture);
     return node;
 }
 
@@ -1009,11 +1063,13 @@ astArgument :: (call: *Expr, arg: *Expr, name: string, named: bool) -> *Expr {
     return call;
 }
 
-astCast :: (text: string, value: *Expr, withOk: bool) -> *Expr {
+astCast :: (text: string, value: *Expr, withOk: bool, to: *TypeExpr) -> *Expr {
     node := astNode<CastExpr>(.cast, text);
     node.value  = value;
     node.withOk = withOk;
+    node.to     = to;
     astAdopt(node, value);
+    astAdopt(node, to);
     return node;
 }
 
@@ -1090,16 +1146,70 @@ astElement :: (node: *Expr, key: *Expr, value: *Expr) -> *Expr {
     return node;
 }
 
-astStructLiteral :: (text: string) -> *Expr {
-    return astNode<StructLiteral>(.structLiteral, text);
+astStructLiteral :: (text: string, written: *TypeExpr) -> *Expr {
+    node := astNode<StructLiteral>(.structLiteral, text);
+    node.written = written;
+    astAdopt(node, written);
+    return node;
 }
 
-astSizeof :: (text: string) -> *Expr {
-    return astNode<SizeofExpr>(.sizeof, text);
+astSizeof :: (text: string, of: *TypeExpr) -> *Expr {
+    node := astNode<SizeofExpr>(.sizeof, text);
+    node.of = of;
+    astAdopt(node, of);
+    return node;
 }
 
-astTypeValue :: (text: string) -> *Expr {
-    return astNode<TypeValue>(.typeValue, text);
+astTypeValue :: (text: string, of: *TypeExpr) -> *Expr {
+    node := astNode<TypeValue>(.typeValue, text);
+    node.of = of;
+    astAdopt(node, of);
+    return node;
+}
+
+// A type as it is written, which astTyped gives its Type
+astTypeExpr :: (text: string) -> *TypeExpr {
+    return astNode<TypeExpr>(.typeExpr, text);
+}
+
+astTypeTyped :: <T>(node: *TypeExpr) -> *TypeExpr {
+    node.type = typeInfo<T>();
+    return node;
+}
+
+// Gives a type expression its file and where it is written
+astTypeAt :: (node: *TypeExpr, file: *File, startLine: int, startColumn: int, startIndex: int, endLine: int, endColumn: int, endIndex: int) -> *TypeExpr {
+    node.location.file  = file;
+    node.location.start = Position{startLine, startColumn, startIndex};
+    node.location.end   = Position{endLine, endColumn, endIndex};
+    return node;
+}
+
+// Adds a type argument to a call, e.g f64 of max<f64>(a, b)
+astTypeArgument :: (node: *Expr, written: *TypeExpr) -> *Expr {
+    if node.kind != .call { return node; }
+    call := node;
+    call.typeArgs.add(written);
+    astAdopt(node, written);
+    return node;
+}
+
+// Adds a result to a function, e.g int of -> int
+astResult :: (node: *Expr, written: *TypeExpr) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    function.results.add(written);
+    astAdopt(node, written);
+    return node;
+}
+
+// Gives a method the type it is a method of, e.g *Point of method (p: *Point)
+astReceiverType :: (node: *Expr, written: *TypeExpr) -> *Expr {
+    if node.kind != .function { return node; }
+    function := node;
+    function.receiverType = written;
+    astAdopt(node, written);
+    return node;
 }
 
 astDefault :: (text: string) -> *Expr {
@@ -1210,17 +1320,45 @@ astTreeObject :: () -> *Expr {
 }
 
 astTreeLambda :: (param: string, body: *Expr) -> *Expr {
-    node := astNode<Function>(.function, "");
-    node.isLambda = true;
-    node.isShort  = true;
-    node.paramNames.add(param);
-    node.body = body;
+    node := astFunction("", "", true, true, false, false);
+    if param != "" { astParameter(node, param, param, null, null, false, false); }
+    function := node as *Function;
+    function.body = body;
     astAdopt(node, body);
+    astLinkParameters(body, function);
     return node;
 }
 
 // Adds a parameter to a lambda
 astTreeLambdaParameter :: (node: *Expr, param: string) -> *Expr {
-    if node.kind == .function { node.paramNames.add(param); }
+    if node.kind != .function { return node; }
+    astParameter(node, param, param, null, null, false, false);
+    function := node as *Function;
+    astLinkParameters(function.body, function);
     return node;
+}
+
+// Gives each name of a parameter of the lambda in its body the Parameter as its declaration
+astLinkParameters :: (node: *Code, function: *Function) {
+    if node == null { return; }
+    switch node.kind {
+        case .identifier {
+            id := node;
+            if id.parameter >= 0 && id.parameter < function.params.count { id.declaration = function.params[id.parameter]; }
+        }
+        case .member { m := node; astLinkParameters(m.object, function); }
+        case .index  { i := node; astLinkParameters(i.object, function); astLinkParameters(i.index, function); }
+        case .unary  { u := node; astLinkParameters(u.operand, function); }
+        case .binary { b := node; astLinkParameters(b.left, function); astLinkParameters(b.right, function); }
+        case .call {
+            call := node;
+            astLinkParameters(call.callee, function);
+            for arg in call.args { astLinkParameters(arg, function); }
+        }
+        case .structLiteral {
+            literal := node;
+            for value in literal.values { astLinkParameters(value, function); }
+        }
+        else {}
+    }
 }
