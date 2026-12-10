@@ -16,7 +16,7 @@ use c;
 // Throws a Panic when the condition is false, with the message when there is one
 assert :: (condition: Code<bool>, message := "") {
     if condition.kind == .binary {
-        b := condition as *ast.BinaryExpr;
+        b := condition;
         // A comparison: its sides are worked out once, and given to assertFailed
         isComparison := b.op == "==" || b.op == "!=" || b.op == "<" || b.op == ">" || b.op == "<=" || b.op == ">=";
         if isComparison && b.left.text != "null" && b.right.text != "null" {

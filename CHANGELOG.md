@@ -12,6 +12,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `if n.kind == .binary { n.op }` or `switch n.kind { case .expr { n.type } }`, gives it the type of a pointer to the
   subtype in that block, until it is given another value. See docs/kind_enums.md
 * Two values of an enum with the same name are an error
+* `TypeKind` (`enum: Type`) and `ast.AstKind` (`enum: Code`) name the struct of each kind, so a check of the kind gives a
+  `*Type` or an `*ast.Code` its struct, e.g `if t.kind == .struct { t.members }` and `case .binary { c.op }`. The
+  library and the tests lost 39 casts and 3 `asStruct()`/`asEnum()` calls with it
 
 * Closures: a lambda can use the locals and parameters of the functions around it, e.g
   `ages.filter(a => a >= minAge)`. Each one is copied when the lambda is made, and assigning to it in the lambda is an

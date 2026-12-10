@@ -321,15 +321,15 @@ dbg(xs.count * 2);   // xs.count * 2 = 6
   `FunctionCall`, and `Expr` for an expression without a node of its own yet, e.g a struct literal. A member `a.b` and
   an index `a[i]` are a `BinaryExpr` with the op `.` and `[`. Every node embeds an `ast.Code`, its head of `kind` (an
   `ast.AstKind`), `type` and `text` (`@embed head: Code;`), so a node is an `*ast.Code` where one is wanted, e.g
-  `compiler.error(call, ...)`, and an `*ast.Code` is cast to the struct of its kind. `Code` alone is the type of a parameter that takes
+  `compiler.error(call, ...)`, and a check of its kind gives it the struct of its kind, e.g `c.kind == .binary` makes
+  `c` an `*ast.BinaryExpr` (`AstKind :: enum: Code { binary: BinaryExpr, ... }`, see `docs/kind_enums.md`). `Code` alone is the type of a parameter that takes
   the code of the argument.
 
 ```
 explain :: (c: Code<bool>) -> string {
     if insertcode c { return ""; }
-    if c.kind != .binary { return c.text; }
-    b := c as *ast.BinaryExpr;
-    return sprint("% % %", b.left.text, b.op, b.right.text);
+    if c.kind == .binary { return sprint("% % %", c.left.text, c.op, c.right.text); }   // c is an *ast.BinaryExpr
+    return c.text;
 }
 ```
 
@@ -343,7 +343,7 @@ explain :: (c: Code<bool>) -> string {
 
 The tree of the code is known while compiling, and so are the parts of it: `c`, a member that is a part, e.g `b.left`,
 `b.right`, `u.operand`, `call.callee` or `call.args[0]`, a cast of one e.g `c as *ast.BinaryExpr`, and a local given
-one, e.g `b := c as *ast.BinaryExpr;` (which can't be assigned to).
+one, e.g `b := c;` (which can't be assigned to).
 
 * `kind`, `op`, `text`, `name` and `type` of a known part are constants, and so is `call.args.count`. Reading a member
   that its kind doesn't have, e.g the `left` of an identifier, is an error.
@@ -366,7 +366,7 @@ the `Panic` with the text of the condition:
 ```
 assert :: (condition: Code<bool>, message := "") {
     if condition.kind == .binary {
-        b := condition as *ast.BinaryExpr;
+        b := condition;   // an *ast.BinaryExpr, as its kind is .binary
         isComparison := b.op == "==" || b.op == "<" || ...;
         if isComparison && b.left.text != "null" && b.right.text != "null" {
             left  := insertcode b.left;
@@ -419,7 +419,7 @@ the function with the call is checked. The check gets the tree of the call and r
 ```
 positive :: (call: *ast.FunctionCall) {
     for arg in call.args {
-        if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "-" { compiler.error(arg, "% isn't positive", arg.text); }
+        if arg.kind == .unary && arg.op == "-" { compiler.error(arg, "% isn't positive", arg.text); }
     }
 }
 

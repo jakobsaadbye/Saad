@@ -71,34 +71,34 @@ explain :: (c: Code<bool>) -> string {
 shape :: (c: *ast.Code) -> string {
     switch c.kind {
         case .identifier {
-            id := c as *ast.Identifier;
+            id := c;
             if id.parameter >= 0 { return fmt.sprint("$%", id.name); }
             return id.name;
         }
-        case .value { return fmt.sprint("<%>", (c as *ast.Value).value()); }
+        case .value { return fmt.sprint("<%>", c.value()); }
         case .function {
-            l := c as *ast.Function;
+            l := c;
             return fmt.sprint("% => %", l.params[0], shape(l.body));
         }
         case .struct_literal {
-            literal := c as *ast.StructLiteral;
+            literal := c;
             text := "{";
             for v, i in literal.values { text = fmt.sprint("% %: %", text, literal.names[i], shape(v)); }
             return fmt.sprint("% }", text);
         }
         case .literal { return fmt.sprint("lit(%)", c.text); }
         case .binary {
-            b := c as *ast.BinaryExpr;
+            b := c;
             if b.op == "." { return fmt.sprint("%.%", shape(b.left), shape(b.right)); }
             if b.op == "[" { return fmt.sprint("%[%]", shape(b.left), shape(b.right)); }
             return fmt.sprint("(% % %)", shape(b.left), b.op, shape(b.right));
         }
         case .unary {
-            u := c as *ast.UnaryExpr;
+            u := c;
             return fmt.sprint("%%", u.op, shape(u.operand));
         }
         case .call {
-            call := c as *ast.FunctionCall;
+            call := c;
             text := fmt.sprint("call(%", shape(call.callee));
             for arg in call.args { text = fmt.sprint("%, %", text, shape(arg)); }
             return fmt.sprint("%)", text);
@@ -126,7 +126,7 @@ compare :: (c: Code<bool>, label := "cmp") -> string {
 
 argumentCount :: (c: Code) -> int {
     if c.kind == .call {
-        call := c as *ast.FunctionCall;
+        call := c;
         return call.args.count;
     }
     return -1;

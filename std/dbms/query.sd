@@ -421,13 +421,12 @@ SqlWriter :: struct {
                 }
             }
             case .unary {
-                unary := node as *ast.UnaryExpr;
-                if unary.op == "!" { self.sb.addString("NOT ("); } else { self.sb.addString("-("); }
-                self.write(unary.operand);
+                if node.op == "!" { self.sb.addString("NOT ("); } else { self.sb.addString("-("); }
+                self.write(node.operand);
                 self.sb.addChar(')');
             }
             case .binary {
-                if isMember(node) { self.writeMember(node); } else { self.writeBinary(node as *ast.BinaryExpr); }
+                if isMember(node) { self.writeMember(node); } else { self.writeBinary(node); }
             }
             case .call {
                 self.writeCall(node);
@@ -837,7 +836,7 @@ columnIn :: (table: TableInfo, member: string) -> string {
 // A parameter of a lambda, e.g the u of u => u.age > 18, which is a row
 @private
 isParameter :: (node: *ast.Code) -> bool {
-    return node != null && node.kind == .identifier && (node as *ast.Identifier).parameter >= 0;
+    return node != null && node.kind == .identifier && node.parameter >= 0;
 }
 
 @private
@@ -848,7 +847,7 @@ nameOf :: (node: *ast.Code) -> string {
 // A member, e.g u.age, which is a BinaryExpr with the op "."
 @private
 isMember :: (node: *ast.Code) -> bool {
-    return node != null && node.kind == .binary && (node as *ast.BinaryExpr).op == ".";
+    return node != null && node.kind == .binary && node.op == ".";
 }
 
 @private
@@ -926,8 +925,10 @@ isAggregate :: (name: string) -> bool {
 @private
 lambdaOf :: (call: *ast.Code) -> *ast.Function {
     args := argumentsOf(call);
-    if args.count != 1 || args[0].kind != .function { return null; }
-    return args[0] as *ast.Function;
+    if args.count != 1 { return null; }
+    arg := args[0];
+    if arg.kind == .function { return arg; }
+    return null;
 }
 
 @private

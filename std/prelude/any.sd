@@ -90,7 +90,7 @@ set :: method (v: any, value: any) -> bool {
 toInt :: method (v: any) -> i64, bool {
     if v.isEmpty() { return 0, false; }
     type := v.type;
-    if type.kind == .enum { type = (type as *TypeEnum).backingType; }
+    if type.kind == .enum { type = type.backingType; }
     if type.kind != .int { return 0, false; }
     signed := type.isSigned();
     switch type.size {
@@ -119,7 +119,7 @@ toInt :: method (v: any) -> i64, bool {
 setInt :: method (v: any, n: i64) -> bool {
     if v.isEmpty() { return false; }
     type := v.type;
-    if type.kind == .enum { type = (type as *TypeEnum).backingType; }
+    if type.kind == .enum { type = type.backingType; }
     if type.kind != .int { return false; }
     low, high := type.integerRange();
     if n < low || (n > 0 && n as u64 > high) { return false; }
@@ -236,7 +236,7 @@ count :: method (v: any) -> i64 {
     if v.isEmpty() { return 0; }
     type := v.type;
     if type.kind == .array {
-        array := type as *TypeArray;
+        array := type;
         if array.arrayKind == .fixed { return array.count; }
         return (v.data as *RawSlice).count;
     }

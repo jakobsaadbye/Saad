@@ -22,15 +22,15 @@ checkFormat :: (call: *ast.FunctionCall) {
         if name == "format" {
             format = arg;
         } else if call.variadic.len > 0 && name == call.variadic {
-            if arg.kind == .unary && (arg as *ast.UnaryExpr).op == "..." { return; }
+            if arg.kind == .unary && arg.op == "..." { return; }
             values += 1;
         }
     }
     if format == null || values == 0 { return; }
 
     written := format;
-    if written.kind == .identifier && (written as *ast.Identifier).constant != null {
-        written = (written as *ast.Identifier).constant;
+    if written.kind == .identifier && written.constant != null {
+        written = written.constant;
     }
     if written.kind != .literal || written.type == null || written.type.kind != .string { return; }
 

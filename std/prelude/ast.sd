@@ -4,19 +4,33 @@ namespace ast;
 // rest of the prelude. A Code parameter c read as a value is the *ast.Code of its argument, e.g
 //
 //     show :: (c: Code) {
-//         if c.kind == .binary {
-//             b := c as *ast.BinaryExpr;
-//             print("% % %", b.left.text, b.op, b.right.text);
+//         node := c;   // a *ast.Code
+//         if node.kind == .binary {
+//             print("% % %", node.left.text, node.op, node.right.text);   // node is an *ast.BinaryExpr here
 //         }
 //     }
 //
-// Every node embeds a Code, its head of kind, type and text, so a node is a *Code where one is wanted, and a *Code is
-// cast to the struct of its kind. The nodes are a simplified
+// Every node embeds a Code, its head of kind, type and text, so a node is a *Code where one is wanted, and a check of
+// its kind gives it the struct of its kind. The nodes are a simplified
 // version of the language, not the compiler's own. A member a.b and an index a[i] are binary, with the op "." and "[".
 // An expression that has no node of its own yet is an Expr with its text, e.g a struct literal.
 // Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument
 
-AstKind :: enum { identifier, literal, binary, unary, call, expr, value, function, struct_literal, block, statement }
+// The kind of a node, and the struct of a node of that kind. A check of the kind gives a *Code the type of its struct,
+// e.g 'if c.kind == .binary { c.op }' (docs/kind_enums.md)
+AstKind :: enum: Code {
+    identifier:     Identifier,
+    literal:        Literal,
+    binary:         BinaryExpr,
+    unary:          UnaryExpr,
+    call:           FunctionCall,
+    expr:           Expr,
+    value:          Value,
+    function:       Function,
+    struct_literal: StructLiteral,
+    block:          Block,
+    statement:      Statement,
+}
 
 Code :: struct {
     kind: AstKind;
@@ -232,7 +246,7 @@ astTreeCall :: (left: *Code, name: string) -> *Code {
 // Adds an argument to a call, or a member to a struct literal
 astTreeArgument :: (node: *Code, name: string, value: *Code) -> *Code {
     if node.kind == .struct_literal {
-        literal := node as *StructLiteral;
+        literal := node;
         literal.names.add(name);
         literal.values.add(value);
         return node;

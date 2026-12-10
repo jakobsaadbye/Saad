@@ -9,7 +9,10 @@ descriptor per type (`type_info_global()` in `ir_lower.c`), with the layouts of 
 
 Every descriptor is a `Type`: `name`, `kind`, `size` and `flags`. The kinds with more to them have a struct of their own
 that embeds it (`@embed base: Type`), so it has the members and methods of a `Type` and is one where a `*Type` is
-wanted. `asPointer()`, `asArray()`, `asEnum()` and `asStruct()` give it, or null for another kind:
+wanted. A check of the kind of a local or a parameter gives it the type of its struct, as `TypeKind` names them
+(`TypeKind :: enum: Type { struct: TypeStruct, ... }`, see `docs/kind_enums.md`), e.g
+`if t.kind == .struct { t.members }`. `asPointer()`, `asArray()`, `asEnum()` and `asStruct()` give it too, or null for
+another kind:
 
 | Kind | Descriptor | What it has |
 | --- | --- | --- |

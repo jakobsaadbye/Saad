@@ -14,24 +14,24 @@ User :: struct {
 // Writes a tree back as text
 show :: (node: *ast.Code) -> string {
     switch node.kind {
-        case .identifier { return (node as *ast.Identifier).name; }
+        case .identifier { return node.name; }
         case .value {
-            value := (node as *ast.Value).value();
+            value := node.value();
             if value.type == null { return "null"; }
             if value.type.kind == .string { return sprint("\"%\"", value); }
             return sprint("%", value);
         }
         case .unary {
-            u := node as *ast.UnaryExpr;
+            u := node;
             return sprint("%(%)", u.op, show(u.operand));
         }
         case .binary {
-            b := node as *ast.BinaryExpr;
+            b := node;
             if b.op == "." { return sprint("%.%", show(b.left), show(b.right)); }
             return sprint("(% % %)", show(b.left), b.op, show(b.right));
         }
         case .call {
-            call := node as *ast.FunctionCall;
+            call := node;
             sb: StringBuilder;
             sb.addString(show(call.callee));
             sb.addChar('(');
@@ -43,7 +43,7 @@ show :: (node: *ast.Code) -> string {
             return sb.toString();
         }
         case .struct_literal {
-            literal := node as *ast.StructLiteral;
+            literal := node;
             sb: StringBuilder;
             sb.addChar('{');
             for value, i in literal.values {
@@ -54,7 +54,7 @@ show :: (node: *ast.Code) -> string {
             return sb.toString();
         }
         case .function {
-            f := node as *ast.Function;
+            f := node;
             return sprint("% => %", f.params[0], show(f.body));
         }
         else { return node.text; }

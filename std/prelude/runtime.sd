@@ -13,21 +13,22 @@ String :: struct {
 // the compiler (see type_info_global in ir_lower.c), so members can be added, but each name must stay
 //
 // A Type is what every type has. The kinds with more to them have a struct of their own that embeds the Type: TypePointer,
-// TypeArray, TypeEnum and TypeStruct, which type.asPointer(), asArray(), asEnum() and asStruct() give. They are a *Type
-// where one is wanted, and have its members, e.g structType.name. The other kinds are only a Type: bool, int, float,
+// TypeArray, TypeEnum and TypeStruct, the subtypes of their kinds in TypeKind. A check of the kind gives a *Type the type
+// of its struct, e.g 'if t.kind == .struct { t.members }' (docs/kind_enums.md), and type.asPointer(), asArray(), asEnum()
+// and asStruct() give them too. They are a *Type where one is wanted, and have its members, e.g structType.name. The other kinds are only a Type: bool, int, float,
 // string, void and any. An integer is told apart by its size and flags, e.g a u8 has size 1 and isn't isSigned, and a
 // char is a u8 that isChar
 
-TypeKind :: enum {
+TypeKind :: enum: Type {
     void,
     bool,
     int,
     float,
     string,
-    array,
-    pointer,
-    struct,
-    enum,
+    array:   TypeArray,
+    pointer: TypePointer,
+    struct:  TypeStruct,
+    enum:    TypeEnum,
     function,
     tuple,
     variadic,
@@ -300,7 +301,7 @@ isMap     :: method (type: *Type) -> bool { return type.flags.has(.isMap); }
 
 // A slice, e.g []int
 isSlice :: method (type: *Type) -> bool {
-    return type.kind == .array && (type as *TypeArray).arrayKind == .slice;
+    return type.kind == .array && type.arrayKind == .slice;
 }
 
 // A fixed array, a slice or a List: the values that have an elementType(), and that any.count() and any.element() read
@@ -310,34 +311,34 @@ isSequence :: method (type: *Type) -> bool {
 
 // The type as the struct of its kind, or null when it is of another kind
 asPointer :: method (type: *Type) -> *TypePointer {
-    if type.kind != .pointer { return null; }
-    return type as *TypePointer;
+    if type.kind == .pointer { return type; }
+    return null;
 }
 
 asArray :: method (type: *Type) -> *TypeArray {
-    if type.kind != .array { return null; }
-    return type as *TypeArray;
+    if type.kind == .array { return type; }
+    return null;
 }
 
 asEnum :: method (type: *Type) -> *TypeEnum {
-    if type.kind != .enum { return null; }
-    return type as *TypeEnum;
+    if type.kind == .enum { return type; }
+    return null;
 }
 
 asStruct :: method (type: *Type) -> *TypeStruct {
-    if type.kind != .struct { return null; }
-    return type as *TypeStruct;
+    if type.kind == .struct { return type; }
+    return null;
 }
 
 // The type that a pointer points to, e.g User for *User. Null for other types
 pointee :: method (type: *Type) -> *Type {
-    if type.kind != .pointer { return null; }
-    return (type as *TypePointer).pointerTo;
+    if type.kind == .pointer { return type.pointerTo; }
+    return null;
 }
 
 // The type of the elements of a fixed array, a slice or a List, e.g int for [..]int. Null for other types
 elementType :: method (type: *Type) -> *Type {
-    if type.kind == .array { return (type as *TypeArray).elemType; }
+    if type.kind == .array { return type.elemType; }
     if type.isList() { return (type as *TypeStruct).members[0].type.pointee(); }
     return null;
 }

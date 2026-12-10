@@ -13,7 +13,7 @@ divide :: (a: Code<int>, b: Code<int>) -> int {
 // Locals of what is known: op is a string, and isComparison a bool, that are known while compiling
 kindOf :: (c: Code<bool>) -> string {
     if c.kind == .binary {
-        b := c as *ast.BinaryExpr;
+        b := c;
         op := b.op;
         isComparison := op == "==" || op == "!=" || op == "<" || op == ">";
         if isComparison { return fmt.sprint("comparison %", op); }
@@ -26,7 +26,7 @@ kindOf :: (c: Code<bool>) -> string {
 arguments :: (c: Code) -> string {
     text := "";
     if c.kind == .call {
-        call := c as *ast.FunctionCall;
+        call := c;
         for arg in call.args {
             text = fmt.sprint("%[% = %]", text, arg.text, insertcode arg);
         }
