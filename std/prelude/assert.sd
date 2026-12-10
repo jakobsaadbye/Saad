@@ -19,6 +19,20 @@ assert :: (condition: Code<bool>, message := "") {
         b := condition;
         // A comparison: its sides are worked out once, and given to assertFailed
         isComparison := b.op == .equal || b.op == .notEqual || b.op == .less || b.op == .greater || b.op == .lessEqual || b.op == .greaterEqual;
+        if isComparison && b.left.text != "null" && b.right.text != "null" && b.right.kind == .literal {
+            // A literal on the right, e.g 3 or .struct, is compared as it is written, and said as it is written. A group of an
+            // enum, e.g the .struct of TypeKind, is no value of its own to keep
+            left := insertcode b.left;
+            ok := false;
+            if b.op == .equal { ok = left == insertcode b.right; }
+            else if b.op == .notEqual { ok = left != insertcode b.right; }
+            else if b.op == .less { ok = left < insertcode b.right; }
+            else if b.op == .greater { ok = left > insertcode b.right; }
+            else if b.op == .lessEqual { ok = left <= insertcode b.right; }
+            else { ok = left >= insertcode b.right; }
+            if !ok { assertFailed(message, condition.text, left, rightText: b.right.text); }
+            return;
+        }
         if isComparison && b.left.text != "null" && b.right.text != "null" {
             left  := insertcode b.left;
             right := insertcode b.right;
@@ -39,7 +53,7 @@ assert :: (condition: Code<bool>, message := "") {
 // assert calls it when its condition is false, with the text of the condition and, for a comparison,
 // the values of its left and right side. Throws a Panic that says them
 @private
-assertFailed :: (message: string, condition: string, left: any = default, right: any = default) {
+assertFailed :: (message: string, condition: string, left: any = default, right: any = default, rightText := "") {
     text: [..]u8;
     text.allocator = heapAllocator();   // The message lives as long as the Panic
     addText(&text, "Assertion failed");
@@ -55,11 +69,12 @@ assertFailed :: (message: string, condition: string, left: any = default, right:
         addText(&text, ": ");
         addText(&text, condition);
     }
-    if !left.isEmpty() || !right.isEmpty() {
+    if !left.isEmpty() || !right.isEmpty() || rightText.len > 0 {
         addText(&text, "\n    left:  ");
         addValue(&text, left, 0);
         addText(&text, "\n    right: ");
-        addValue(&text, right, 0);
+        if rightText.len > 0 { addText(&text, rightText); }
+        else { addValue(&text, right, 0); }
     }
 
     result: string;

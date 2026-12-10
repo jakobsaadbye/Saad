@@ -110,7 +110,7 @@ Identifier :: struct {
     constant:  *Code;
 }
 
-// A literal, e.g 1, "hi", true or null
+// A literal, e.g 1, "hi", true, null or .red
 Literal :: struct {
     @embed head: Code;
 }

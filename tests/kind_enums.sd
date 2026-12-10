@@ -90,6 +90,23 @@ leftmost :: (n: *Node) -> *Node {
     return n;
 }
 
+// The kinds of the runtime's types: a union and an optional are kinds of the group .struct, and narrow to a TypeStruct
+Shape :: union { circle: float; square: int; }
+
+variantNames :: (type: *Type) -> string {
+    if type.kind != .union { return ""; }
+    return type.members[1].name;   // The first variant, after the tag
+}
+
+kindName :: (type: *Type) -> string {
+    switch type.kind {
+        case .union { return "union"; }
+        case .optional { return "optional"; }
+        case .struct { return "struct"; }
+        else { return "other"; }
+    }
+}
+
 main :: () {
     // The values are numbered in the order they are written, and a group is the values in its braces
     assert(NodeKind.name == 0 && NodeKind.binary == 1 && NodeKind.int == 2 && NodeKind.str == 3);
@@ -124,4 +141,12 @@ main :: () {
     token := Token{kind: .binary, line: 3};
     p := &token;
     assert(p.kind == .binary && p.kind == .expr && p.line == 3);
+
+    shape := typeInfo<Shape>();
+    maybe := typeInfo<?int>();
+    assert(shape.kind == .union && shape.kind == .struct && variantNames(shape) == "circle");
+    assert(maybe.kind == .optional && maybe.kind == .struct && maybe.optionalType() == int);
+    assert(kindName(shape) == "union" && kindName(maybe) == "optional" && kindName(Token) == "struct" && kindName(int) == "other");
+    plain := typeInfo<Token>();
+    assert(plain.kind == .plainStruct && plain.kind != .union && variantNames(plain) == "");
 }

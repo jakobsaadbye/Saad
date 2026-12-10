@@ -22,13 +22,17 @@ another kind:
 | `.enum` | `TypeEnum` | `backingType`, `values: []EnumValue` (name and value), `nameOf(n)`, `valueNamed(name)`, `flagNames(n)` |
 | `.struct` | `TypeStruct` | `members: []StructMember` (name, type, offset, index, attributes), `alignment`, `attributes`, `member(name)` |
 
+`.struct` is a group of three kinds: `.plainStruct`, `.union` and `.optional`. So `t.kind == .struct` is true of all
+three, and `t.kind == .union` gives `t` its `TypeStruct` too, e.g `if t.kind != .union { return; } t.variant("circle")`.
+
 The questions a library asks about a type are methods of `Type`, so it doesn't look at names or layouts:
 
 | | |
 | --- | --- |
 | `is<T>()` | the type is `T`, e.g `type.is<time.Time>()`. It compares descriptors, so a type of another namespace with the same name isn't `T`. `value.is<T>()` of an `any` is the same |
 | `isInteger()`, `isFloat()`, `isNumber()`, `isSigned()`, `isChar()` | the numbers. `integerRange()` is the smallest and the largest value, e.g -128 and 127 |
-| `isOptional()`, `isUnion()`, `isFlags()`, `isList()`, `isMap()`, `isSlice()` | from `flags`, which the compiler sets |
+| `isOptional()`, `isUnion()` | the kind is `.optional` or `.union`. Compare the kind to narrow, e.g `t.kind == .optional` |
+| `isFlags()`, `isList()`, `isMap()`, `isSlice()` | from `flags`, which the compiler sets |
 | `isSequence()` | a fixed array, a slice or a List, which have elements |
 | `pointee()`, `elementType()`, `optionalType()`, `keyType()`, `valueType()` | the types inside, e.g `int` of `*int`, `[..]int`, `?int` and `Map<string, int>`. Null for other types |
 | `TypeStruct.variant(name)` | the variant of a union with the name |

@@ -17,9 +17,13 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `ast.AstKind.struct_literal` is `.structLiteral`
 * `TypeKind` (`enum: Type`) and `ast.AstKind` (`enum: Code`) name the struct of each kind, so a check of the kind gives a
   `*Type` or an `*ast.Code` its struct, e.g `if t.kind == .struct { t.members }` and `case .binary { c.op }`. The
-  library and the tests lost 62 casts (37 in `std`, 25 in tests) and 3 `asStruct()`/`asEnum()` calls with it
+  library and the tests lost 65 casts (40 in `std`, 25 in tests) and 3 `asStruct()`/`asEnum()` calls with it
 * A check of the kind narrows the rest of the block after an early exit, e.g `if n.kind != .binary { return; }`, and a
   `Code` parameter, also in an `if` that is known while compiling
+* A union and an optional are kinds of `TypeKind`, `.union` and `.optional`, in the group `.struct` with `.plainStruct`,
+  so checking them narrows, e.g `if type.kind != .union { return; } type.variant(name)`. `TypeFlags` no longer has
+  `isUnion` and `isOptional`, and the compiler finds the kinds and flags of `runtime.sd` by name. `assert(t.kind == .struct)`
+  compares to the group
 
 * Closures: a lambda can use the locals and parameters of the functions around it, e.g
   `ages.filter(a => a >= minAge)`. Each one is copied when the lambda is made, and assigning to it in the lambda is an

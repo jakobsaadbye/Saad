@@ -80,7 +80,7 @@ print("%", o);                                     // .color | .quiet
   (or a single name, or the number).
 * The methods are declared in the prelude with `extend enumflags F { ... }` (in `std/prelude/runtime.sd`), which adds
   methods to every enum flags, with `self` an `F`; an enum can declare a method of the same name instead.
-* The runtime's own `Type.flags` is an enumflags: `type.flags.has(.isOptional)`.
+* The runtime's own `Type.flags` is an enumflags: `type.flags.has(.isList)`.
 
 ## Precedence
 

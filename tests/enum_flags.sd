@@ -56,7 +56,7 @@ main :: () {
     // The runtime's own flags of a type are an enum flags
     maybe: ?int;
     boxed: any = maybe;
-    assert(boxed.type.isOptional() && boxed.type.flags.has(.isOptional) && !boxed.type.flags.has(.isUnion));
+    assert(boxed.type.kind == .optional && !boxed.type.flags.has(.isFlags) && !boxed.type.flags.has(.isList));
 
     assert(sizeof(Later) == 3 * sizeof(int));
 

@@ -27,8 +27,12 @@ TypeKind :: enum: Type {
     string,
     array:   TypeArray,
     pointer: TypePointer,
-    struct:  TypeStruct,
-    enum:    TypeEnum,
+    struct:  TypeStruct {    // Any struct, e.g 'if t.kind == .struct'
+        plainStruct,         // A struct that is not one of these
+        union,               // A union. Its first member is the tag
+        optional,            // A ?T, a struct with the members item: T and present: bool
+    },
+    enum: TypeEnum,
     function,
     tuple,
     variadic,
@@ -45,8 +49,6 @@ Type :: struct {
 
 // What else a Type is, in Type.flags
 TypeFlags :: enumflags {
-    isUnion,     // A union, a TypeStruct whose first member is the tag
-    isOptional,  // A ?T, which is a struct with the members item: T and present: bool
     isFlags,     // An enum flags, a TypeEnum whose values are combined, e.g 3 is the first two values
     isSigned,    // An integer that can be negative: i8, i16, i32 (int) or i64
     isChar,      // A char, a u8 that is a character
@@ -92,7 +94,7 @@ StructMember :: struct {
     attributes: []any;  // The values of the attributes on the member e.g @json.Field(name: "id")
 }
 
-// The descriptor of a struct: its members, e.g User.type.members. A union is a struct with the flag isUnion. Its first
+// The descriptor of a struct: its members, e.g User.type.members. A union is a struct of the kind .union. Its first
 // member is the tag ($tag: u32), the index of the variant it holds. The other members are the variants, which all start
 // at the same offset. See any.variant()
 TypeStruct :: struct {
@@ -293,11 +295,11 @@ isFloat   :: method (type: *Type) -> bool { return type.kind == .float; }
 isNumber  :: method (type: *Type) -> bool { return type.kind == .int || type.kind == .float; }
 isSigned  :: method (type: *Type) -> bool { return type.flags.has(.isSigned); }    // i8, i16, i32 (int) or i64
 isChar    :: method (type: *Type) -> bool { return type.flags.has(.isChar); }
-isUnion   :: method (type: *Type) -> bool { return type.flags.has(.isUnion); }
-isOptional :: method (type: *Type) -> bool { return type.flags.has(.isOptional); }
-isFlags   :: method (type: *Type) -> bool { return type.flags.has(.isFlags); }     // An enum flags
-isList    :: method (type: *Type) -> bool { return type.flags.has(.isList); }      // A List<T>, e.g [..]int
-isMap     :: method (type: *Type) -> bool { return type.flags.has(.isMap); }
+isUnion    :: method (type: *Type) -> bool { return type.kind == .union; }
+isOptional :: method (type: *Type) -> bool { return type.kind == .optional; }
+isFlags :: method (type: *Type) -> bool { return type.flags.has(.isFlags); }       // An enum flags
+isList  :: method (type: *Type) -> bool { return type.flags.has(.isList); }        // A List<T>, e.g [..]int
+isMap   :: method (type: *Type) -> bool { return type.flags.has(.isMap); }
 
 // A slice, e.g []int
 isSlice :: method (type: *Type) -> bool {
@@ -345,8 +347,8 @@ elementType :: method (type: *Type) -> *Type {
 
 // The type of the value of an optional, e.g int for ?int. Null for other types
 optionalType :: method (type: *Type) -> *Type {
-    if !type.isOptional() { return null; }
-    return (type as *TypeStruct).members[0].type;
+    if type.kind == .optional { return type.members[0].type; }
+    return null;
 }
 
 // The types of the keys and the values of a Map<K, V>. Null for other types
@@ -391,7 +393,7 @@ member :: method (type: *TypeStruct, name: string) -> *StructMember {
 
 // The variant of the union with the name, or null
 variant :: method (type: *TypeStruct, name: string) -> *StructMember {
-    if !type.isUnion() { return null; }
+    if type.kind != .union { return null; }
     for i in 1..type.members.count {
         if type.members[i].name == name { return &type.members[i]; }
     }

@@ -7864,6 +7864,7 @@ static int tree_kind_of(AstExpr *expr) {
     expr = code_unwrap(expr);
     switch (expr->head.kind) {
     case AST_LITERAL:       return ((AstLiteral *)expr)->kind == LITERAL_IDENTIFIER ? TK_IDENTIFIER : TK_LITERAL;
+    case AST_ENUM_LITERAL:  return TK_LITERAL; // e.g .red
     case AST_UNARY: {
         AstUnary *unary = (AstUnary *)expr;
         return unary->operator == OP_NOT || unary->operator == OP_UNARY_MINUS || unary->operator == OP_MINUS ? TK_UNARY : TK_EXPR;
@@ -14537,6 +14538,28 @@ Type *check_binary(Typer *typer, AstBinary *binary, Type *ctx_type) {
         ti_lhs = left_struct ? literal_type : other_type;
         ti_rhs = left_struct ? other_type : literal_type;
         checked_both_sides = true;
+    }
+
+    // x == insertcode c, where c is the code of a group, e.g the .struct of an assert(t.kind == .struct): a group compare
+    if (!checked_both_sides && (binary->operator == TOKEN_DOUBLE_EQUAL || binary->operator == TOKEN_NOT_EQUAL)) {
+        for (int side = 0; side < 2; side++) {
+            AstExpr *insert = side == 0 ? binary->left : binary->right;
+            AstIdentifier *from = NULL;
+            if (insert->head.kind != AST_INSERT || !known_code(typer, ((AstInsert *)insert)->text, &from)) continue;
+            if (!check_expression(typer, insert, NULL)) return NULL;
+            AstExpr *value = code_unwrap(((AstInsert *)insert)->head.replacement);
+            if (!value || value->head.kind != AST_ENUM_LITERAL) continue;
+            AstEnumerator *group = ((AstEnumLiteral *)value)->enum_member;
+            if (!group || !group->is_group) continue;
+            AstExpr *other = side == 0 ? binary->right : binary->left;
+            if (!check_expression(typer, other, NULL)) return NULL;
+            AstExpr *in = group_comparison(typer, binary, other, group);
+            if (!in) return NULL;
+            Type *in_type = check_expression(typer, in, NULL);
+            if (!in_type) return NULL;
+            binary->head.replacement = in;
+            return in_type;
+        }
     }
 
     bool is_flags_operator = binary->operator == '|' || binary->operator == '&' || binary->operator == '^';

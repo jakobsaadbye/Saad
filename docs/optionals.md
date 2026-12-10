@@ -62,7 +62,7 @@ if age == 36 { ... }                        // true when it has the value 36
 * `dbms` reads `NULL` as empty, e.g `email: ?string`, and an empty optional parameter is `NULL`.
 * `list.tryFirst()`, `list.tryLast()`, `map.tryGet(key)` and `xs.find(f)` give optionals, e.g
   `ages.tryGet("bob") ?? 0`.
-* Through reflection: `type.isOptional()`, `optionalValue(data)` and `setOptional(data, present)` on a
+* Through reflection: `type.isOptional()` (the kind `.optional`), `optionalValue(data)` and `setOptional(data, present)` on a
   `TypeStruct`.
 
 ## How it works

@@ -473,8 +473,8 @@ clearOptional :: method (v: any) {
 // The variant that a union holds, and its value. Null and empty for other types
 variant :: method (v: any) -> *StructMember, any {
     none: any;
-    if v.isEmpty() || !v.type.isUnion() { return null, none; }
-    type := v.type as *TypeStruct;
+    type := v.type;
+    if v.isEmpty() || type.kind != .union { return null, none; }
     tag := (*(v.data as *u32)) as i64;
     if tag + 1 >= type.members.count { return null, none; }
     m := &type.members[tag + 1];
@@ -485,8 +485,9 @@ variant :: method (v: any) -> *StructMember, any {
 // variant with the name, or for other types
 setVariant :: method (v: any, name: string) -> any {
     none: any;
-    if v.isEmpty() || !v.type.isUnion() { return none; }
-    m := (v.type as *TypeStruct).variant(name);
+    type := v.type;
+    if v.isEmpty() || type.kind != .union { return none; }
+    m := type.variant(name);
     if m == null { return none; }
     v.zero();
     *(v.data as *u32) = (m.index - 1) as u32;
