@@ -7784,6 +7784,11 @@ static AstExpr *code_lambda_of(Typer *typer, AstFunctionDefn *lambda, Ast *at) {
         node = code_call(typer, "astTreeLambda", args, 2, at);
         if (!node) return NULL;
     }
+    for (int i = 0; i < lambda->captures.count; i++) {   // The locals of the functions around it that it uses
+        AstExpr *add[2] = { node, tree_string(typer, ((AstIdentifier **)lambda->captures.items)[i]->name, at) };
+        node = code_call(typer, "astCapture", add, 2, at);
+        if (!node) return NULL;
+    }
     AstExpr *args[2] = { node, tree_string(typer, code_text((AstExpr *)lambda), at) };
     return code_call(typer, "astText", args, 2, at);
 }
@@ -7793,21 +7798,21 @@ enum {
     TK_IDENTIFIER, TK_INT, TK_FLOAT, TK_STRING, TK_CHAR, TK_BOOL, TK_NULL, TK_ENUM_VALUE, TK_BINARY, TK_UNARY, TK_MEMBER,
     TK_INDEX, TK_CALL, TK_CAST, TK_RANGE, TK_IF_EXPR, TK_SWITCH_EXPR, TK_FUNCTION, TK_STRUCT_LITERAL, TK_ARRAY_LITERAL,
     TK_MAP_LITERAL, TK_SIZEOF, TK_TYPE_VALUE, TK_DEFAULT, TK_EVAL, TK_INSERT, TK_VALUE, TK_EXPR, TK_BLOCK, TK_STATEMENT,
-    TK_SWITCH_ARM, TK_COUNT
+    TK_SWITCH_ARM, TK_PARAMETER, TK_TYPE_PARAMETER, TK_ATTRIBUTE, TK_COUNT
 };
 
 static const char *tree_kind_names[TK_COUNT] = {
     "identifier", "int", "float", "string", "char", "bool", "null", "enumValue", "binary", "unary", "member",
     "index", "call", "cast", "range", "ifExpr", "switchExpr", "function", "structLiteral", "arrayLiteral",
     "mapLiteral", "sizeof", "typeValue", "default", "eval", "insertExpr", "value", "otherExpr", "block", "otherStatement",
-    "switchArm",
+    "switchArm", "parameter", "typeParameter", "attribute",
 };
 
 static const char *tree_struct_names[TK_COUNT] = {
     "Identifier", "IntLiteral", "FloatLiteral", "StringLiteral", "CharLiteral", "BoolLiteral", "Literal", "EnumLiteral",
     "BinaryExpr", "UnaryExpr", "MemberExpr", "IndexExpr", "FunctionCall", "CastExpr", "RangeExpr", "IfExpr", "SwitchExpr",
     "Function", "StructLiteral", "ArrayLiteral", "MapLiteral", "SizeofExpr", "TypeValue", "DefaultExpr", "EvalExpr",
-    "InsertExpr", "Value", "Expr", "Block", "OtherStatement", "SwitchArm",
+    "InsertExpr", "Value", "Expr", "Block", "OtherStatement", "SwitchArm", "Parameter", "TypeParameter", "Attribute",
 };
 
 static AstExpr *tree_float(Typer *typer, double value, Ast *at) {
@@ -7830,11 +7835,128 @@ static int integer_base(AstExpr *expr) {
     return 10;
 }
 
+// Its value is known while compiling, e.g 2 * 3, sizeof(int) or a constant
+static bool code_is_known(AstExpr *expr) {
+    expr = code_unwrap(expr);
+    if (is_constant_value(expr)) return true;
+    switch (tree_kind_of(expr)) {
+    case TK_SIZEOF: case TK_TYPE_VALUE: return true;
+    case TK_BINARY: return code_is_known(((AstBinary *)expr)->left) && code_is_known(((AstBinary *)expr)->right);
+    case TK_UNARY: {
+        AstUnary *unary = (AstUnary *)expr;
+        bool math = unary->operator == OP_NOT || unary->operator == OP_UNARY_MINUS || unary->operator == OP_BITWISE_NOT;
+        return math && code_is_known(unary->expr);
+    }
+    default: return false;
+    }
+}
+
+// It can be assigned to and have its address taken, e.g x, p.name, xs[i] or *p
+static bool code_is_place(AstExpr *expr) {
+    expr = code_unwrap(expr);
+    switch (tree_kind_of(expr)) {
+    case TK_IDENTIFIER: {
+        AstIdentifier *ident = ((AstLiteral *)expr)->as.value.identifier.resolved_identifier;
+        IdentifierFlags not_variables = IDENTIFIER_IS_CONSTANT | IDENTIFIER_IS_CONSTANT_FUNCTION_DEFN | IDENTIFIER_IS_NAME_OF_FUNCTION |
+                                        IDENTIFIER_IS_NAME_OF_STRUCT | IDENTIFIER_IS_NAME_OF_ENUM | IDENTIFIER_IS_TYPE_ALIAS | IDENTIFIER_IS_NAMESPACE;
+        return ident && !(ident->flags & not_variables) && ident->type && ident->type->kind != TYPE_CODE;
+    }
+    case TK_MEMBER: return ((AstMemberAccess *)expr)->access_kind == MEMBER_ACCESS_STRUCT_MEMBER;
+    case TK_INDEX:  return true;
+    case TK_UNARY:  return ((AstUnary *)expr)->operator == OP_POINTER_DEREFERENCE;
+    default:        return false;
+    }
+}
+
+// Made by the compiler, or by an insertcode, whose code is in build/generated.sd
+static bool code_is_generated(Ast *ast) {
+    return (ast->flags & AST_FLAG_COMPILER_GENERATED) || (ast->file && ast->file->generated_for);
+}
+
+// The function as it is declared: a generic one of an instance or of the copy of a function with Code parameters
+static AstFunctionDefn *declared_function(AstFunctionDefn *func) {
+    return func->generic_function ? func->generic_function : func;
+}
+
+// The default value of a parameter, or NULL
+static AstExpr *parameter_default(AstIdentifier *param) {
+    AstExpr *written = param->decl && param->decl->values.count > 0 ? ((AstExpr **)param->decl->values.items)[0] : NULL;
+    if (written && written->type) return written;
+    return param->value ? param->value : written;   // The one that was checked, of a copy of the declaration
+}
+
+// The name of an attribute, e.g json.Field, from its value
+static const char *attribute_name(AstStructLiteral *value) {
+    return value->head.type ? type_to_str(value->head.type) : "";
+}
+
+// The name of an argument of an attribute, or empty
+static const char *initializer_name(AstStructInitializer *init) {
+    return init->designator ? init->designator->name : init->member ? init->member->name : "";
+}
+
 static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at);
 
 // The node of a part, or of null when there is none
 static AstExpr *code_node_or_null(Typer *typer, AstExpr *expr, Ast *at) {
     return expr ? code_node_of(typer, expr, at) : tree_null(typer, at);
+}
+
+// The *ast.File of a file, or null
+static AstExpr *code_file_of(Typer *typer, AstFile *file, Ast *at) {
+    if (!file) return tree_null(typer, at);
+    AstFile *of = file->generated_for ? file->generated_for : file;
+    char *ns = of->ns && of->ns->name ? of->ns->name : "";
+    AstExpr *args[4] = { tree_string(typer, file->absolute_path ? file->absolute_path : "", at), tree_string(typer, ns, at),
+                         tree_bool(typer, file->generated_for != NULL, at), tree_bool(typer, is_std_file(of), at) };
+    return code_call(typer, "astFile", args, 4, at);
+}
+
+// The *ast.Function of the function a call calls, without its body: its name, parameters, type parameters and attributes.
+// The defaults of its parameters are left out of the functions that they call, so it ends
+static AstExpr *code_function_header(Typer *typer, AstFunctionDefn *func, Ast *at) {
+    static int depth;
+    AstFunctionDefn *declared = declared_function(func);
+    char *name = declared->identifier ? declared->identifier->name : "";
+    AstExpr *args[6] = { tree_string(typer, name, at), tree_string(typer, name, at), tree_bool(typer, false, at), tree_bool(typer, false, at),
+                         tree_bool(typer, declared->is_method, at), tree_bool(typer, declared->is_extern, at) };
+    AstExpr *node = code_call(typer, "astFunction", args, 6, at);
+    for (int i = 0; node && i < declared->type_params.count; i++) {
+        AstIdentifier *param = ((AstIdentifier **)declared->type_params.items)[i];
+        AstExpr *add[3] = { node, tree_string(typer, param->name, at), tree_string(typer, param->name, at) };
+        node = code_call(typer, "astTypeParameter", add, 3, at);
+    }
+    // The parameters of the function that was checked, e.g of an instance, whose defaults have types
+    for (int i = 0; node && i < func->parameters.count; i++) {
+        AstIdentifier *param = ((AstIdentifier **)func->parameters.items)[i];
+        AstExpr *fallback = parameter_default(param);
+        AstExpr *value = NULL;
+        if (fallback && fallback->type && depth == 0) {
+            depth++;
+            value = code_node_of(typer, fallback, at);
+            depth--;
+            if (!value) return NULL;
+        }
+        bool variadic = func->is_variadic && i == func->variadic_parameter_index;
+        AstExpr *add[6] = { node, tree_string(typer, param->name, at), tree_string(typer, param->name, at), value ? value : tree_null(typer, at),
+                            tree_bool(typer, variadic, at), tree_bool(typer, param->type && param->type->kind == TYPE_CODE, at) };
+        node = code_call(typer, "astParameter", add, 6, at);
+    }
+    DynamicArray *attributes = declared->identifier ? &declared->identifier->attributes : NULL;
+    for (int i = 0; node && attributes && i < attributes->count; i++) {
+        AstStructLiteral *value = ((AstStructLiteral **)attributes->items)[i];
+        const char *attribute = attribute_name(value);
+        AstExpr *add[3] = { node, tree_string(typer, (char *)attribute, at), tree_string(typer, (char *)attribute, at) };
+        node = code_call(typer, "astAttribute", add, 3, at);
+        for (int j = 0; node && j < value->initializers.count; j++) {
+            AstStructInitializer *init = ((AstStructInitializer **)value->initializers.items)[j];
+            AstExpr *arg = code_node_of(typer, init->value, at);
+            if (!arg) return NULL;
+            AstExpr *more[3] = { node, tree_string(typer, (char *)initializer_name(init), at), arg };
+            node = code_call(typer, "astAttributeArgument", more, 3, at);
+        }
+    }
+    return node;
 }
 
 // The calls that make the *ast.Expr of an expression that was checked
@@ -7893,6 +8015,13 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
             PART(arg, written->value);
             AstExpr *add[4] = { node, arg, tree_string(typer, code_argument_name(call, written), at), tree_bool(typer, written->ident != NULL, at) };
             node = code_call(typer, "astArgument", add, 4, at);
+        }
+        // The function it calls, without its body
+        if (node && call->func_defn && !call->is_lambda_call && !call->func_defn->is_lambda) {
+            AstExpr *function = code_function_header(typer, call->func_defn, at);
+            if (!function) return NULL;
+            AstExpr *add[2] = { node, function };
+            node = code_call(typer, "astCallee", add, 2, at);
         }
         break;
     }
@@ -7987,6 +8116,11 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
     AstExpr *where[7] = { node, tree_integer(typer, start.line, at), tree_integer(typer, start.col, at), tree_integer(typer, start.input_idx, at),
                           tree_integer(typer, end.line, at), tree_integer(typer, end.col, at), tree_integer(typer, end.input_idx, at) };
     node = code_call(typer, "astAt", where, 7, at);
+    if (node == NULL) return NULL;
+    AstExpr *file = code_file_of(typer, expr->head.file, at);
+    if (!file) return NULL;
+    AstExpr *facts[5] = { node, file, tree_bool(typer, code_is_generated((Ast *)expr), at), tree_bool(typer, code_is_known(expr), at), tree_bool(typer, code_is_place(expr), at) };
+    node = code_call(typer, "astFacts", facts, 5, at);
     if (node == NULL) return NULL;
 
     Type *type = expr->type;
@@ -8441,6 +8575,11 @@ static bool check_known_declaration(Typer *typer, AstDeclaration *decl, bool *ha
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)value, "A part of a Code is a pointer to a node of ast, e.g *ast.BinaryExpr, not a %s", type_to_str(type));
             return false;
         }
+    } else if (from && value->head.kind == AST_LITERAL && from->type && from->type->kind == TYPE_CODE) {
+        // b := c of a Code parameter c: the type c has, e.g *ast.BinaryExpr after c.kind == .binary, or *ast.FunctionCall
+        type = narrowed_type(typer, from);
+        if (!type) type = code_value_type(typer, from->type, (Ast *)value);
+        if (!type) return false;
     } else {
         Type *code = ast_type(typer, "Code", (Ast *)value);
         if (!code) return false;
@@ -8783,7 +8922,8 @@ typedef enum TreeMember {
     TM_ARGS, TM_NAMES, TM_IS_LAMBDA, TM_PARAM_NAMES, TM_BODY, TM_ATTRIBUTES, TM_CALLS, TM_STATEMENTS, TM_PARTS, TM_VALUE,
     TM_BASE, TM_OBJECT, TM_INDEX, TM_OPTIONAL, TM_NAMED, TM_IS_METHOD_CALL, TM_THROWS, TM_WITH_OK, TM_START, TM_END,
     TM_INCLUSIVE, TM_CONDITION, TM_THEN, TM_ELSE, TM_SUBJECT, TM_ARMS, TM_VALUES, TM_IS_ELSE, TM_IS_EXHAUSTIVE, TM_ELEMENTS,
-    TM_KEYS, TM_CODE, TM_INSERTED, TM_IS_SHORT, TM_PARENT, TM_LOCATION, TM_COUNT
+    TM_KEYS, TM_CODE, TM_INSERTED, TM_IS_SHORT, TM_PARENT, TM_LOCATION, TM_GENERATED, TM_IS_KNOWN, TM_IS_PLACE, TM_DECLARATION,
+    TM_FUNCTION, TM_PARAMS, TM_TYPE_PARAMS, TM_CAPTURES, TM_DEFAULT, TM_IS_VARIADIC, TM_IS_CODE, TM_IS_METHOD, TM_IS_EXTERN, TM_COUNT
 } TreeMember;
 
 static const char *tree_member_names[TM_COUNT] = {
@@ -8791,7 +8931,8 @@ static const char *tree_member_names[TM_COUNT] = {
     "args", "names", "isLambda", "paramNames", "body", "attributes", "calls", "statements", "parts", "value",
     "base", "object", "index", "optional", "named", "isMethodCall", "throws", "withOk", "start", "end",
     "inclusive", "condition", "then", "else", "subject", "arms", "values", "isElse", "isExhaustive", "elements",
-    "keys", "code", "inserted", "isShort", "parent", "location",
+    "keys", "code", "inserted", "isShort", "parent", "location", "generated", "isKnown", "isPlace", "declaration",
+    "function", "params", "typeParams", "captures", "default", "isVariadic", "isCode", "isMethod", "isExtern",
 };
 
 // What a tree is made of, found once: the types of std/prelude/ast.sd, the values of AstKind, where the members of each
@@ -8808,6 +8949,9 @@ typedef struct TreeLayout {
     int              unary_ops[3];                         // The values of .not, .negate and .spread
     int              location_start, location_end;         // Of Location: where its start and end Positions are
     int              position_line, position_column, position_index, position_size;   // Of Position
+    int              location_file;                        // Of Location: its *File
+    TypeStruct      *file;                                 // ast.File, and where its members are
+    int              file_path, file_text, file_namespace, file_generated, file_standard;
 } TreeLayout;
 
 static TreeLayout tree_layout;
@@ -8826,6 +8970,9 @@ typedef struct TreeBaker {
     int            *call_nodes;
     int            *call_table;   // The index of a call + 1, or 0
     int             call_count, call_table_size;
+    DynamicArray    file_asts, file_nodes;       // of AstFile * and int: the File of each file, made once
+    DynamicArray    param_idents, param_nodes;   // of AstIdentifier * and int: the Parameter of each parameter, for declaration
+    DynamicArray    callee_defns, callee_nodes;  // of AstFunctionDefn * and int: the Function of each function a call calls
 } TreeBaker;
 
 // Zeroed bytes of the tree at its alignment: their offset. The buffer is used again for the next tree, so the bytes are
@@ -8952,11 +9099,31 @@ static int baker_call_index(TreeBaker *B, AstFunctionCall *call) {
 
 static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread);
 static int baker_block(TreeBaker *B, AstBlock *block, int depth);
+static void baker_function_parts(TreeBaker *B, int node, AstFunctionDefn *func, int depth, bool with_defaults);
+static int baker_callee(TreeBaker *B, AstFunctionDefn *func, int depth);
 
-// Where the node of the Ast is written: its Location, without the file yet
+// The File of a file, made once: its offset
+static int baker_file(TreeBaker *B, AstFile *file) {
+    for (int i = 0; i < B->file_asts.count; i++) {
+        if (((AstFile **)B->file_asts.items)[i] == file) return ((int *)B->file_nodes.items)[i];
+    }
+    AstFile *of = file->generated_for ? file->generated_for : file;
+    int node = baker_allocate(B, tree_layout.file->head.size, 8);
+    baker_cstring(B, node + tree_layout.file_path, file->absolute_path);
+    if (file->text) baker_cstring(B, node + tree_layout.file_text, file->text);
+    baker_cstring(B, node + tree_layout.file_namespace, of->ns && of->ns->name ? of->ns->name : "");
+    B->data[node + tree_layout.file_generated] = file->generated_for != NULL;
+    B->data[node + tree_layout.file_standard]  = is_std_file(of);
+    da_append(&B->file_asts, file);
+    da_append(&B->file_nodes, node);
+    return node;
+}
+
+// Where the node of the Ast is written: its Location
 static void baker_location(TreeBaker *B, int node, int kind, Ast *ast) {
     int at = tree_layout.offsets[kind][TM_LOCATION];
     if (at < 0) return;
+    if (ast->file) baker_reloc(B, node + at + tree_layout.location_file, baker_file(B, ast->file), IR_SOURCE_NONE, NULL);
     Pos ends[2] = { ast->start, ast->end };
     int offsets[2] = { tree_layout.location_start, tree_layout.location_end };
     for (int i = 0; i < 2; i++) {
@@ -9007,6 +9174,109 @@ static int baker_new_node(TreeBaker *B, Ast *ast, int kind, const char *text, in
     int text_at = tree_layout.offsets[kind][TM_TEXT];
     if (text && length > 0 && text_at >= 0) baker_string(B, node + text_at, text, length);
     baker_location(B, node, kind, ast);
+    baker_set_int(B, node, kind, TM_GENERATED, code_is_generated(ast));
+    return node;
+}
+
+// The parts of a Function that aren't its body: its parameters (each a Parameter, which the names of it in the body are
+// declared by), names of the parameters, type parameters, captures and attributes. The defaults of the parameters of a
+// function that a call calls are left out of the functions that they call, so it ends (with_defaults)
+static void baker_function_parts(TreeBaker *B, int node, AstFunctionDefn *func, int depth, bool with_defaults) {
+    AstFunctionDefn *declared = declared_function(func);
+    baker_set_int(B, node, TK_FUNCTION, TM_IS_METHOD, declared->is_method);
+    baker_set_int(B, node, TK_FUNCTION, TM_IS_EXTERN, declared->is_extern);
+
+    int count  = func->parameters.count;
+    int names  = count > 0 ? baker_list_elements(B, count * 16) : -1;
+    int params = count > 0 ? baker_list_elements(B, count * 8) : -1;
+    for (int i = 0; i < count; i++) {
+        AstIdentifier *ident = ((AstIdentifier **)func->parameters.items)[i];
+        baker_cstring(B, names + i * 16, ident->name);
+        int length = 0;
+        const char *text = ident->decl ? code_text_span((AstExpr *)ident->decl, &length) : ident->name;
+        if (!ident->decl) length = strlen(ident->name);
+        int param = baker_new_node(B, ident->decl ? (Ast *)ident->decl : (Ast *)ident, TK_PARAMETER, text, length);
+        baker_set_parent(B, param, node);
+        baker_set_string(B, param, TK_PARAMETER, TM_NAME, ident->name);
+        baker_set_int(B, param, TK_PARAMETER, TM_IS_VARIADIC, func->is_variadic && i == func->variadic_parameter_index);
+        baker_set_int(B, param, TK_PARAMETER, TM_IS_CODE, ident->type && ident->type->kind == TYPE_CODE);
+        AstExpr *fallback = parameter_default(ident);
+        if (with_defaults && fallback && fallback->type) baker_part(B, param, TK_PARAMETER, TM_DEFAULT, fallback, depth);
+        baker_reloc(B, params + i * 8, param, IR_SOURCE_NONE, NULL);
+        da_append(&B->param_idents, ident);
+        da_append(&B->param_nodes, param);
+    }
+    baker_list(B, node, TK_FUNCTION, TM_PARAM_NAMES, names, count);
+    baker_list(B, node, TK_FUNCTION, TM_PARAMS, params, count);
+
+    count = declared->type_params.count;
+    int type_params = count > 0 ? baker_list_elements(B, count * 8) : -1;
+    for (int i = 0; i < count; i++) {
+        AstIdentifier *ident = ((AstIdentifier **)declared->type_params.items)[i];
+        int param = baker_new_node(B, (Ast *)ident, TK_TYPE_PARAMETER, ident->name, strlen(ident->name));
+        baker_set_parent(B, param, node);
+        baker_set_string(B, param, TK_TYPE_PARAMETER, TM_NAME, ident->name);
+        baker_reloc(B, type_params + i * 8, param, IR_SOURCE_NONE, NULL);
+    }
+    baker_list(B, node, TK_FUNCTION, TM_TYPE_PARAMS, type_params, count);
+
+    count = func->captures.count;
+    int captures = count > 0 ? baker_list_elements(B, count * 8) : -1;
+    for (int i = 0; i < count; i++) {
+        AstIdentifier *ident = ((AstIdentifier **)func->captures.items)[i];
+        int capture = baker_new_node(B, (Ast *)ident, TK_IDENTIFIER, ident->name, strlen(ident->name));
+        baker_set_parent(B, capture, node);
+        baker_set_string(B, capture, TK_IDENTIFIER, TM_NAME, ident->name);
+        baker_set_int(B, capture, TK_IDENTIFIER, TM_PARAMETER, -1);
+        baker_reloc(B, captures + i * 8, capture, IR_SOURCE_NONE, NULL);
+    }
+    baker_list(B, node, TK_FUNCTION, TM_CAPTURES, captures, count);
+
+    DynamicArray *values = declared->identifier ? &declared->identifier->attributes : NULL;
+    count = values ? values->count : 0;
+    int attributes = count > 0 ? baker_list_elements(B, count * 8) : -1;
+    for (int i = 0; i < count; i++) {
+        AstStructLiteral *value = ((AstStructLiteral **)values->items)[i];
+        const char *name = attribute_name(value);
+        int attribute = baker_new_node(B, (Ast *)value, TK_ATTRIBUTE, name, strlen(name));
+        baker_set_parent(B, attribute, node);
+        baker_set_string(B, attribute, TK_ATTRIBUTE, TM_NAME, (char *)name);
+        int n = value->initializers.count;
+        int args  = n > 0 ? baker_list_elements(B, n * 8) : -1;
+        int arg_names = n > 0 ? baker_list_elements(B, n * 16) : -1;
+        for (int j = 0; j < n; j++) {
+            AstStructInitializer *init = ((AstStructInitializer **)value->initializers.items)[j];
+            int arg = baker_node(B, init->value, depth + 1, false);
+            baker_set_parent(B, arg, attribute);
+            baker_reloc(B, args + j * 8, arg, IR_SOURCE_NONE, NULL);
+            baker_cstring(B, arg_names + j * 16, initializer_name(init));
+        }
+        baker_list(B, attribute, TK_ATTRIBUTE, TM_ARGS, args, n);
+        baker_list(B, attribute, TK_ATTRIBUTE, TM_NAMES, arg_names, n);
+        baker_reloc(B, attributes + i * 8, attribute, IR_SOURCE_NONE, NULL);
+    }
+    baker_list(B, node, TK_FUNCTION, TM_ATTRIBUTES, attributes, count);
+}
+
+// The Function that a call calls, without its body, made once for each function: its offset
+static int baker_callee(TreeBaker *B, AstFunctionDefn *func, int depth) {
+    for (int i = 0; i < B->callee_defns.count; i++) {
+        if (((AstFunctionDefn **)B->callee_defns.items)[i] == func) return ((int *)B->callee_nodes.items)[i];
+    }
+    AstFunctionDefn *declared = declared_function(func);
+    char *name = declared->identifier ? declared->identifier->name : "";
+    int node = baker_new_node(B, (Ast *)declared, TK_FUNCTION, name, strlen(name));
+    da_append(&B->callee_defns, func);   // Before its parts, whose defaults can call it
+    da_append(&B->callee_nodes, node);
+    if (func->head.type && func->head.type->kind == TYPE_FUNCTION && tree_layout.offsets[TK_FUNCTION][TM_TYPE] >= 0) {
+        baker_reloc(B, node + tree_layout.offsets[TK_FUNCTION][TM_TYPE], -1, IR_SOURCE_TYPE_INFO, func->head.type);
+    }
+    baker_set_string(B, node, TK_FUNCTION, TM_NAME, name);
+    // The defaults of its parameters, but not of the functions that they call
+    static int in_defaults;
+    in_defaults++;
+    baker_function_parts(B, node, func, depth + 1, in_defaults == 1);
+    in_defaults--;
     return node;
 }
 
@@ -9039,6 +9309,11 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
         baker_reloc(B, node + tree_layout.offsets[kind][TM_TYPE], -1, IR_SOURCE_TYPE_INFO, expr_type);
     }
 
+    if (!spread) {
+        baker_set_int(B, node, kind, TM_IS_KNOWN, code_is_known(expr));
+        baker_set_int(B, node, kind, TM_IS_PLACE, code_is_place(expr));
+    }
+
     if (spread) {
         baker_set_int(B, node, kind, TM_OP, tree_layout.unary_ops[2]);   // .spread
         int operand = baker_node(B, expr, depth + 1, true);
@@ -9054,6 +9329,10 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
         baker_set_int(B, node, kind, TM_PARAMETER, -1);
         AstExpr *constant = baker_constant_of(B, literal);
         if (constant) baker_set_node(B, node, kind, TM_CONSTANT, baker_node(B, constant, depth + 1, false));
+        AstIdentifier *declared = literal->as.value.identifier.resolved_identifier;   // A parameter of a function in the tree
+        for (int i = 0; declared && i < B->param_idents.count; i++) {
+            if (((AstIdentifier **)B->param_idents.items)[i] == declared) baker_set_node(B, node, kind, TM_DECLARATION, ((int *)B->param_nodes.items)[i]);
+        }
         break;
     }
     case TK_INT:
@@ -9114,6 +9393,9 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
         baker_list(B, node, kind, TM_ARGS, args, count);
         baker_list(B, node, kind, TM_NAMES, names, count);
         baker_list(B, node, kind, TM_NAMED, named, count);
+        if (call->func_defn && !call->is_lambda_call && !call->func_defn->is_lambda) {   // The function it calls, without its body
+            baker_set_node(B, node, kind, TM_FUNCTION, baker_callee(B, call->func_defn, depth));
+        }
         // A call of a function with attributes: the attribute values, a slice of any, and the node
         int index = baker_call_index(B, call);
         if (index >= 0 && B->call_nodes[index] < 0) {
@@ -9167,10 +9449,7 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
         baker_set_string(B, node, kind, TM_NAME, "");
         baker_set_int(B, node, kind, TM_IS_LAMBDA, 1);
         baker_set_int(B, node, kind, TM_IS_SHORT, lambda->is_short_lambda);
-        int count  = lambda->parameters.count;
-        int params = count > 0 ? baker_list_elements(B, count * 16) : -1;
-        for (int i = 0; i < count; i++) baker_cstring(B, params + i * 16, ((AstIdentifier **)lambda->parameters.items)[i]->name);
-        baker_list(B, node, kind, TM_PARAM_NAMES, params, count);
+        baker_function_parts(B, node, lambda, depth, true);
         if (body) {
             baker_part(B, node, kind, TM_BODY, body, depth);
         } else if (lambda->body && depth < 64) {
@@ -9307,10 +9586,7 @@ static void baker_function(TreeBaker *B, AstFunctionDefn *func) {
     }
     baker_set_string(B, node, TK_FUNCTION, TM_NAME, func->is_lambda || !func->identifier ? "" : func->identifier->name);
     baker_set_int(B, node, TK_FUNCTION, TM_IS_LAMBDA, func->is_lambda);
-    int count  = func->parameters.count;
-    int params = count > 0 ? baker_list_elements(B, count * 16) : -1;
-    for (int i = 0; i < count; i++) baker_cstring(B, params + i * 16, ((AstIdentifier **)func->parameters.items)[i]->name);
-    baker_list(B, node, TK_FUNCTION, TM_PARAM_NAMES, params, count);
+    baker_function_parts(B, node, func, 0, true);
     if (func->body) {
         int body = baker_block(B, func->body, 0);
         baker_set_node(B, node, TK_FUNCTION, TM_BODY, body);
@@ -9358,6 +9634,19 @@ static bool find_tree_layout(Typer *typer, Ast *at) {
     layout.position_column = column->member_offset;
     layout.position_index  = index->member_offset;
     layout.position_size   = line->type ? line->type->size : 8;
+    AstIdentifier *loc_file = tree_member((TypeStruct *)location, "file");
+    Type *file = ast_type(typer, "File", at);
+    if (!loc_file || !file || file->kind != TYPE_STRUCT) return false;
+    layout.location_file = loc_file->member_offset;
+    layout.file = (TypeStruct *)file;
+    AstIdentifier *path = tree_member(layout.file, "path"), *text = tree_member(layout.file, "text"), *ns = tree_member(layout.file, "namespace");
+    AstIdentifier *generated = tree_member(layout.file, "generated"), *standard = tree_member(layout.file, "standard");
+    if (!path || !text || !ns || !generated || !standard) return false;
+    layout.file_path      = path->member_offset;
+    layout.file_text      = text->member_offset;
+    layout.file_namespace = ns->member_offset;
+    layout.file_generated = generated->member_offset;
+    layout.file_standard  = standard->member_offset;
     Type *binary_operators = ast_type(typer, "BinaryOperator", at), *unary_operators = ast_type(typer, "UnaryOperator", at);
     if (!binary_operators || binary_operators->kind != TYPE_ENUM || !unary_operators || unary_operators->kind != TYPE_ENUM) return false;
     layout.binary_operators = (TypeEnum *)binary_operators;
@@ -9392,10 +9681,17 @@ static void run_checks_of_function(Typer *typer, AstFunctionDefn *func, Attribut
     B.relocs.count = 0;
     if (B.allocators.items) {
         B.allocators.count = B.node_offsets.count = B.node_asts.count = 0;
+        B.file_asts.count = B.file_nodes.count = B.param_idents.count = B.param_nodes.count = B.callee_defns.count = B.callee_nodes.count = 0;
     } else {
         B.allocators   = da_init(8, sizeof(int));
         B.node_offsets = da_init(8, sizeof(int));
         B.node_asts    = da_init(8, sizeof(Ast *));
+        B.file_asts    = da_init(4, sizeof(AstFile *));
+        B.file_nodes   = da_init(4, sizeof(int));
+        B.param_idents = da_init(8, sizeof(AstIdentifier *));
+        B.param_nodes  = da_init(8, sizeof(int));
+        B.callee_defns = da_init(8, sizeof(AstFunctionDefn *));
+        B.callee_nodes = da_init(8, sizeof(int));
     }
     B.calls      = calls;
     B.call_count = call_count;

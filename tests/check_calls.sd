@@ -47,6 +47,44 @@ Counted :: struct {}
 @Counted
 countedToo :: (n: int) -> int { return n; }
 
+// The function a call calls, without its body: its parameters, their defaults and its attributes. And where the call is
+expectFunction :: (call: *ast.FunctionCall) {
+    function := call.function;
+    if function == null || function.name != "described" { compiler.error(call, "the call calls %", call.callee.text); return; }
+    if function.params.count != 2 || function.params[0].name != "n" || function.params[1].name != "label" {
+        compiler.error(call, "described has % parameters", function.params.count);
+        return;
+    }
+    if function.params[0].default != null || function.params[1].default == null || function.params[1].default.text != "\"x\"" {
+        compiler.error(call, "the defaults of described aren't known");
+    }
+    if function.attributes.count != 1 || function.attributes[0].name != "compiler.CheckCalls" { compiler.error(call, "described has % attributes", function.attributes.count); }
+    file := call.location.file;
+    if file == null || !file.path.endsWith("check_calls.sd") || file.standard || file.generated { compiler.error(call, "the call isn't in check_calls.sd"); }
+    if call.location.start.line != 109 { compiler.error(call, "the call is on line %", call.location.start.line); }
+    arg := call.args[0];
+    if !arg.isKnown || arg.isPlace || arg.parent != call { compiler.error(arg, "% is known and not a place", arg.text); }
+}
+
+@compiler.CheckCalls(expectFunction)
+described :: (n: int, label := "x") -> int { return n; }
+
+// The parameters of the function that is checked, which the names of them in its body are declared by
+expectParameters :: (call: *ast.FunctionCall) {
+    arg := call.args[0];
+    if arg.kind != .identifier { return; }
+    id := arg;
+    declaration := id.declaration;
+    if declaration == null || declaration.kind != .parameter { compiler.error(arg, "% has no declaration", arg.text); return; }
+    param := declaration as *ast.Parameter;
+    if param.name != "m" || !arg.isPlace || arg.isKnown { compiler.error(arg, "% is declared by %", arg.text, param.name); }
+}
+
+@compiler.CheckCalls(expectParameters)
+declared :: (n: int) {}
+
+usesParameter :: (m: int) { declared(m); }
+
 // A function of the program that is like print, checked like print
 @fmt.FormatLike
 note :: (format: string, args: ...any) {}
@@ -68,6 +106,8 @@ main :: () {
     countedToo(6);
     note("% of %", 1, 2);
     assert(attributedFunctions().count == 0);   // The attributes of checks are for compiling, not for the program
+    assert(described(2) == 2);
+    usesParameter(1);
 }
 
 Pair :: struct { a: int; b: int; }
