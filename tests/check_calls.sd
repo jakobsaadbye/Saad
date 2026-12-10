@@ -59,9 +59,16 @@ expectFunction :: (call: *ast.FunctionCall) {
         compiler.error(call, "the defaults of described aren't known");
     }
     if function.attributes.count != 1 || function.attributes[0].name != "compiler.CheckCalls" { compiler.error(call, "described has % attributes", function.attributes.count); }
+    declared := function.params[0].declared;   // The types as they are written, with their Type
+    if declared == null || declared.text != "int" || declared.type != typeInfo<int>() || function.params[1].declared != null {
+        compiler.error(call, "the types of the parameters of described aren't known");
+    }
+    if function.results.count != 1 || function.results[0].text != "int" || function.results[0].location.start.line != 77 {
+        compiler.error(call, "the result of described isn't known");
+    }
     file := call.location.file;
     if file == null || !file.path.endsWith("check_calls.sd") || file.standard || file.generated { compiler.error(call, "the call isn't in check_calls.sd"); }
-    if call.location.start.line != 109 { compiler.error(call, "the call is on line %", call.location.start.line); }
+    if call.location.start.line != 116 { compiler.error(call, "the call is on line %", call.location.start.line); }
     arg := call.args[0];
     if !arg.isKnown || arg.isPlace || arg.parent != call { compiler.error(arg, "% is known and not a place", arg.text); }
 }

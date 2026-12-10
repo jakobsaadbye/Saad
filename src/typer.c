@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include "const_expr.c"
 #include "index.h"
 #include "lib/string_builder.h"
@@ -7798,21 +7799,21 @@ enum {
     TK_IDENTIFIER, TK_INT, TK_FLOAT, TK_STRING, TK_CHAR, TK_BOOL, TK_NULL, TK_ENUM_VALUE, TK_BINARY, TK_UNARY, TK_MEMBER,
     TK_INDEX, TK_CALL, TK_CAST, TK_RANGE, TK_IF_EXPR, TK_SWITCH_EXPR, TK_FUNCTION, TK_STRUCT_LITERAL, TK_ARRAY_LITERAL,
     TK_MAP_LITERAL, TK_SIZEOF, TK_TYPE_VALUE, TK_DEFAULT, TK_EVAL, TK_INSERT, TK_VALUE, TK_EXPR, TK_BLOCK, TK_STATEMENT,
-    TK_SWITCH_ARM, TK_PARAMETER, TK_TYPE_PARAMETER, TK_ATTRIBUTE, TK_COUNT
+    TK_SWITCH_ARM, TK_PARAMETER, TK_TYPE_PARAMETER, TK_ATTRIBUTE, TK_TYPE_EXPR, TK_COUNT
 };
 
 static const char *tree_kind_names[TK_COUNT] = {
     "identifier", "int", "float", "string", "char", "bool", "null", "enumValue", "binary", "unary", "member",
     "index", "call", "cast", "range", "ifExpr", "switchExpr", "function", "structLiteral", "arrayLiteral",
     "mapLiteral", "sizeof", "typeValue", "default", "eval", "insertExpr", "value", "otherExpr", "block", "otherStatement",
-    "switchArm", "parameter", "typeParameter", "attribute",
+    "switchArm", "parameter", "typeParameter", "attribute", "typeExpr",
 };
 
 static const char *tree_struct_names[TK_COUNT] = {
     "Identifier", "IntLiteral", "FloatLiteral", "StringLiteral", "CharLiteral", "BoolLiteral", "Literal", "EnumLiteral",
     "BinaryExpr", "UnaryExpr", "MemberExpr", "IndexExpr", "FunctionCall", "CastExpr", "RangeExpr", "IfExpr", "SwitchExpr",
     "Function", "StructLiteral", "ArrayLiteral", "MapLiteral", "SizeofExpr", "TypeValue", "DefaultExpr", "EvalExpr",
-    "InsertExpr", "Value", "Expr", "Block", "OtherStatement", "SwitchArm", "Parameter", "TypeParameter", "Attribute",
+    "InsertExpr", "Value", "Expr", "Block", "OtherStatement", "SwitchArm", "Parameter", "TypeParameter", "Attribute", "TypeExpr",
 };
 
 static AstExpr *tree_float(Typer *typer, double value, Ast *at) {
@@ -7833,6 +7834,200 @@ static int integer_base(AstExpr *expr) {
     if (length > 2 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B')) return 2;
     if (length > 2 && text[0] == '0' && (text[1] == 'o' || text[1] == 'O')) return 8;
     return 10;
+}
+
+// A type as it is written: the type, and where it is written in its file. A type that isn't found in the file has no
+// file, and its text is its name, e.g of a type that was inferred
+typedef struct WrittenType { Type *type; AstFile *file; Pos start, end; } WrittenType;
+
+// The position of the index of the text, from a position before it
+static Pos pos_after(AstFile *file, Pos from, int to) {
+    Pos at = from;
+    for (int i = from.input_idx; i < to && file->text[i]; i++) {
+        if (file->text[i] == '\n') { at.line++; at.col = 1; } else at.col++;
+    }
+    at.input_idx = to;
+    return at;
+}
+
+// The type, written from start up to end in the file, without the spaces around it. ref is a position before start
+static WrittenType written_at(Type *type, AstFile *file, Pos ref, int start, int end) {
+    WrittenType written = { type, NULL, {0}, {0} };
+    if (!file || !file->text || start < ref.input_idx || end <= start) return written;
+    while (start < end && isspace((unsigned char)file->text[start])) start++;
+    while (end > start && isspace((unsigned char)file->text[end - 1])) end--;
+    if (end <= start) return written;
+    written.file  = file;
+    written.start = pos_after(file, ref, start);
+    written.end   = pos_after(file, written.start, end);
+    return written;
+}
+
+// The index of the bracket that closes the one at open, e.g the ) of (, or -1
+static int closing_bracket(const char *text, int open, int end) {
+    int depth = 0;
+    for (int i = open; i < end && text[i]; i++) {
+        char c = text[i];
+        if (c == '"' || c == '\'') {   // A string or a char, whose brackets don't count
+            for (i++; i < end && text[i] && text[i] != c; i++) if (text[i] == '\\') i++;
+            continue;
+        }
+        if (c == '(' || c == '[' || c == '{' || c == '<') depth++;
+        else if (c == ')' || c == ']' || c == '}' || (c == '>' && text[i - 1] != '-')) { if (--depth == 0) return i; }
+    }
+    return -1;
+}
+
+// The types of a list as they are written, e.g (int, string) of -> (int, string) or <f64, int> of max<f64, int>: count
+// of them, split at the commas that are in no brackets. Each has no file when the text isn't count types
+static void written_list(WrittenType *out, Type **types, int count, AstFile *file, Pos ref, int start, int end) {
+    for (int i = 0; i < count; i++) out[i] = (WrittenType){ types[i], NULL, {0}, {0} };
+    if (!file || !file->text || count == 0) return;
+    const char *text = file->text;
+    while (start < end && isspace((unsigned char)text[start])) start++;
+    while (end > start && isspace((unsigned char)text[end - 1])) end--;
+    if (end > start && (text[start] == '(' || text[start] == '<') && closing_bracket(text, start, end) == end - 1) { start++; end--; }
+    int pieces = 0, piece_start = start, depth = 0;
+    for (int i = start; i <= end; i++) {
+        char c = i < end ? text[i] : ',';
+        if (c == '(' || c == '[' || c == '{' || c == '<') depth++;
+        else if (c == ')' || c == ']' || c == '}' || (c == '>' && text[i - 1] != '-')) depth--;
+        else if (c == ',' && depth == 0) {
+            if (pieces < count) out[pieces] = written_at(types[pieces], file, ref, piece_start, i);
+            pieces++;
+            piece_start = i + 1;
+        }
+    }
+    if (pieces != count) for (int i = 0; i < count; i++) out[i].file = NULL;
+}
+
+static bool is_word_at(const char *text, int at, const char *word) {
+    int length = strlen(word);
+    bool before = at == 0 || !(isalnum((unsigned char)text[at - 1]) || text[at - 1] == '_');
+    bool after  = !(isalnum((unsigned char)text[at + length]) || text[at + length] == '_');
+    return before && after && strncmp(text + at, word, length) == 0;
+}
+
+// The type of a cast, e.g f64 of x as f64
+static WrittenType written_cast_type(AstCast *cast) {
+    AstFile *file = cast->head.head.file;
+    WrittenType none = { cast->cast_to, NULL, {0}, {0} };
+    if (!file || !file->text || !cast->expr || cast->head.head.flags & AST_FLAG_COMPILER_GENERATED) return none;
+    int end = cast->head.head.end.input_idx;
+    for (int i = cast->expr->head.end.input_idx; i + 2 < end; i++) {
+        if (is_word_at(file->text, i, "as")) return written_at(cast->cast_to, file, cast->head.head.start, i + 2, end);
+    }
+    return none;
+}
+
+// The type a struct literal is written with, e.g Point of Point{1, 2}
+static WrittenType written_literal_type(AstStructLiteral *literal) {
+    AstFile *file = literal->head.head.file;
+    WrittenType none = { literal->explicit_type, NULL, {0}, {0} };
+    if (!file || !file->text) return none;
+    int start = literal->head.head.start.input_idx, end = literal->head.head.end.input_idx;
+    for (int i = start; i < end; i++) if (file->text[i] == '{') return written_at(literal->explicit_type, file, literal->head.head.start, start, i);
+    return none;
+}
+
+// The type in the parens of sizeof(T), or the whole of a type value, e.g User of t := User
+static WrittenType written_type_of(AstExpr *expr, Type *type) {
+    AstFile *file = expr->head.file;
+    WrittenType none = { type, NULL, {0}, {0} };
+    if (!file || !file->text) return none;
+    int start = expr->head.start.input_idx, end = expr->head.end.input_idx;
+    if (expr->head.kind == AST_SIZEOF) {
+        for (int i = start; i < end; i++) {
+            if (file->text[i] != '(') continue;
+            int close = closing_bracket(file->text, i, end + 1);
+            return close < 0 ? none : written_at(type, file, expr->head.start, i + 1, close);
+        }
+        return none;
+    }
+    return written_at(type, file, expr->head.start, start, end);
+}
+
+// The type of a parameter, e.g int of n: int or n: int = 0, after its ':'. None for one of the type of its default, e.g
+// format := ""
+static WrittenType written_parameter_type(AstIdentifier *param) {
+    WrittenType none = { param->type, NULL, {0}, {0} };
+    AstDeclaration *decl = param->decl;
+    AstFile *file = decl ? decl->head.file : NULL;
+    if (!file || !file->text) return none;
+    const char *text = file->text;
+    int start = decl->head.start.input_idx, end = decl->head.end.input_idx;
+    int colon = -1, depth = 0;
+    for (int i = start; i < end; i++) {
+        if (text[i] == ':' && depth == 0) { colon = i; break; }
+        if (text[i] == '(') depth++; else if (text[i] == ')') depth--;
+    }
+    if (colon < 0) return none;
+    int type_start = colon + 1;
+    while (type_start < end && isspace((unsigned char)text[type_start])) type_start++;
+    if (type_start >= end || text[type_start] == '=' || text[type_start] == ':') return none;
+    int type_end = end;
+    depth = 0;
+    for (int i = type_start; i < end; i++) {
+        char c = text[i];
+        if (c == '(' || c == '[' || c == '{' || c == '<') depth++;
+        else if (c == ')' || c == ']' || c == '}' || (c == '>' && text[i - 1] != '-')) depth--;
+        else if (c == '=' && depth == 0 && text[i + 1] != '=' && text[i + 1] != '>') { type_end = i; break; }
+    }
+    return written_at(param->type, file, decl->head.start, type_start, type_end);
+}
+
+// The results of a function as they are written, e.g int and string of -> (int, string)
+static void written_results(AstFunctionDefn *func, WrittenType *out, int count) {
+    AstFile *file = func->head.head.file;
+    Type **types = (Type **)func->return_types.items;
+    written_list(out, types, count, NULL, func->head.head.start, 0, 0);
+    if (!file || !file->text || func->paren_start_token.type != '(') return;
+    int open = func->paren_start_token.start.input_idx;
+    int end  = func->body ? func->body->head.start.input_idx : func->head.head.end.input_idx;
+    int close = closing_bracket(file->text, open, end);
+    if (close < 0) return;
+    for (int i = close + 1; i + 1 < end; i++) {
+        if (isspace((unsigned char)file->text[i])) continue;
+        if (file->text[i] == '-' && file->text[i + 1] == '>') written_list(out, types, count, file, func->paren_start_token.start, i + 2, end);
+        return;
+    }
+}
+
+// The type arguments of a call as they are written, e.g f64 of max<f64>(a, b)
+static void written_type_args(AstFunctionCall *call, WrittenType *out, int count) {
+    AstFile *file = call->head.head.file;
+    Type **types = (Type **)call->type_args.items;
+    written_list(out, types, count, NULL, call->head.head.start, 0, 0);
+    if (!file || !file->text || !call->expression || call->paren_start_token.type != '(') return;
+    int start = call->expression->head.end.input_idx, end = call->paren_start_token.start.input_idx;
+    if (start >= end) return;
+    written_list(out, types, count, file, call->expression->head.start, start, end);
+}
+
+// The type a method is a method of, e.g *Point of method (p: *Point), the type of its first parameter
+static WrittenType written_receiver_type(AstFunctionDefn *func) {
+    AstIdentifier *self = ((AstIdentifier **)func->parameters.items)[0];
+    WrittenType written = written_parameter_type(self);
+    written.type = self->type;
+    return written;
+}
+
+// A type that has a *Type of the program: not one only the compiler has, e.g the ast.Code of a parameter
+static bool is_type_of_program(Type *type) {
+    if (!type || is_untyped_type(type)) return false;
+    if (type->kind == TYPE_TUPLE || type->kind == TYPE_CODE || type->kind == TYPE_NAME || type->kind == TYPE_VOID || type->kind == TYPE_FUNCTION) return false;
+    // A fixed array of a literal, e.g [1, 2, 3], has no capacity to check again
+    return !(type->kind == TYPE_ARRAY && ((TypeArray *)type)->array_kind == ARRAY_FIXED && ((TypeArray *)type)->capacity_expr == NULL);
+}
+
+// The text of a written type: from its file, or else its name
+static char *written_text(WrittenType written) {
+    if (!written.file) return written.type ? (char *)type_to_str(written.type) : "";
+    int length = written.end.input_idx - written.start.input_idx;
+    char *text = malloc(length + 1);
+    memcpy(text, written.file->text + written.start.input_idx, length);
+    text[length] = 0;
+    return text;
 }
 
 // Its value is known while compiling, e.g 2 * 3, sizeof(int) or a constant
@@ -7912,6 +8107,26 @@ static AstExpr *code_file_of(Typer *typer, AstFile *file, Ast *at) {
     return code_call(typer, "astFile", args, 4, at);
 }
 
+// The *ast.TypeExpr of a written type: its text, its Type and where it is
+static AstExpr *code_type_expr(Typer *typer, WrittenType written, Ast *at) {
+    AstExpr *text = tree_string(typer, written_text(written), at);
+    AstExpr *node = code_call(typer, "astTypeExpr", &text, 1, at);
+    if (node && is_type_of_program(written.type)) {
+        node = code_call(typer, "astTypeTyped", &node, 1, at);
+        if (!node) return NULL;
+        da_append(&((AstFunctionCall *)node)->type_args, written.type);
+    }
+    if (node && written.file) {
+        AstExpr *file = code_file_of(typer, written.file, at);
+        if (!file) return NULL;
+        Pos start = written.start, end = written.end;
+        AstExpr *where[8] = { node, file, tree_integer(typer, start.line, at), tree_integer(typer, start.col, at), tree_integer(typer, start.input_idx, at),
+                              tree_integer(typer, end.line, at), tree_integer(typer, end.col, at), tree_integer(typer, end.input_idx, at) };
+        node = code_call(typer, "astTypeAt", where, 8, at);
+    }
+    return node;
+}
+
 // The *ast.Function of the function a call calls, without its body: its name, parameters, type parameters and attributes.
 // The defaults of its parameters are left out of the functions that they call, so it ends
 static AstExpr *code_function_header(Typer *typer, AstFunctionDefn *func, Ast *at) {
@@ -7938,9 +8153,28 @@ static AstExpr *code_function_header(Typer *typer, AstFunctionDefn *func, Ast *a
             if (!value) return NULL;
         }
         bool variadic = func->is_variadic && i == func->variadic_parameter_index;
-        AstExpr *add[6] = { node, tree_string(typer, param->name, at), tree_string(typer, param->name, at), value ? value : tree_null(typer, at),
+        WrittenType written = written_parameter_type(param);
+        AstExpr *declared = written.file ? code_type_expr(typer, written, at) : tree_null(typer, at);
+        if (!declared) return NULL;
+        AstExpr *add[7] = { node, tree_string(typer, param->name, at), tree_string(typer, param->name, at), declared, value ? value : tree_null(typer, at),
                             tree_bool(typer, variadic, at), tree_bool(typer, param->type && param->type->kind == TYPE_CODE, at) };
-        node = code_call(typer, "astParameter", add, 6, at);
+        node = code_call(typer, "astParameter", add, 7, at);
+    }
+    int result_count = func->return_types.count;
+    WrittenType *results = result_count > 0 ? malloc(result_count * sizeof(WrittenType)) : NULL;
+    if (results) written_results(func, results, result_count);
+    for (int i = 0; node && i < result_count; i++) {
+        AstExpr *result = code_type_expr(typer, results[i], at);
+        if (!result) { free(results); return NULL; }
+        AstExpr *add[2] = { node, result };
+        node = code_call(typer, "astResult", add, 2, at);
+    }
+    free(results);
+    if (node && declared->is_method && func->parameters.count > 0) {
+        AstExpr *receiver = code_type_expr(typer, written_receiver_type(func), at);
+        if (!receiver) return NULL;
+        AstExpr *add[2] = { node, receiver };
+        node = code_call(typer, "astReceiverType", add, 2, at);
     }
     DynamicArray *attributes = declared->identifier ? &declared->identifier->attributes : NULL;
     for (int i = 0; node && attributes && i < attributes->count; i++) {
@@ -8016,6 +8250,16 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
             AstExpr *add[4] = { node, arg, tree_string(typer, code_argument_name(call, written), at), tree_bool(typer, written->ident != NULL, at) };
             node = code_call(typer, "astArgument", add, 4, at);
         }
+        int type_arg_count = call->type_args.count;   // As written, e.g f64 of max<f64>(a, b)
+        WrittenType *type_args = type_arg_count > 0 ? malloc(type_arg_count * sizeof(WrittenType)) : NULL;
+        if (type_args) written_type_args(call, type_args, type_arg_count);
+        for (int i = 0; node && i < type_arg_count; i++) {
+            AstExpr *type_arg = code_type_expr(typer, type_args[i], at);
+            if (!type_arg) { free(type_args); return NULL; }
+            AstExpr *add[2] = { node, type_arg };
+            node = code_call(typer, "astTypeArgument", add, 2, at);
+        }
+        free(type_args);
         // The function it calls, without its body
         if (node && call->func_defn && !call->is_lambda_call && !call->func_defn->is_lambda) {
             AstExpr *function = code_function_header(typer, call->func_defn, at);
@@ -8028,7 +8272,9 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
     case TK_CAST: {
         AstCast *cast = (AstCast *)expr;
         PART(value, cast->expr);
-        CALL("astCast", text, value, tree_bool(typer, cast->with_ok, at));
+        AstExpr *to = code_type_expr(typer, written_cast_type(cast), at);
+        if (!to) return NULL;
+        CALL("astCast", text, value, tree_bool(typer, cast->with_ok, at), to);
         break;
     }
     case TK_RANGE: {
@@ -8067,7 +8313,9 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         break;
     case TK_STRUCT_LITERAL: {
         AstStructLiteral *literal = (AstStructLiteral *)expr;
-        CALL("astStructLiteral", text);
+        AstExpr *written = literal->explicit_type ? code_type_expr(typer, written_literal_type(literal), at) : tree_null(typer, at);
+        if (!written) return NULL;
+        CALL("astStructLiteral", text, written);
         for (int i = 0; node && i < literal->initializers.count; i++) {
             AstStructInitializer *init = ((AstStructInitializer **)literal->initializers.items)[i];
             char *name = init->designator ? init->designator->name : init->member ? init->member->name : "";
@@ -8089,8 +8337,18 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
         }
         break;
     }
-    case TK_SIZEOF:     CALL("astSizeof", text); break;
-    case TK_TYPE_VALUE: CALL("astTypeValue", text); break;
+    case TK_SIZEOF: {
+        AstExpr *of = code_type_expr(typer, written_type_of(expr, ((AstSizeof *)expr)->type), at);
+        if (!of) return NULL;
+        CALL("astSizeof", text, of);
+        break;
+    }
+    case TK_TYPE_VALUE: {
+        AstExpr *of = code_type_expr(typer, written_type_of(expr, ((AstTypeValue *)expr)->type), at);
+        if (!of) return NULL;
+        CALL("astTypeValue", text, of);
+        break;
+    }
     case TK_DEFAULT:    CALL("astDefault", text); break;
     case TK_EVAL: {
         PART(value, eval_value((AstRun *)expr));
@@ -8124,9 +8382,7 @@ static AstExpr *code_node_of(Typer *typer, AstExpr *expr, Ast *at) {
     if (node == NULL) return NULL;
 
     Type *type = expr->type;
-    // A fixed array of a literal, e.g [1, 2, 3], has no capacity to check again
-    bool inferred_array = type && type->kind == TYPE_ARRAY && ((TypeArray *)type)->array_kind == ARRAY_FIXED && ((TypeArray *)type)->capacity_expr == NULL;
-    if (type && !inferred_array && type->kind != TYPE_TUPLE && type->kind != TYPE_VOID && type->kind != TYPE_FUNCTION && type->kind != TYPE_CODE && type->kind != TYPE_NAME && !is_untyped_type(type)) {
+    if (is_type_of_program(type)) {
         node = code_call(typer, "astTyped", &node, 1, at);
         if (!node) return NULL;
         da_append(&((AstFunctionCall *)node)->type_args, type);
@@ -8923,7 +9179,8 @@ typedef enum TreeMember {
     TM_BASE, TM_OBJECT, TM_INDEX, TM_OPTIONAL, TM_NAMED, TM_IS_METHOD_CALL, TM_THROWS, TM_WITH_OK, TM_START, TM_END,
     TM_INCLUSIVE, TM_CONDITION, TM_THEN, TM_ELSE, TM_SUBJECT, TM_ARMS, TM_VALUES, TM_IS_ELSE, TM_IS_EXHAUSTIVE, TM_ELEMENTS,
     TM_KEYS, TM_CODE, TM_INSERTED, TM_IS_SHORT, TM_PARENT, TM_LOCATION, TM_GENERATED, TM_IS_KNOWN, TM_IS_PLACE, TM_DECLARATION,
-    TM_FUNCTION, TM_PARAMS, TM_TYPE_PARAMS, TM_CAPTURES, TM_DEFAULT, TM_IS_VARIADIC, TM_IS_CODE, TM_IS_METHOD, TM_IS_EXTERN, TM_COUNT
+    TM_FUNCTION, TM_PARAMS, TM_TYPE_PARAMS, TM_CAPTURES, TM_DEFAULT, TM_IS_VARIADIC, TM_IS_CODE, TM_IS_METHOD, TM_IS_EXTERN,
+    TM_TO, TM_WRITTEN, TM_OF, TM_TYPE_ARGS, TM_RESULTS, TM_RECEIVER_TYPE, TM_DECLARED, TM_COUNT
 } TreeMember;
 
 static const char *tree_member_names[TM_COUNT] = {
@@ -8933,6 +9190,7 @@ static const char *tree_member_names[TM_COUNT] = {
     "inclusive", "condition", "then", "else", "subject", "arms", "values", "isElse", "isExhaustive", "elements",
     "keys", "code", "inserted", "isShort", "parent", "location", "generated", "isKnown", "isPlace", "declaration",
     "function", "params", "typeParams", "captures", "default", "isVariadic", "isCode", "isMethod", "isExtern",
+    "to", "written", "of", "typeArgs", "results", "receiverType", "declared",
 };
 
 // What a tree is made of, found once: the types of std/prelude/ast.sd, the values of AstKind, where the members of each
@@ -9178,6 +9436,39 @@ static int baker_new_node(TreeBaker *B, Ast *ast, int kind, const char *text, in
     return node;
 }
 
+// The TypeExpr of a written type: its text, its Type and where it is: its offset
+static int baker_type_expr(TreeBaker *B, WrittenType written) {
+    Ast *where = ast_allocate(B->typer->parser, sizeof(Ast));   // Kept, for the reports at the node
+    where->kind  = AST_TYPE;
+    where->file  = written.file;
+    where->start = written.start;
+    where->end   = written.end;
+    char *text = written_text(written);
+    int node = baker_new_node(B, where, TK_TYPE_EXPR, text, strlen(text));
+    if (is_type_of_program(written.type) && tree_layout.offsets[TK_TYPE_EXPR][TM_TYPE] >= 0) {
+        baker_reloc(B, node + tree_layout.offsets[TK_TYPE_EXPR][TM_TYPE], -1, IR_SOURCE_TYPE_INFO, written.type);
+    }
+    return node;
+}
+
+// The TypeExpr of a written type as the member of a node
+static void baker_type_part(TreeBaker *B, int node, int kind, TreeMember member, WrittenType written) {
+    int part = baker_type_expr(B, written);
+    baker_set_node(B, node, kind, member, part);
+    baker_set_parent(B, part, node);
+}
+
+// The TypeExprs of written types as the list of the member of a node
+static void baker_type_list(TreeBaker *B, int node, int kind, TreeMember member, WrittenType *written, int count) {
+    int elements = count > 0 ? baker_list_elements(B, count * 8) : -1;
+    for (int i = 0; i < count; i++) {
+        int part = baker_type_expr(B, written[i]);
+        baker_reloc(B, elements + i * 8, part, IR_SOURCE_NONE, NULL);
+        baker_set_parent(B, part, node);
+    }
+    baker_list(B, node, kind, member, elements, count);
+}
+
 // The parts of a Function that aren't its body: its parameters (each a Parameter, which the names of it in the body are
 // declared by), names of the parameters, type parameters, captures and attributes. The defaults of the parameters of a
 // function that a call calls are left out of the functions that they call, so it ends (with_defaults)
@@ -9202,12 +9493,23 @@ static void baker_function_parts(TreeBaker *B, int node, AstFunctionDefn *func, 
         baker_set_int(B, param, TK_PARAMETER, TM_IS_CODE, ident->type && ident->type->kind == TYPE_CODE);
         AstExpr *fallback = parameter_default(ident);
         if (with_defaults && fallback && fallback->type) baker_part(B, param, TK_PARAMETER, TM_DEFAULT, fallback, depth);
+        WrittenType written = written_parameter_type(ident);
+        if (written.file) baker_type_part(B, param, TK_PARAMETER, TM_DECLARED, written);
         baker_reloc(B, params + i * 8, param, IR_SOURCE_NONE, NULL);
         da_append(&B->param_idents, ident);
         da_append(&B->param_nodes, param);
     }
     baker_list(B, node, TK_FUNCTION, TM_PARAM_NAMES, names, count);
     baker_list(B, node, TK_FUNCTION, TM_PARAMS, params, count);
+    if (declared->is_method && count > 0) baker_type_part(B, node, TK_FUNCTION, TM_RECEIVER_TYPE, written_receiver_type(func));
+
+    int result_count = func->return_types.count;
+    if (result_count > 0) {
+        WrittenType *results = malloc(result_count * sizeof(WrittenType));
+        written_results(func, results, result_count);
+        baker_type_list(B, node, TK_FUNCTION, TM_RESULTS, results, result_count);
+        free(results);
+    }
 
     count = declared->type_params.count;
     int type_params = count > 0 ? baker_list_elements(B, count * 8) : -1;
@@ -9393,6 +9695,12 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
         baker_list(B, node, kind, TM_ARGS, args, count);
         baker_list(B, node, kind, TM_NAMES, names, count);
         baker_list(B, node, kind, TM_NAMED, named, count);
+        if (call->type_args.count > 0) {   // As written, e.g f64 of max<f64>(a, b)
+            WrittenType *type_args = malloc(call->type_args.count * sizeof(WrittenType));
+            written_type_args(call, type_args, call->type_args.count);
+            baker_type_list(B, node, kind, TM_TYPE_ARGS, type_args, call->type_args.count);
+            free(type_args);
+        }
         if (call->func_defn && !call->is_lambda_call && !call->func_defn->is_lambda) {   // The function it calls, without its body
             baker_set_node(B, node, kind, TM_FUNCTION, baker_callee(B, call->func_defn, depth));
         }
@@ -9411,6 +9719,7 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
     }
     case TK_CAST:
         baker_part(B, node, kind, TM_VALUE, ((AstCast *)expr)->expr, depth);
+        baker_type_part(B, node, kind, TM_TO, written_cast_type((AstCast *)expr));
         baker_set_int(B, node, kind, TM_WITH_OK, ((AstCast *)expr)->with_ok);
         break;
     case TK_RANGE:
@@ -9461,6 +9770,7 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
     }
     case TK_STRUCT_LITERAL: {
         AstStructLiteral *literal = (AstStructLiteral *)expr;
+        if (literal->explicit_type) baker_type_part(B, node, kind, TM_WRITTEN, written_literal_type(literal));
         int count  = literal->initializers.count;
         int names  = count > 0 ? baker_list_elements(B, count * 16) : -1;
         int values = count > 0 ? baker_list_elements(B, count * 8) : -1;
@@ -9483,6 +9793,8 @@ static int baker_node(TreeBaker *B, AstExpr *expr, int depth, bool in_spread) {
         baker_parts(B, node, kind, TM_VALUES, (AstExpr **)((AstArrayLiteral *)expr)->expressions.items, ((AstArrayLiteral *)expr)->expressions.count, depth);
         break;
     case TK_EVAL: baker_part(B, node, kind, TM_VALUE, eval_value((AstRun *)expr), depth); break;
+    case TK_SIZEOF:     baker_type_part(B, node, kind, TM_OF, written_type_of(expr, ((AstSizeof *)expr)->type)); break;
+    case TK_TYPE_VALUE: baker_type_part(B, node, kind, TM_OF, written_type_of(expr, ((AstTypeValue *)expr)->type)); break;
     case TK_INSERT:
         baker_part(B, node, kind, TM_CODE, ((AstInsert *)expr)->text, depth);
         baker_part(B, node, kind, TM_INSERTED, ((AstInsert *)expr)->head.replacement, depth);

@@ -212,11 +212,22 @@ signatureOf :: (call: ast.FunctionCall) -> string {
     text := function.name;
     for param in function.params {
         text = fmt.sprint("% %", text, param.name);
+        if param.declared != null { text = fmt.sprint("%: %", text, param.declared.text); }
         if param.default != null { text = fmt.sprint("%=%", text, param.default.text); }
         if param.isVariadic { text = fmt.sprint("%...", text); }
     }
+    for result in function.results { text = fmt.sprint("% -> % (%)", text, result.text, result.type.name); }
     return text;
 }
+
+// The types of a call as they are written: its type arguments, e.g f64 of largest<f64>(a, b)
+typeArgsOf :: (call: ast.FunctionCall) -> string {
+    text := "";
+    for t in call.typeArgs { text = fmt.sprint("%% at %", text, t.text, t.location.start.column); }
+    return text;
+}
+
+largest :: <T>(a: T, b: T) -> T { if a > b { return a; } return b; }
 
 // The parameters of a lambda, which its names of them are declared by, and the locals it captures
 lambdaParts :: (c: ast.Expr<(Person) -> bool>) -> string {
@@ -250,7 +261,9 @@ detailsOf :: (c: ast.Code) -> string {
         case .bool   { b := node; return fmt.sprint("bool %", b.value); }
         case .member { m := node; return fmt.sprint("member % of % optional %, parent %", m.name, m.object.text, m.optional, m.object.parent == node); }
         case .index  { i := node; return fmt.sprint("index % of %", i.index.text, i.object.text); }
-        case .cast   { k := node; return fmt.sprint("cast % withOk %", k.value.text, k.withOk); }
+        case .cast   { k := node; return fmt.sprint("cast % withOk % to % (%)", k.value.text, k.withOk, k.to.text, k.to.type == typeInfo<f64>()); }
+        case .structLiteral { l := node; return fmt.sprint("literal of % (%)", l.written.text, l.written.type.name); }
+        case .sizeof { z := node; return fmt.sprint("sizeof % (%)", z.of.text, z.of.type.size); }
         case .ifExpr { e := node; return fmt.sprint("if % then % else %", e.condition.text, e.then.text, e.else.text); }
         case .call   { k := node; return fmt.sprint("call % named %", k.callee.text, k.named[0]); }
         else         { return fmt.sprint("% %", node.text, location); }
@@ -305,7 +318,8 @@ main :: () {
     assert(factsOf(2 * 3) == "true known true place false generated false");
     assert(factsOf(xs[0]) == "true known false place true generated false");
     assert(factsOf(n + 1) == "true known false place false generated false");
-    assert(signatureOf(sumOf(1)) == "sumOf n extra... scale=2");
+    assert(signatureOf(sumOf(1)) == "sumOf n: int extra: ...int... scale=2 -> int (int)");
+    assert(typeArgsOf(largest<f64>(1.0, 2.0)) == "f64 at 31");
     bound := 3;
     assert(lambdaParts(p => p.age > bound) == "1 params, declared true, captures 1");
     assert(detailsOf(0xFF) == "int 255 base 16 @22:26-true");
@@ -315,7 +329,9 @@ main :: () {
     assert(detailsOf(true) == "bool true");
     assert(detailsOf(c.n) == "member n of c optional false, parent true");
     assert(detailsOf(xs[n]) == "index n of xs");
-    assert(detailsOf(n as f64) == "cast n withOk false");
+    assert(detailsOf(n as f64) == "cast n withOk false to f64 (true)");
+    assert(detailsOf(Counter{n: 1}) == "literal of Counter (Counter)");
+    assert(detailsOf(sizeof(Counter)) == "sizeof Counter (4)");
     assert(detailsOf(if hit then 1 else 2) == "if hit then 1 else 2");
     assert(detailsOf(fmt.sprint("%", n)) == "call fmt.sprint named false");
     minAge := 18;
