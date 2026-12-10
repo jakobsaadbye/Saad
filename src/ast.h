@@ -428,6 +428,9 @@ typedef struct AstEnum {
     DynamicArray   groups;         // of *AstEnumerator with is_group, in the order they are written
     AstBlock      *scope;          // Where it is declared: the names of its subtypes are found there
     bool           has_subtypes;   // A value or a group has a subtype: x.kind == .v narrows x
+    Type          *base;           // 'enum: Node': the struct it is the kind of (a TypeStruct once checked), or null
+    struct AstIdentifier *kind_member;  // The member of the base that has the enum, e.g kind of Node. Set when checked
+    bool           base_checked;   // The base and the subtypes were checked (with errors or not)
     bool           failed;         // Its check had errors, which are reported once
 } AstEnum;
 

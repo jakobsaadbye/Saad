@@ -1,6 +1,6 @@
 // expect-error: Name must embed Expr first to be the subtype of '.name'
 
-NodeKind :: enum { expr: Expr { name: Name }, comment }
+NodeKind :: enum: Node { expr: Expr { name: Name }, comment }
 
 Node :: struct { kind: NodeKind; }
 Expr :: struct { @embed head: Node; }

@@ -1,0 +1,7 @@
+// expect-error: Node has no member of type NodeKind, which would be its kind
+
+NodeKind :: enum: Node { name: Name, comment }
+Node :: struct { text: string; }
+Name :: struct { @embed head: Node; }
+
+main :: () { k := NodeKind.comment; }

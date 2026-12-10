@@ -1,0 +1,7 @@
+// expect-error: Node has two members of type NodeKind, and the one that is its kind isn't known
+
+NodeKind :: enum: Node { name: Name, comment }
+Node :: struct { kind: NodeKind; previous: NodeKind; }
+Name :: struct { @embed head: Node; }
+
+main :: () { k := NodeKind.comment; }

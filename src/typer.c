@@ -167,6 +167,7 @@ static AstExpr *tree_null(Typer *typer, Ast *at);
 static AstExpr *kind_holder_variable(AstExpr *left);
 static bool in_enum_group(AstEnumerator *etor, AstEnumerator *group);
 static bool check_enum_groups(Typer *typer, AstEnum *ast_enum);
+static bool check_kind_enum(Typer *typer, AstEnum *ast_enum);
 static Type *pointer_to(Typer *typer, Type *type);
 static void push_narrowings(Typer *typer, AstExpr *condition, bool when_true);
 static AstEnumerator *find_enum_group(AstEnum *enum_defn, char *name);
@@ -509,6 +510,16 @@ bool check_file(Typer *typer, AstFile *ast_file) {
         Ast *stmt = ((Ast **)(ast_file->statements.items))[i];
         if (stmt->kind == AST_IMPORT) continue; // Done above
         if (!check_statement_and_recover(typer, stmt)) all_ok = false;
+    }
+
+    // The bases and the subtypes of the kind enums, 'NodeKind :: enum: Node', also when no kind narrows
+    for (int i = 0; i < ast_file->statements.count; i++) {
+        Ast *stmt = ((Ast **)(ast_file->statements.items))[i];
+        if (stmt->kind != AST_ENUM || !((AstEnum *)stmt)->base || ((AstEnum *)stmt)->base_checked) continue;
+        if (!(stmt->flags & AST_FLAG_IS_TYPE_CHECKED)) continue;   // Its errors are reported
+        Typer current_state = *typer;
+        if (!check_kind_enum(typer, (AstEnum *)stmt)) all_ok = false;
+        typer_restore_state(typer, current_state);
     }
 
     ast_file->check_state = 2;
@@ -10481,6 +10492,12 @@ Type *check_enum_values(Typer *typer, AstEnum *ast_enum) {
     enum_defn->max_value = max_value;
 
     if (!check_enum_groups(typer, ast_enum)) return NULL;
+    if (ast_enum->has_subtypes && !ast_enum->base) {
+        char *name = ast_enum->identifier ? ast_enum->identifier->name : "Kind";
+        report_error_ast(typer->parser, LABEL_ERROR, ast_enum->identifier ? (Ast *)ast_enum->identifier : (Ast *)ast_enum, "An enum with subtypes is the kind of a struct, which it names");
+        report_error_ast(typer->parser, LABEL_HINT, NULL, "e.g %s :: enum: Node { ... }, with a member 'kind: %s' in Node", name, name);
+        return NULL;
+    }
 
     ast_enum->head.flags |= AST_FLAG_IS_TYPE_CHECKED;
 
@@ -14088,8 +14105,8 @@ static bool in_enum_group(AstEnumerator *etor, AstEnumerator *group) {
 }
 
 // What x is when x.kind is the value (or in the group): its own subtype, or that of the nearest group it is in. Each
-// subtype on the way must embed the one of the group around it first, or the struct that has the kind. Null when none
-static TypeStruct *kind_subtype(Typer *typer, AstEnumerator *etor, TypeStruct *holder, Ast *check) {
+// subtype on the way must embed the one of the group around it first, or the base of the enum. Null when none
+static TypeStruct *kind_subtype(Typer *typer, AstEnumerator *etor, TypeStruct *base_of_enum, Ast *check) {
     TypeStruct *result = NULL;
     for (AstEnumerator *e = etor; e; e = e->group) {
         if (!e->subtype) continue;
@@ -14098,7 +14115,7 @@ static TypeStruct *kind_subtype(Typer *typer, AstEnumerator *etor, TypeStruct *h
         if (!result) result = subtype;
         AstEnumerator *outer = e->group;
         while (outer && !outer->subtype) outer = outer->group;
-        TypeStruct *base = outer ? enumerator_subtype(typer, outer) : holder;
+        TypeStruct *base = outer ? enumerator_subtype(typer, outer) : base_of_enum;
         if (!base) return outer ? NULL : result;
         if (!embeds_first(subtype, base)) {
             report_error_ast(typer->parser, LABEL_ERROR, (Ast *)e->subtype, "%s must embed %s first to be the subtype of '.%s'", subtype->identifier ? subtype->identifier->name : type_to_str((Type *)subtype), base->identifier ? base->identifier->name : type_to_str((Type *)base), e->name);
@@ -14109,6 +14126,70 @@ static TypeStruct *kind_subtype(Typer *typer, AstEnumerator *etor, TypeStruct *h
         }
     }
     return result;
+}
+
+// 'NodeKind :: enum: Node': the base is a struct with one member of the enum, its kind, and each subtype embeds the
+// subtype of the group around it first, or the base. Checked once, where the file of the enum is checked or where a
+// kind narrows first. False when it has no base or has errors
+static bool check_kind_enum(Typer *typer, AstEnum *ast_enum) {
+    if (!ast_enum->base) return false;
+    if (ast_enum->base_checked) return ast_enum->kind_member != NULL;
+    ast_enum->base_checked = true;
+    Parser *parser = typer->parser;
+    char *name = ast_enum->identifier ? ast_enum->identifier->name : "the enum";
+    if (ast_enum->is_flags) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ast_enum->base, "An enumflags can't be the kind of a struct, as a value has more flags");
+        return false;
+    }
+
+    Typer saved_state = *typer;
+    typer->current_file  = ast_enum->head.file ? ast_enum->head.file : typer->current_file;
+    typer->current_scope = ast_enum->scope ? ast_enum->scope : typer->current_scope;
+    Type *resolved = resolve_type(typer, ast_enum->base);
+    typer_restore_state(typer, saved_state);
+    if (!resolved) return false;
+    if (resolved->kind != TYPE_STRUCT || !((TypeStruct *)resolved)->node) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ast_enum->base, "'%s' is the kind of a struct, not of %s", name, type_to_str(resolved));
+        return false;
+    }
+    TypeStruct *base = (TypeStruct *)resolved;
+    AstStruct  *node = base->node;
+    if (!(node->head.flags & AST_FLAG_IS_TYPE_CHECKED) && base->identifier && !check_declaration_of(typer, base->identifier)) return false;
+    ast_enum->base = resolved;
+
+    // The member of the base that has the enum is its kind
+    AstIdentifier *kind = NULL;
+    DynamicArray members = node->members ? node->members->identifiers : (DynamicArray){0};
+    for (int i = 0; i < members.count; i++) {
+        AstIdentifier *member = ((AstIdentifier **)members.items)[i];
+        if (member->flags & (IDENTIFIER_IS_CONSTANT | IDENTIFIER_IS_STRUCT_METHOD)) continue;
+        if (!member->type || member->type->kind != TYPE_ENUM || ((TypeEnum *)member->type)->node != ast_enum) continue;
+        if (kind) {
+            report_error_ast(parser, LABEL_ERROR, (Ast *)member, "%s has two members of type %s, and the one that is its kind isn't known", base->identifier->name, name);
+            report_error_ast(parser, LABEL_NOTE, (Ast *)kind, "Here is the other one");
+            return false;
+        }
+        kind = member;
+    }
+    if (!kind) {
+        report_error_ast(parser, LABEL_ERROR, (Ast *)ast_enum->base, "%s has no member of type %s, which would be its kind", base->identifier->name, name);
+        report_error_ast(parser, LABEL_HINT, NULL, "e.g %s :: struct { kind: %s; ... }", base->identifier->name, name);
+        return false;
+    }
+
+    // The subtypes, of the values and of the groups
+    bool ok = true;
+    for (int i = 0; i < ast_enum->enumerators.count; i++) {
+        AstEnumerator *etor = ((AstEnumerator **)ast_enum->enumerators.items)[i];
+        if (etor->subtype && !kind_subtype(typer, etor, base, NULL)) ok = false;
+    }
+    for (int i = 0; i < ast_enum->groups.count; i++) {
+        AstEnumerator *group = ((AstEnumerator **)ast_enum->groups.items)[i];
+        if (group->subtype && !kind_subtype(typer, group, base, NULL)) ok = false;
+    }
+    if (!ok) return false;
+    ast_enum->kind_member = kind;
+    return true;
 }
 
 // Code that can be read twice without a difference: names and members of them, e.g x.kind
@@ -14168,10 +14249,10 @@ static bool kind_check(Typer *typer, AstExpr *expr, AstIdentifier **variable, Ty
         break;
     }
 
-    // The subtype embeds the struct that has the kind, so a pointer to one is a pointer to the other
-    AstStruct  *holder_node = member->scope ? member->scope->belongs_to_struct : NULL;
-    TypeStruct *holder = holder_node && holder_node->identifier ? (TypeStruct *)holder_node->identifier->type : NULL;
-    TypeStruct *subtype = kind_subtype(typer, etor, holder, (Ast *)expr);
+    // Only the kind of the base narrows, e.g the kind of Node for 'NodeKind :: enum: Node'. Another struct may hold a
+    // NodeKind too, which is just a value
+    if (!check_kind_enum(typer, ast_enum) || member != ast_enum->kind_member) return false;
+    TypeStruct *subtype = kind_subtype(typer, etor, (TypeStruct *)ast_enum->base, (Ast *)expr);
     if (!subtype) return false;
     if (!embeds_first(subtype, x_struct) || same_struct(subtype, x_struct)) return false;   // e.g a .return of an *Expr, which is never true
 

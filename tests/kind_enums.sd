@@ -1,7 +1,7 @@
 use fmt;
 
 // A kind enum: each value names the struct that a node of that kind is, and a group names some of the values
-NodeKind :: enum {
+NodeKind :: enum: Node {
     expr: Expr {
         name:    Name,
         binary:  Binary,
@@ -18,6 +18,7 @@ NodeKind :: enum {
 }
 
 Node :: struct { kind: NodeKind; text: string; }
+Token :: struct { kind: NodeKind; line: int; }   // holds a NodeKind, which is just a value: no narrowing
 Expr :: struct { @embed head: Node; type: string; }
 Stmt :: struct { @embed head: Node; }
 
@@ -100,4 +101,8 @@ main :: () {
     assert(nameOf(&b.head.head) == "b" && nameOf(&c) == "");
     assert(isPlus(&sum.head.head) && !isPlus(&a.head.head));
     assert(leftmost(&sum.head.head) == &a.head.head);
+
+    token := Token{kind: .binary, line: 3};
+    p := &token;
+    assert(p.kind == .binary && p.kind == .expr && p.line == 3);
 }

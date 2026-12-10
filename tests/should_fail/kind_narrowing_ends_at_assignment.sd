@@ -1,6 +1,6 @@
 // expect-error: 'op' is not a member of 'Node'
 
-NodeKind :: enum { name: Name, binary: Binary }
+NodeKind :: enum: Node { name: Name, binary: Binary }
 Node   :: struct { kind: NodeKind; }
 Name   :: struct { @embed head: Node; }
 Binary :: struct { @embed head: Node; op: string; left: *Node; }

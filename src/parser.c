@@ -3238,6 +3238,13 @@ AstEnum *parse_enum_defn(Parser *parser) {
     AstEnum *ast_enum = (AstEnum *)(ast_allocate(parser, sizeof(AstEnum)));
     if (!parse_enum_flags_marker(parser, enum_token, ast_enum)) return NULL;
 
+    // 'NodeKind :: enum: Node { ... }': the struct it is the kind of, which the subtypes of its values embed
+    if (peek_next_token(parser).type == ':') {
+        eat_token(parser);
+        ast_enum->base = parse_type(parser);
+        if (!ast_enum->base) return NULL;
+    }
+
     bool ok = parse_enumerators(parser, ast_enum);
     if (!ok) return NULL;
 

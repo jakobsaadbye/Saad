@@ -4,9 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
-* Kind enums: `value: Type` on an enum value gives it a subtype, the struct that a struct holding that kind is, and
-  `expr: Expr { name: Name, binary: Binary }` names a group of values with the subtype they have in common. The enum is
-  still a plain integer, numbered in the order the values are written. Checking the kind of a pointer, e.g
+* Kind enums: `NodeKind :: enum: Node { ... }` is the kind of the struct `Node`, whose one `NodeKind` member is its kind.
+  `value: Type` on an enum value gives it a subtype, the struct that a struct holding that kind is, and
+  `expr: Expr { name: Name, binary: Binary }` names a group of values with the subtype they have in common. Each subtype
+  embeds the one of its group, or `Node`, first, which is checked with the enum. The enum is still a plain integer,
+  numbered in the order the values are written. Checking the kind of a pointer, e.g
   `if n.kind == .binary { n.op }` or `switch n.kind { case .expr { n.type } }`, gives it the type of a pointer to the
   subtype in that block, until it is given another value. See docs/kind_enums.md
 * Two values of an enum with the same name are an error
