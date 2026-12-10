@@ -1,4 +1,6 @@
 // expect-error: Expected bool, but this is int
+import ast;
+
 holds :: (e: ast.Expr<bool>) -> bool { return insertcode e; }
 
 main :: () {

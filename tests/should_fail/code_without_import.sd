@@ -1,0 +1,7 @@
+// expect-error: A parameter of ast.Code takes code, which needs ast to be imported
+// expect-error: Write 'import ast;' at the top of the file
+shown :: (c: ast.Code) -> string { return c.text; }
+
+main :: () {
+    shown(1 + 2);
+}

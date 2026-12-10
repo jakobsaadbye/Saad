@@ -1,5 +1,7 @@
 namespace fmt; // The check of formats while compiling
 
+import ast;
+
 // A function with a format and values, like print: each call of it has its format checked while compiling, by
 // checkFormat, e.g
 //

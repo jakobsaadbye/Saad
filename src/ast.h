@@ -978,6 +978,8 @@ typedef struct TypeCode {
     Type *of;                   // T of Code<T>: the argument is checked as a T. NULL for Code: any expression
     char *node_name;            // FunctionCall of ast.FunctionCall, or Expr of ast.Expr<T>: the node the code must be. NULL for Code
     struct TypeStruct *node;    // Its struct in std/prelude/ast.sd, once resolved: the parameter is a pointer to one as a value
+    Pos   name_end;             // The end of ast.FunctionCall, before a <T>, for the index
+    bool  is_resolved;          // Its node is resolved, which is NULL for ast.Code
 } TypeCode;
 
 typedef struct TypePointer {

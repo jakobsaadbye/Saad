@@ -179,6 +179,7 @@ static AstExpr *tree_null(Typer *typer, Ast *at);
 static AstExpr *kind_holder_variable(AstExpr *left);
 static Type *ast_type(Typer *typer, char *name, Ast *at);
 static bool embeds_first(struct TypeStruct *outer, struct TypeStruct *inner);
+static void hint_code_of_ast(Typer *typer, const char *name);
 static Type *code_value_type(Typer *typer, Type *type, Ast *at);
 static bool code_is_node(Typer *typer, AstExpr *value, AstIdentifier *param, const char *function);
 static Type *narrowed_type(Typer *typer, AstIdentifier *variable);
@@ -1116,6 +1117,7 @@ TypeStruct *instantiate_generic_struct(Typer *typer, TypeGenericInstance *instan
     }
     if (ident == NULL) {
         if (!is_poisoned_name(parser, instance->head.name)) report_error_ast(parser, LABEL_ERROR, (Ast *)(instance), "Unknown type '%s'", instance->head.name);
+        hint_code_of_ast(typer, instance->head.name);
         return NULL;
     }
 
@@ -2830,17 +2832,28 @@ static Type *resolve_type_from_value(Typer *typer, TypeFromValue *type);
 static bool is_descriptor_pointer(Typer *typer, Type *type);
 static AstExpr *make_type_value(Typer *typer, Type *type, Ast *site);
 
+// Code of a parameter that takes code is ast.Code now, e.g (c: ast.Code<bool>), in a file that imports ast
+static void hint_code_of_ast(Typer *typer, const char *name) {
+    if (strcmp(name, "Code") != 0) return;
+    report_error_ast(typer->parser, LABEL_HINT, NULL, "Code is ast.Code: write 'import ast;' and take e.g (c: ast.Code<bool>)");
+}
+
 // The node of ast of a parameter of ast.FunctionCall or ast.Expr<T>, which must be an expression. True for Code
 static bool resolve_code_node(Typer *typer, TypeCode *code) {
-    if (!code->node_name || code->node) return true;
+    if (!code->node_name || code->node || code->is_resolved) return true;
     Type *type = (Type *)code;
     if (typer->parser->ast_file == NULL) {
         report_error_ast(typer->parser, LABEL_ERROR, (Ast *)type, "Compiler Error: std/prelude/ast.sd isn't in the prelude");
         return false;
     }
-    Type *node = ast_type(typer, code->node_name, (Ast *)type);
+    Ast name = type->head;   // ast.FunctionCall, for the index
+    name.end = code->name_end;
+    Type *node = ast_type(typer, code->node_name, &name);
     if (!node) return false;
-    Type *code_type = ast_type(typer, "Code", (Ast *)type), *expr_type = ast_type(typer, "Expr", (Ast *)type);
+    code->is_resolved = true;
+    if (strcmp(code->node_name, "Code") == 0) return true;   // ast.Code: any expression
+    Ast nowhere = { .kind = AST_TYPE, .file = type->head.file };
+    Type *code_type = ast_type(typer, "Code", &nowhere), *expr_type = ast_type(typer, "Expr", &nowhere);
     if (!code_type || !expr_type) return false;
     bool is_node = node->kind == TYPE_STRUCT && embeds_first((TypeStruct *)node, (TypeStruct *)code_type);
     if (!is_node || !embeds_first((TypeStruct *)node, (TypeStruct *)expr_type)) {
@@ -2967,6 +2980,7 @@ Type *resolve_type(Typer *typer, Type *type) {
         if (ident == NULL && strchr(type->name, '.')) return NULL; // Reported by lookup_type_identifier
         if (ident == NULL) {
             if (!is_poisoned_name(typer->parser, type->name)) report_error_ast(typer->parser, LABEL_ERROR, (Ast *)(type), "Unknown type '%s'", type_to_str(type));
+            hint_code_of_ast(typer, type->name);
             return NULL;
         }
         if (is_poisoned(ident)) return NULL;
@@ -8365,6 +8379,7 @@ static bool code_is_node(Typer *typer, AstExpr *value, AstIdentifier *param, con
     TypeCode *code = (TypeCode *)param->type;
     if (param->type->kind != TYPE_CODE || !code->node_name) return true;
     if (!resolve_code_node(typer, code)) return false;
+    if (!code->node) return true;   // ast.Code
     int kind = tree_kind_of(code_unwrap(value));
     Type *node = ast_type(typer, (char *)tree_struct_names[kind], (Ast *)value);
     if (node && node->kind == TYPE_STRUCT && embeds_first((TypeStruct *)node, code->node)) return true;

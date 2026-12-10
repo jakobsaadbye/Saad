@@ -1,6 +1,8 @@
 // expect-error: Return type mismatch. Wanted type bool, got type int
+import ast;
+
 User :: struct { age: int; }
-where :: (f: Code<(User) -> bool>) {}
+where :: (f: ast.Code<(User) -> bool>) {}
 main :: () {
     where(x => x.age + 1);
 }

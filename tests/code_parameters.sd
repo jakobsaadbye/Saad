@@ -1,18 +1,19 @@
 // Code parameters: a parameter of type Code or Code<T> takes the code of its argument. The function is put in where it is
 // called, and insertcode puts the code in, where it runs with the names of where it was written
 import fmt;
+import ast;
 
 // The text and the value of any code
-shown :: (x: Code) -> string { return fmt.sprint("% = %", x.text, insertcode x); }
+shown :: (x: ast.Code) -> string { return fmt.sprint("% = %", x.text, insertcode x); }
 
 // b only runs when a is empty
-orElse :: <T>(a: ?T, b: Code<T>) -> T {
+orElse :: <T>(a: ?T, b: ast.Code<T>) -> T {
     if a.hasValue() { return a.value(); }
     return insertcode b;
 }
 
 // A local of its own named i doesn't hide the caller's i
-repeat :: (times: int, work: Code) {
+repeat :: (times: int, work: ast.Code) {
     i := 0;
     while i < times {
         insertcode work;
@@ -22,31 +23,31 @@ repeat :: (times: int, work: Code) {
 
 log: [..]string;
 
-measure :: (name: string, work: Code) {
+measure :: (name: string, work: ast.Code) {
     defer log.add(name);
     insertcode work;
 }
 
-typeName :: (x: Code) -> string { return x.type.name; }
+typeName :: (x: ast.Code) -> string { return x.type.name; }
 
-sumTimes :: (times: int, value: Code<int>) -> int {
+sumTimes :: (times: int, value: ast.Code<int>) -> int {
     total := 0;
     for 0..times { total += insertcode value; }
     return total;
 }
 
-scaled :: (n: i64, factor: f64, c: Code<f64>) -> f64 { return n as f64 * factor + insertcode c; }
+scaled :: (n: i64, factor: f64, c: ast.Code<f64>) -> f64 { return n as f64 * factor + insertcode c; }
 
 Counter :: struct {
     n: int;
-    whenOver :: (limit: int, work: Code) {
+    whenOver :: (limit: int, work: ast.Code) {
         if self.n > limit { insertcode work; }
     }
 }
 
 Box :: struct <T> {
     item: T;
-    orCode :: (f: Code<T>) -> T {
+    orCode :: (f: ast.Code<T>) -> T {
         if self.item == default { return insertcode f; }
         return self.item;
     }
@@ -60,7 +61,7 @@ mark :: (flag: *bool, value: bool) { *flag = value; }
 Twenty :: eval sumTimes(4, 5);   // Also while compiling
 
 // The sides of a comparison, from the BinaryExpr that the code is
-explain :: (c: Code<bool>) -> string {
+explain :: (c: ast.Code<bool>) -> string {
     if insertcode c { return ""; }
     if c.kind != .binary { return c.text; }
     b := c;   // an *ast.BinaryExpr after the return
@@ -120,7 +121,7 @@ shape :: (c: *ast.Code) -> string {
 
 // What is known of a Code while compiling: its kind, op and text are constants, an if on them checks and compiles only the
 // branch that runs, and insertcode puts in a part, e.g the left side of a comparison
-compare :: (c: Code<bool>, label := "cmp") -> string {
+compare :: (c: ast.Code<bool>, label := "cmp") -> string {
     if c.kind != .binary { return fmt.sprint("%: %", label, insertcode c); }
     b := c;
     if b.op == .less {
@@ -132,7 +133,7 @@ compare :: (c: Code<bool>, label := "cmp") -> string {
     return fmt.sprint("%: % %", label, b.op.text(), insertcode c);
 }
 
-argumentCount :: (c: Code) -> int {
+argumentCount :: (c: ast.Code) -> int {
     if c.kind == .call {
         call := c;
         return call.args.count;
@@ -140,7 +141,7 @@ argumentCount :: (c: Code) -> int {
     return -1;
 }
 
-firstArgument :: (c: Code) -> string {
+firstArgument :: (c: ast.Code) -> string {
     call := c as *ast.FunctionCall;
     return fmt.sprint("% = %", call.args[0].text, insertcode call.args[0]);
 }
@@ -149,7 +150,7 @@ firstArgument :: (c: Code) -> string {
 Person :: struct { name: string; age: int; }
 Named :: struct { name: string; n: int; }
 
-lambdaOf :: <T, U>(c: Code<(T) -> U>) -> string {
+lambdaOf :: <T, U>(c: ast.Code<(T) -> U>) -> string {
     return fmt.sprint("% : %", shape(c), typeInfo<U>().name);
 }
 
@@ -161,7 +162,7 @@ limit :: (n: int) -> int {
     return n * 2;
 }
 
-valueThenRun :: (c: Code<(Person) -> bool>, p: Person) -> string {
+valueThenRun :: (c: ast.Code<(Person) -> bool>, p: Person) -> string {
     before := lookups;
     if c.kind != .function { return ""; }
     body := c.body;
@@ -173,7 +174,7 @@ valueThenRun :: (c: Code<(Person) -> bool>, p: Person) -> string {
     return fmt.sprint("% % %", before, value, run(p));
 }
 
-shapeOf :: (c: Code) -> string {
+shapeOf :: (c: ast.Code) -> string {
     return shape(c);
 }
 
@@ -195,7 +196,7 @@ literalType :: (l: ast.Literal) -> string {
 }
 
 // The fields of the nodes of the kinds of literals, casts, ranges and if expressions, and where a node is
-detailsOf :: (c: Code) -> string {
+detailsOf :: (c: ast.Code) -> string {
     node: *ast.Code = c;
     location := fmt.sprint("@%:%-%", node.location.start.column, node.location.end.column, node.parent == null);
     switch node.kind {

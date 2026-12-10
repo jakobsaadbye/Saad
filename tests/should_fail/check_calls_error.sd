@@ -1,5 +1,7 @@
 // The check of a CheckCalls reports an error at an argument of the call
 // expect-error: -4 isn't positive
+import ast;
+
 
 positive :: (call: *ast.FunctionCall) {
     for arg in call.args {

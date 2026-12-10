@@ -1,9 +1,12 @@
 namespace ast;
 
-// The syntax tree of Saad: one struct for each kind of node, for all of the language. A Code parameter c read as a value
-// is the *ast.Code of its argument, e.g
+// The syntax tree of Saad: one struct for each kind of node, for all of the language. A file that imports ast takes code
+// with a parameter of ast.Code, or of a node of an expression, e.g ast.FunctionCall. The parameter c read as a value is
+// the *ast.Code of its argument (or e.g the *ast.FunctionCall), e.g
 //
-//     show :: (c: Code) {
+//     import ast;
+//
+//     show :: (c: ast.Code) {
 //         node := c;   // a *ast.Code
 //         if node.kind == .binary {
 //             print("% % %", node.left.text, node.op.text(), node.right.text);   // node is an *ast.BinaryExpr here
@@ -18,7 +21,8 @@ namespace ast;
 //   * a type expression (TypeExpr) is a type as it is written, e.g *[..]int
 //   * a part (Part) is a piece of one of those, e.g a parameter of a function or a case of a switch
 //
-// Code is the name of the struct, except as the type of a parameter, where Code and Code<T> take the code of the argument.
+// As the type of a parameter, ast.Code and ast.Code<T> take the code of the argument, and so do ast.Expr<T> and the nodes
+// of expressions, e.g ast.FunctionCall, whose argument must be that node. Elsewhere they are the structs.
 //
 // The compiler makes the nodes of every expression. It doesn't make every statement and type yet: a statement it has no
 // node for is an OtherStatement with its parts, and a type expression is null, e.g the to of a CastExpr
@@ -86,7 +90,7 @@ AstKind :: enum: Code {
         otherStatement:  OtherStatement,        // a statement the compiler has no node for yet
     },
     typeExpr: TypeExpr {                        // A type as it is written
-        namedType:     NamedType,               // int, User, math.Vector2, List<int> or Code<bool>
+        namedType:     NamedType,               // int, User, math.Vector2, List<int> or ast.Code<bool>
         pointerType:   PointerType,             // *User
         arrayType:     ArrayType,               // [4]int, []int or [..]int
         optionalType:  OptionalType,            // ?int
@@ -722,7 +726,7 @@ TypeExpr :: struct {
     resolved: *Type;   // The type it is, once it is known, or null
 }
 
-// name<args>, e.g int, User, math.Vector2, List<int>, Map<string, int> or Code<bool>
+// name<args>, e.g int, User, math.Vector2, List<int>, Map<string, int> or ast.Code<bool>
 NamedType :: struct {
     @embed head: TypeExpr;
     name: string;            // With its namespace as written, e.g math.Vector2
@@ -825,7 +829,7 @@ Parameter :: struct {
     declared:   *TypeExpr;          // null for a parameter of a short lambda, e.g x of x => x * 2
     default:    *Expr;              // The value when the argument isn't given, or null
     isVariadic: bool;               // ...T: any number of arguments, as a slice
-    isCode:     bool;               // Code or Code<T>: it takes the code of its argument
+    isCode:     bool;               // ast.Code<T> or e.g ast.FunctionCall: it takes the code of its argument
     attributes: [..]*Attribute;
 }
 

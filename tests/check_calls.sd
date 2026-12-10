@@ -1,6 +1,7 @@
 // @compiler.CheckCalls: a check that runs while compiling, at each call of the function, with the tree of the call. The checks
 // here report an error when the tree isn't what they expect, so the test doesn't compile then
 import fmt;
+import ast;
 
 LINE :: "% and %";
 

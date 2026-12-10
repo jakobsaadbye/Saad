@@ -7,7 +7,7 @@ import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import saad_index
 
-NO_DECLARATION = {'kind', 'count', 'data', 'it', '_', 'assert', 'typeof', 'sizeof', 'Code'}
+NO_DECLARATION = {'kind', 'count', 'data', 'it', '_', 'assert', 'typeof', 'sizeof'}
 KEYWORDS = set('if else for while return break continue struct enum union method switch case in as use import namespace '
                'null true false int i8 i16 i32 i64 u8 u16 u32 u64 uint f32 f64 float bool string void any char xx'.split())
 
