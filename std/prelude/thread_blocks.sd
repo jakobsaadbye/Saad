@@ -14,7 +14,7 @@ use c;
 //
 
 #if OS == .windows {
-    extern "kernel32.dll" {
+    extern "sys:kernel32.dll" {
         FlsAlloc    :: (callback: (data: *void)) -> u32;   // Calls callback with the value of a thread when it ends
         FlsGetValue :: (index: u32) -> *void;
         FlsSetValue :: (index: u32, data: *void) -> bool;

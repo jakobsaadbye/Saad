@@ -8,7 +8,7 @@
 use c;
 
 #if OS == .windows {
-    extern "kernel32.dll" {
+    extern "sys:kernel32.dll" {
         AcquireSRWLockExclusive :: (lock: *void);
         ReleaseSRWLockExclusive :: (lock: *void);
         VirtualAlloc :: (address: *void, size: u64, type: u32, protect: u32) -> *void;

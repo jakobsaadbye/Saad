@@ -123,7 +123,7 @@ message :: (text: c.string) -> string {
     return s.copy();
 }
 
-extern "libpq.dll" {
+extern "sys:libpq.dll" {
     PQconnectdb          :: (conninfo: c.string) -> *PGconn;
     PQstatus             :: (conn: *PGconn) -> int;
     PQerrorMessage       :: (conn: *PGconn) -> c.string;

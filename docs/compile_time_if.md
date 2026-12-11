@@ -4,7 +4,7 @@
 
 ```odin
 #if OS == .windows {
-    extern "ws2_32.dll" {
+    extern "sys:ws2_32.dll" {
         closesocket :: (s: u64) -> i32;
     }
     closeSocket :: (s: u64) { closesocket(s); }

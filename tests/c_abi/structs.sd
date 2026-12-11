@@ -8,7 +8,7 @@ Texture   :: struct { id: uint; width: int; height: int; mipmaps: int; format: i
 Mixed     :: struct { id: i64; weight: f64; }
 Mixed2    :: struct { weight: f64; id: int; }
 
-extern "structs.dll" {
+extern "build/structs.dll" {
     colorSum    :: (c: Color) -> int;
     vecLength2  :: (v: Vector2) -> float;
     vecScale    :: (v: Vector2, s: float) -> Vector2;

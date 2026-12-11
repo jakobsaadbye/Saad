@@ -21,6 +21,7 @@ typedef struct Parser {
     bool inside_argument_list;
     bool inside_extern_block;
     char *extern_library;  // The library of the extern block that is parsed, e.g "kernel32.dll". NULL for extern "C"
+    char *extern_library_path; // Where it is, for a library written as a path, e.g ".../std/vendor/raylib/lib/raylib.dll". NULL for sys:
     bool reported_error;
 
     int split_shift_right_token; // Index + 1 of a '>>' token whose first '>' has been eaten as the end of a list of type arguments e.g List<List<int>>. 0 if none
@@ -103,6 +104,8 @@ typedef struct Parser {
     DynamicArray token_index_fields; // of int*. Where the parse kept an index of a token of its lexer, e.g first_token_index,
                                      // so it can be moved when the tokens are added to the main lexer
 } Parser;
+
+char *existing_library_file(const char *path); // The file of a library written as a path, or NULL, see parse_extern()
 
 // The target of #if, e.g 'OS == .windows'. Set by the compiler: linux with --elf, otherwise windows
 extern const char *target_os;

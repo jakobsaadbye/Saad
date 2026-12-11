@@ -802,16 +802,17 @@ static bool link_imports(Parser *parser, DynamicArray parsed_files) {
     return true;
 }
 
-// Copies a DLL the program imports next to it, e.g std/vendor/raylib/lib/raylib.dll. A DLL of Windows isn't in std/vendor
+// Copies a library the program imports next to it, from the path of its extern, e.g std/vendor/raylib/lib/raylib.dll.
+// One of the system, e.g extern "sys:kernel32.dll", has no path
 static char *program_folder(CompilerConfig *config);
 
-static void copy_library(CompilerConfig *config, const char *library) {
-    char *path = find_vendor_library(library);   // ir_interp.c
-    if (path == NULL) return;
+static void copy_library(CompilerConfig *config, const char *library, const char *path) {
     FILE *from = fopen(path, "rb");
     if (from) {
+        char *folder = program_folder(config);
         char target[1024];
-        snprintf(target, sizeof(target), "%s/%s", program_folder(config), library);
+        snprintf(target, sizeof(target), "%s/%s", folder, library);
+        free(folder);
         struct stat source_info, target_info;
         bool up_to_date = stat(path, &source_info) == 0 && stat(target, &target_info) == 0 && target_info.st_size == source_info.st_size && target_info.st_mtime >= source_info.st_mtime;
         if (!up_to_date) {
@@ -825,7 +826,6 @@ static void copy_library(CompilerConfig *config, const char *library) {
         }
         fclose(from);
     }
-    free(path);
 }
 
 // Where the program is written: --out, or ./build/out.exe (./build/out.o with --elf)
@@ -868,13 +868,15 @@ static bool write_program(CompilerConfig *config, IrModule *module, AsmObject *o
         printf("error: %s\n", error);
         return false;
     }
-    for (int i = 0; i < obj->symbol_count; i++) {
-        AsmSymbol *symbol = &obj->symbols[i];
-        if (symbol->is_extern && symbol->library) {
-            bool copied = false;
-            for (int j = 0; j < i; j++) if (obj->symbols[j].library && strcmp(obj->symbols[j].library, symbol->library) == 0) copied = true;
-            if (!copied) copy_library(config, symbol->library);
+    for (int i = 0; i < module->globals.count; i++) {
+        IrGlobal *global = module->globals.items[i];
+        if (global->kind != IR_GLOBAL_EXTERN || !global->library_path) continue;
+        bool copied = false;
+        for (int j = 0; j < i; j++) {
+            IrGlobal *other = module->globals.items[j];
+            if (other->kind == IR_GLOBAL_EXTERN && other->library_path && strcmp(other->library_path, global->library_path) == 0) copied = true;
         }
+        if (!copied) copy_library(config, global->library, global->library_path);
     }
     return true;
 }

@@ -504,6 +504,7 @@ typedef struct AstFunctionDefn {
     bool            is_given_method;     // A method of an interface with a body: given to the types that @implements it, with self: *Self
     bool            is_interface_method; // A method of an interface, without a body. A call of it goes through the table of the interface value
     char           *extern_library; // The library of an extern function, e.g "kernel32.dll". NULL for the C runtime
+    char           *extern_library_path; // The file of a library written as a path, e.g ".../lib/raylib.dll". NULL for sys: and C
     bool            is_variadic;
     bool            has_default_parameters;
 

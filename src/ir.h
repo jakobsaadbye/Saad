@@ -306,6 +306,7 @@ typedef struct IrGlobal {
     IrFunction   *function;  // FUNCTION only
     bool          is_saad;   // A function of the program, not of C. It gives its name to a C function with the same name
     char         *library;   // EXTERN: the library it is in, e.g "kernel32.dll". NULL for the C runtime
+    char         *library_path; // EXTERN: the file of the library, when the extern names one, e.g ".../lib/raylib.dll"
 
     // What of the program the global is, so a pointer to it in the value of an eval points to the same in the program
     IrGlobalSource source_kind;

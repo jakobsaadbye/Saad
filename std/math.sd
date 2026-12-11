@@ -61,7 +61,7 @@ extern "C" {
 // The functions of C99. msvcrt.dll is older than C99 and doesn't have them, so on Windows they come from ucrtbase.dll, the
 // Universal C runtime that is part of Windows since Windows 10. A function that a DLL doesn't have stops a program before
 // it starts, without a message. On Linux the name of the DLL doesn't matter
-extern "ucrtbase.dll" {
+extern "sys:ucrtbase.dll" {
     // Rounding
     round      :: (value: f64) -> f64;
     roundf     :: (value: f32) -> f32;
