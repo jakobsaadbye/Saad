@@ -279,7 +279,7 @@ if command -v gcc > /dev/null; then
     rm -rf "$abidir"
 fi
 
-# raymath (std/vendor/raymath.sd) and the operators of raylib.sd, with raymath.h compiled for Linux (needs objcopy and ld)
+# raymath (std/vendor/raylib/raymath.sd) and the operators of raylib.sd, with raymath.h compiled for Linux (needs objcopy and ld)
 if command -v objcopy > /dev/null && command -v ld > /dev/null; then
     printf "%-56s " "raymath (check_raymath.sh $SAAD_BUILD_FLAGS)"
     if output=$(bash "$HERE/check_raymath.sh" $SAAD_BUILD_FLAGS 2>&1); then

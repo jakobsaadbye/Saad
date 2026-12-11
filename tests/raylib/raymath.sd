@@ -1,4 +1,4 @@
-// The functions of raymath (std/vendor/raymath.sd) and the operators and methods of raylib.sd, run with raymath.h compiled
+// The functions of raymath (std/vendor/raylib/raymath.sd) and the operators and methods of raylib.sd, run with raymath.h compiled
 // for Linux by tools/linux/check_raymath.sh
 import raylib;
 use raylib;

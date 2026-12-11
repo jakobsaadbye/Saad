@@ -20,6 +20,7 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <math.h>
+#include <dirent.h>
 #ifdef _WIN32
 // Not <windows.h>: it declares names of its own that the compiler has too, e.g TokenType
 __declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
@@ -138,14 +139,46 @@ typedef struct InterpExtern {
     void       *address;
 } InterpExtern;
 
-// A C function of this process, or of the library of its extern block, e.g extern "libraylib.so" { ... }, which is
-// loaded the first time
+char *find_compiler_root(); // compiler.c
+
+// The library of a binding of the standard library, e.g std/vendor/raylib/lib/raylib.dll: in the lib folder of a folder
+// of std/vendor. Null when it isn't there, e.g a DLL of Windows. The compiler copies it next to the program it builds, and
+// eval loads it from there
+char *find_vendor_library(const char *library) {
+    static char *vendor = NULL;
+    if (!vendor) {
+        char *std = join_path(find_compiler_root(), "std");
+        vendor = join_path(std, "vendor");
+        free(std);
+    }
+    DIR *d = opendir(vendor);
+    if (d == NULL) return NULL;
+    char *found = NULL;
+    struct dirent *entry;
+    while (!found && (entry = readdir(d)) != NULL) {
+        if (entry->d_name[0] == '.') continue;
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s/lib/%s", vendor, entry->d_name, library);
+        FILE *file = fopen(path, "rb");
+        if (file) { fclose(file); found = strdup(path); }
+    }
+    closedir(d);
+    return found;
+}
+
+// A C function of this process, or of the library of its extern block, e.g extern "raylib.dll" { ... }, which is
+// loaded the first time: from where Windows looks for it, or else from std/vendor
 static void *interp_find_c_function(const char *name, const char *library) {
 #ifdef _WIN32
     const char *modules[] = { library, "msvcrt.dll", "ucrtbase.dll", "kernel32.dll", "user32.dll", NULL };
     for (int i = library ? 0 : 1; modules[i]; i++) {
         void *module = GetModuleHandleA(modules[i]);
         if (!module) module = LoadLibraryA(modules[i]);
+        if (!module && i == 0) {
+            char *vendored = find_vendor_library(library);
+            if (vendored) module = LoadLibraryA(vendored);
+            free(vendored);
+        }
         if (module) {
             void *address = GetProcAddress(module, name);
             if (address) return address;
@@ -308,8 +341,102 @@ static int64_t interp_compare_strings(const uint8_t *a, const uint8_t *b) {
 }
 
 #ifdef _WIN32
-typedef int64_t (*InterpIntFunction)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double);
-static InterpIntFunction as_function_int(void *p) { InterpIntFunction f; memcpy(&f, &p, sizeof(f)); return f; }
+// Win64: an argument has a slot by its place. The first four are in rcx, rdx, r8 and r9, or in xmm0 to xmm3 for a float,
+// and the rest are on the stack. A struct of 1, 2, 4 or 8 bytes is passed as an integer, a bigger one by a pointer to a
+// copy, and a struct result of 1, 2, 4 or 8 bytes comes back in rax (the IR has a pointer to it as the first argument).
+//
+// C can't call a function whose types are only known now, so it is called as a variadic one with each slot after the
+// first as a double with the bits of the argument: for a variadic call, the caller puts a double in both the integer and
+// the float register of its slot (and on the stack), so the function finds an integer in rcx.. and a float in xmm0... The
+// first slot is named, so it is an int64_t or a double by what the argument is
+#define INTERP_WIN_SLOTS 16
+typedef int64_t (*InterpWinIntI)(int64_t, ...);
+typedef double  (*InterpWinFloatI)(int64_t, ...);
+typedef int64_t (*InterpWinIntF)(double, ...);
+typedef double  (*InterpWinFloatF)(double, ...);
+static InterpWinIntI   as_win_int_i(void *p)   { InterpWinIntI f;   memcpy(&f, &p, sizeof(f)); return f; }
+static InterpWinFloatI as_win_float_i(void *p) { InterpWinFloatI f; memcpy(&f, &p, sizeof(f)); return f; }
+static InterpWinIntF   as_win_int_f(void *p)   { InterpWinIntF f;   memcpy(&f, &p, sizeof(f)); return f; }
+static InterpWinFloatF as_win_float_f(void *p) { InterpWinFloatF f; memcpy(&f, &p, sizeof(f)); return f; }
+
+static double interp_win_slot(int64_t bits) { double d; memcpy(&d, &bits, 8); return d; }
+
+#define INTERP_WIN_REST(S) interp_win_slot(S[1]), interp_win_slot(S[2]), interp_win_slot(S[3]), interp_win_slot(S[4]), \
+    interp_win_slot(S[5]), interp_win_slot(S[6]), interp_win_slot(S[7]), interp_win_slot(S[8]), interp_win_slot(S[9]), \
+    interp_win_slot(S[10]), interp_win_slot(S[11]), interp_win_slot(S[12]), interp_win_slot(S[13]), interp_win_slot(S[14]), \
+    interp_win_slot(S[15])
+
+static int64_t interp_call_c_win64(Interp *I, IrGlobal *global, IrCall *call, int64_t *args, IrType *arg_types, void *address) {
+    const char *name = global->name;
+    AstFunctionDefn *defn = global->source_kind == IR_SOURCE_FUNCTION ? (AstFunctionDefn *) global->source : NULL;
+    Type *return_type = defn && defn->return_types.count > 0 ? da_get_deref(defn->return_types, 0) : NULL;
+    bool hidden_return = defn && defn->lowered_return_params.count == 1;
+    int  return_size = return_type ? (int) return_type->size : 0;
+    uint8_t *return_into = NULL;   // A struct of 1, 2, 4 or 8 bytes, which comes back in rax
+
+    int64_t slots[INTERP_WIN_SLOTS] = {0};
+    void   *copies[INTERP_WIN_SLOTS];  // Of the structs passed by a pointer, which the function may change
+    int     count = 0, copy_count = 0;
+    bool    first_float = false;
+    for (int i = 0; i < call->arg_count; i++) {
+        bool through_dots = call->arg_is_vararg && call->arg_is_vararg[i];
+        if (i == 0 && hidden_return && (return_size == 1 || return_size == 2 || return_size == 4 || return_size == 8)) {
+            return_into = (uint8_t *)(intptr_t) args[0];
+            continue;
+        }
+        if (count == INTERP_WIN_SLOTS) interp_fail(I, "eval can't call the C function '%s', which takes more than %d arguments", name, INTERP_WIN_SLOTS);
+        Type *type = NULL;
+        if (defn && !through_dots && i < defn->lowered_params.count) type = ((AstIdentifier *) da_get_deref(defn->lowered_params, i))->type;
+        if (type && type_is_aggregate(type) && !(i == 0 && hidden_return)) {
+            int size = (int) type->size;
+            if (size == 1 || size == 2 || size == 4 || size == 8) {
+                int64_t value = 0;
+                memcpy(&value, &args[i], size);
+                slots[count++] = value;
+            } else {
+                void *copy = malloc(size);
+                memcpy(copy, (void *)(intptr_t) args[i], size);
+                copies[copy_count++] = copy;
+                slots[count++] = (int64_t)(intptr_t) copy;
+            }
+            continue;
+        }
+        int64_t bits = args[i];
+        if (ir_type_is_float(arg_types[i])) {
+            if (arg_types[i] == IR_F32) {
+                uint32_t low = (uint32_t) args[i];
+                if (through_dots) {   // Made a double, like C does
+                    float f; memcpy(&f, &low, 4);
+                    double d = f; memcpy(&bits, &d, 8);
+                } else {
+                    bits = low;       // The float in the low bits
+                }
+            }
+            if (count == 0) first_float = true;
+        }
+        slots[count++] = bits;
+    }
+
+    bool gives_float = !return_into && ir_type_is_float(call->return_type);
+    int64_t result = 0;
+    if (gives_float) {
+        double d = first_float ? as_win_float_f(address)(interp_win_slot(slots[0]), INTERP_WIN_REST(slots))
+                               : as_win_float_i(address)(slots[0], INTERP_WIN_REST(slots));
+        memcpy(&result, &d, 8);
+        if (call->return_type == IR_F32) result = (uint32_t) result;   // A float is in the low bits of xmm0
+    } else {
+        result = first_float ? as_win_int_f(address)(interp_win_slot(slots[0]), INTERP_WIN_REST(slots))
+                             : as_win_int_i(address)(slots[0], INTERP_WIN_REST(slots));
+    }
+    for (int i = 0; i < copy_count; i++) free(copies[i]);
+
+    if (return_into) {
+        memcpy(return_into, &result, return_size);
+        return 0;
+    }
+    interp_track_memory(I, name, args, result);
+    return call->return_type == IR_VOID ? 0 : interp_canonical(call->return_type, result);
+}
 #endif
 
 #ifndef _WIN32
@@ -476,8 +603,7 @@ static int64_t interp_call_c_system_v(Interp *I, IrGlobal *global, IrCall *call,
 }
 #endif
 
-// Calls a C function with the arguments of their IR types. On Windows, the integers go in their registers, so one
-// signature of 6 integers fits every function of up to that many (floats and structs passed by value aren't done yet)
+// Calls a C function with the arguments of their IR types, by the calling convention of the system: System V, or Win64
 static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call, int64_t *args, IrType *arg_types) {
     const char *name = global->name;
     void *address = I->addresses[global->index];
@@ -488,17 +614,7 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
 #ifndef _WIN32
     return interp_call_c_system_v(I, global, call, args, arg_types, address);
 #else
-    int64_t ints[6] = {0};
-    int int_count = 0;
-    for (int i = 0; i < call->arg_count; i++) {
-        if (ir_type_is_float(arg_types[i])) interp_fail(I, "eval can't call the C function '%s' with floats on Windows yet", name);
-        if (int_count == 6) interp_fail(I, "eval can't call '%s', which takes more than 6 integers", name);
-        ints[int_count++] = args[i];
-    }
-    if (ir_type_is_float(call->return_type)) interp_fail(I, "eval can't call the C function '%s', which gives a float, on Windows yet", name);
-    int64_t result = as_function_int(address)(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], 0, 0, 0, 0, 0, 0, 0, 0);
-    interp_track_memory(I, name, args, result);
-    return result;
+    return interp_call_c_win64(I, global, call, args, arg_types, address);
 #endif
 }
 
