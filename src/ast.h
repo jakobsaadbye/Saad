@@ -1142,7 +1142,6 @@ typedef struct CompilerConfig {
     bool               dump;               // Also write the IR and the register allocation to ./build: 'saad build --dump'
     bool               use_llvm;           // Make the program with LLVM instead of the x64 backend: 'saad build --llvm'
     int                opt_level;          // The -O of LLVM with --llvm, 2 when it isn't given
-    char              *caller_directory;   // Where saad was started. 'saad run' runs the program there
     char              *output_path;        // The program to write: --out, absolute. NULL for ./build/out.exe (or out.o)
     int                program_argc;       // The arguments after '--' of 'saad run main.sd -- a b', for the program
     const char       **program_argv;

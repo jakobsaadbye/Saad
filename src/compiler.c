@@ -937,9 +937,10 @@ static bool run_executable(CompilerConfig *config, bool output_to_console) {
     if (!output_to_console) sb_append(&sb, " >nul");
     sb_append(&sb, "\"");
 
-    if (config->caller_directory) change_directory(config->caller_directory);
-    int exit_code = system(sb.buffer);
+    // In the folder of the main file, like the rest of the compiler and eval, so a program finds its files the same
+    // wherever saad is started, e.g LoadTexture("data/heart.png") of examples/breakout/breakout.sd
     change_directory(config->working_directory);
+    int exit_code = system(sb.buffer);
     return exit_code == 0;
 #else
     (void) config;

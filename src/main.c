@@ -252,7 +252,6 @@ int main(int argc, char const *argv[]) {
     }
 
     CompilerConfig config = get_standard_compiler_config();
-    config.caller_directory = get_current_directory();
 
     if (!parse_options(&config, argc, argv, 3)) {
         print_command_usage(command);
