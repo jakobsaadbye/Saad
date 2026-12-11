@@ -21,7 +21,7 @@ use c;
 import errors;
 
 #if OS == .windows {
-    extern "kernel32.dll" {
+    extern "sys:kernel32.dll" {
         CreateThread        :: (attributes: *void, stackSize: u64, start: (argument: *void), argument: *void, flags: u32, id: *u32) -> *void;
         WaitForSingleObject :: (handle: *void, milliseconds: u32) -> u32;
         CloseHandle         :: (handle: *void) -> bool;

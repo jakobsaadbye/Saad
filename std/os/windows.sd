@@ -42,7 +42,7 @@ FindData :: struct {
     alternateName:  [14]u8;
 }
 
-extern "kernel32.dll" {
+extern "sys:kernel32.dll" {
     CreateThread :: (
         lpThreadAttributes: *void,  // NULL for default
         dwStackSize:    u64,         // 0 for default
@@ -143,7 +143,7 @@ extern "kernel32.dll" {
 }
 
 // Random bytes of the system, which are good for secrets
-extern "bcrypt.dll" {
+extern "sys:bcrypt.dll" {
     BCryptGenRandom :: (hAlgorithm: *void, pbBuffer: *u8, cbBuffer: u32, dwFlags: u32) -> i32;   // 0 when it succeeded
 }
 

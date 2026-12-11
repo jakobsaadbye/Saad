@@ -1077,6 +1077,36 @@ AstImport *parse_import(Parser *parser) {
     return ast_import;
 }
 
+// The file of a library written as a path. On Linux and macOS a .dll of Windows is first looked for by the names of
+// those, e.g lib/raylib.dll as lib/libraylib.so, lib/raylib.so or lib/libraylib.dylib. NULL when none is there
+char *existing_library_file(const char *path) {
+    char folder[1024], base[256];
+    const char *slash = strrchr(path, '/');
+    const char *backslash = strrchr(path, '\\');
+    if (backslash && (!slash || backslash > slash)) slash = backslash;
+    snprintf(folder, sizeof(folder), "%.*s", slash ? (int)(slash - path) : 1, slash ? path : ".");
+    snprintf(base, sizeof(base), "%s", slash ? slash + 1 : path);
+    size_t length = strlen(base);
+    if (length > 4 && strcmp(base + length - 4, ".dll") == 0) base[length - 4] = 0;
+
+    char names[4][1400];
+#ifdef _WIN32
+    int tries = 1;
+    snprintf(names[0], sizeof(names[0]), "%s", path);
+#else
+    int tries = 4;
+    snprintf(names[0], sizeof(names[0]), "%s/lib%s.so", folder, base);
+    snprintf(names[1], sizeof(names[1]), "%s/%s.so", folder, base);
+    snprintf(names[2], sizeof(names[2]), "%s/lib%s.dylib", folder, base);
+    snprintf(names[3], sizeof(names[3]), "%s", path);
+#endif
+    for (int i = 0; i < tries; i++) {
+        FILE *file = fopen(names[i], "rb");
+        if (file) { fclose(file); return strdup(names[i]); }
+    }
+    return NULL;
+}
+
 AstExtern *parse_extern(Parser *parser) {
     Token extern_token = peek_next_token(parser);
     expect(parser, extern_token, TOKEN_EXTERN);
@@ -1091,21 +1121,57 @@ AstExtern *parse_extern(Parser *parser) {
     
     char *extern_string = extern_string_token.as_value.value.string.data;
     
-    // extern "C" is the C runtime (msvcrt.dll). Functions of another library name it, e.g extern "kernel32.dll"
-    size_t length = strlen(extern_string);
-    bool is_library = length > 4 && strcmp(extern_string + length - 4, ".dll") == 0;
-    if (strcmp(extern_string, "C") != 0 && !is_library) {
-        report_error_token(parser, LABEL_ERROR, extern_string_token, "An extern block is extern \"C\" for the C runtime, or names the library of its functions, e.g extern \"kernel32.dll\"");
-        return NULL;
+    // The library of the functions:
+    //
+    //     extern "C" { ... }                   the C runtime (msvcrt.dll)
+    //     extern "sys:kernel32.dll" { ... }    a library of the system, which it finds by its name
+    //     extern "lib/raylib.dll" { ... }      a file, from the folder of this file. A program is given a copy of it
+    //
+    char *library = NULL, *library_path = NULL;
+    if (strcmp(extern_string, "C") != 0) {
+        bool is_system = strncmp(extern_string, "sys:", 4) == 0;
+        if (is_system) {
+            library = extern_string + 4;
+            if (library[0] == 0 || strchr(library, '/') || strchr(library, '\\')) {
+                report_error_token(parser, LABEL_ERROR, extern_string_token, "A library of the system is its name, e.g extern \"sys:kernel32.dll\"");
+                return NULL;
+            }
+        } else {
+            char *folder = strdup(parser->current_file && parser->current_file->absolute_path ? parser->current_file->absolute_path : ".");
+            char *slash = strrchr(folder, '/');
+            char *backslash = strrchr(folder, '\\');
+            if (backslash && (!slash || backslash > slash)) slash = backslash;
+            if (slash) *slash = 0; else strcpy(folder, ".");
+            char *written = extern_string[0] == '/' || (extern_string[0] && extern_string[1] == ':') ? strdup(extern_string) : join_path(folder, extern_string);
+            char *found = existing_library_file(written);
+            library_path = written;    // As written: the file a program of Windows is given a copy of
+            if (found == NULL) {
+                report_error_token(parser, LABEL_ERROR, extern_string_token, "Can't find the library '%s', as %s", extern_string, written);
+                if (!strchr(extern_string, '/') && !strchr(extern_string, '\\')) {
+                    report_error_ast(parser, LABEL_HINT, NULL, "A library is a path from the folder of this file. One of the system is written with sys:, e.g extern \"sys:%s\"", extern_string);
+                } else {
+                    report_error_ast(parser, LABEL_HINT, NULL, "A library is a path from the folder of this file, e.g extern \"lib/raylib.dll\"");
+                }
+                return NULL;
+            }
+            const char *name = strrchr(extern_string, '/');
+            const char *name_backslash = strrchr(extern_string, '\\');
+            if (name_backslash && (!name || name_backslash > name)) name = name_backslash;
+            library = (char *)(name ? name + 1 : extern_string);   // e.g raylib.dll, which the program imports
+            free(found);
+            free(folder);
+        }
     }
     eat_token(parser);
 
     // Let all function definitions inside the extern block be visible in the outer scope
     parser->inside_extern_block = true;
-    parser->extern_library = is_library ? extern_string : NULL;
+    parser->extern_library = library;
+    parser->extern_library_path = library_path;
     AstBlock *block = parse_block(parser, parser->current_scope);
     parser->inside_extern_block = false;
     parser->extern_library = NULL;
+    parser->extern_library_path = NULL;
     if (block == NULL) return NULL;
 
     AstExtern *ast_extern     = ast_allocate(parser, sizeof(AstExtern));
@@ -4464,6 +4530,7 @@ AstFunctionDefn *parse_function_defn(Parser *parser) {
         func_defn->calling_convention = CALLING_CONV_MSVC;
         func_defn->is_extern = true;
         func_defn->extern_library = parser->extern_library;
+        func_defn->extern_library_path = parser->extern_library_path;
     }
 
     // A method of an interface has no body: it is a method that the types of the interface have, e.g 'area :: method () -> f64;'

@@ -23,7 +23,7 @@ TlsError :: ErrorKind{"net.TlsError"};   // The TLS handshake failed, e.g the ce
 // OpenSSL is loaded when TLS is started the first time, so a program without TLS doesn't need it. On Windows from its
 // DLLs with LoadLibraryA, and on Linux through tools/linux/shim_ssl.c
 #if OS == .windows {
-    extern "kernel32.dll" {
+    extern "sys:kernel32.dll" {
         LoadLibraryA   :: (lpLibFileName: c.string) -> *void;
         GetProcAddress :: (hModule: *void, lpProcName: c.string) -> *void;
     }

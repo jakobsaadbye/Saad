@@ -777,7 +777,7 @@ Blank      :: Color{ 0, 0, 0, 0 };
 Magenta    :: Color{ 255, 0, 255, 255 };
 RayWhite   :: Color{ 245, 245, 245, 255 };
 
-extern "raylib.dll" {
+extern "lib/raylib.dll" {
     //------------------------------------------------------------------------------------
     // Window and Graphics Device Functions (Module: core)
     //------------------------------------------------------------------------------------

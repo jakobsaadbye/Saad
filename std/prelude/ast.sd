@@ -75,7 +75,7 @@ AstKind :: enum: Code {
             },
             import:    Import,                  // import math;, import math.sin as s; or use fmt;
             namespace: NamespaceDecl,           // namespace game.physics;
-            extern:    ExternBlock,             // extern "kernel32.dll" { ... }
+            extern:    ExternBlock,             // extern "sys:kernel32.dll" { ... }
             extend:    ExtendBlock,             // extend Point { ... }
         },
         block:           Block,                 // { statements }
@@ -606,10 +606,10 @@ NamespaceDecl :: struct {
     name: string;
 }
 
-// extern library { declarations }, e.g extern "kernel32.dll" { ... }: functions of C, which have no bodies
+// extern library { declarations }, e.g extern "sys:kernel32.dll" { ... }: functions of C, which have no bodies
 ExternBlock :: struct {
     @embed head: Declaration;
-    library:      string;    // e.g kernel32.dll, or C for the C runtime
+    library:      string;    // e.g sys:kernel32.dll, lib/raylib.dll (from the folder of the file), or C for the C runtime
     declarations: [..]*Declaration;
 }
 

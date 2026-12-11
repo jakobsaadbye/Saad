@@ -20,7 +20,6 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <math.h>
-#include <dirent.h>
 #ifdef _WIN32
 // Not <windows.h>: it declares names of its own that the compiler has too, e.g TokenType
 __declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
@@ -139,46 +138,14 @@ typedef struct InterpExtern {
     void       *address;
 } InterpExtern;
 
-char *find_compiler_root(); // compiler.c
-
-// The library of a binding of the standard library, e.g std/vendor/raylib/lib/raylib.dll: in the lib folder of a folder
-// of std/vendor. Null when it isn't there, e.g a DLL of Windows. The compiler copies it next to the program it builds, and
-// eval loads it from there
-char *find_vendor_library(const char *library) {
-    static char *vendor = NULL;
-    if (!vendor) {
-        char *std = join_path(find_compiler_root(), "std");
-        vendor = join_path(std, "vendor");
-        free(std);
-    }
-    DIR *d = opendir(vendor);
-    if (d == NULL) return NULL;
-    char *found = NULL;
-    struct dirent *entry;
-    while (!found && (entry = readdir(d)) != NULL) {
-        if (entry->d_name[0] == '.') continue;
-        char path[1024];
-        snprintf(path, sizeof(path), "%s/%s/lib/%s", vendor, entry->d_name, library);
-        FILE *file = fopen(path, "rb");
-        if (file) { fclose(file); found = strdup(path); }
-    }
-    closedir(d);
-    return found;
-}
-
-// A C function of this process, or of the library of its extern block, e.g extern "raylib.dll" { ... }, which is
-// loaded the first time: from where Windows looks for it, or else from std/vendor
-static void *interp_find_c_function(const char *name, const char *library) {
+// A C function of this process, or of the library of its extern block, which is loaded the first time: one of the
+// system by its name, e.g extern "sys:kernel32.dll", or the file of a path, e.g extern "lib/raylib.dll"
+static void *interp_find_c_function(const char *name, const char *library, const char *library_path) {
 #ifdef _WIN32
     const char *modules[] = { library, "msvcrt.dll", "ucrtbase.dll", "kernel32.dll", "user32.dll", NULL };
     for (int i = library ? 0 : 1; modules[i]; i++) {
         void *module = GetModuleHandleA(modules[i]);
-        if (!module) module = LoadLibraryA(modules[i]);
-        if (!module && i == 0) {
-            char *vendored = find_vendor_library(library);
-            if (vendored) module = LoadLibraryA(vendored);
-            free(vendored);
-        }
+        if (!module) module = LoadLibraryA(i == 0 && library_path ? library_path : modules[i]);
         if (module) {
             void *address = GetProcAddress(module, name);
             if (address) return address;
@@ -188,7 +155,14 @@ static void *interp_find_c_function(const char *name, const char *library) {
 #else
     void *address = dlsym(RTLD_DEFAULT, name);
     if (address || !library) return address;
-    // The name of a library of Windows, e.g "raylib.dll", is libraylib.so here
+    if (library_path) {
+        // The file of the path, e.g lib/raylib.dll as lib/libraylib.so
+        char *file = existing_library_file(library_path);   // parser.c
+        void *handle = file ? dlopen(file, RTLD_NOW | RTLD_GLOBAL) : NULL;
+        free(file);
+        return handle ? dlsym(handle, name) : NULL;
+    }
+    // The name of a library of Windows, e.g "sqlite3.dll", is libsqlite3.so here
     char base[256];
     snprintf(base, sizeof(base), "%s", library);
     size_t length = strlen(base);
@@ -608,6 +582,7 @@ static int64_t interp_call_c_function(Interp *I, IrGlobal *global, IrCall *call,
     const char *name = global->name;
     void *address = I->addresses[global->index];
     if (address == NULL) {
+        if (global->library_path) interp_fail(I, "eval can't find the C function '%s' in the library %s", name, global->library_path);
         if (global->library) interp_fail(I, "eval can't find the C function '%s' in the library '%s'", name, global->library);
         interp_fail(I, "eval can't find the C function '%s'", name);
     }
@@ -2657,7 +2632,7 @@ static void interp_place_globals_from(Interp *I, int from) {
             I->addresses[i] = malloc(1);
             interp_function_add(I, I->addresses[i], i);
         } else {
-            I->addresses[i] = interp_find_c_function(global->name, global->library);   // NULL if not found: an error when it is called
+            I->addresses[i] = interp_find_c_function(global->name, global->library, global->library_path);   // NULL if not found: an error when it is called
             interp_function_add(I, I->addresses[i], i);
         }
     }

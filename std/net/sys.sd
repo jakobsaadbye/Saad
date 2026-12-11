@@ -55,7 +55,7 @@ SockAddrIn :: struct {
     SoSndTimeo  :: 0x1005;
     SendFlags   :: 0;
 
-    extern "ws2_32.dll" {
+    extern "sys:ws2_32.dll" {
         WSAStartup      :: (version: u16, data: *WsaData) -> i32;
         WSAGetLastError :: () -> i32;
         socket          :: (family: i32, type: i32, protocol: i32) -> Socket;
@@ -86,7 +86,7 @@ SockAddrIn :: struct {
     PollNval :: 0x0004;
     PollDone :: 0x0100 | 0x0001 | 0x0002 | 0x0004;   // Readable, POLLERR, POLLHUP or POLLNVAL
 
-    extern "ws2_32.dll" {
+    extern "sys:ws2_32.dll" {
         WSAPoll :: (fds: *PollFd, count: u32, milliseconds: i32) -> i32;
     }
 
@@ -94,7 +94,7 @@ SockAddrIn :: struct {
 
     // Non-blocking sockets, for net.Poller
     FionBio :: 0x8004667E;   // FIONBIO of ioctlsocket
-    extern "ws2_32.dll" {
+    extern "sys:ws2_32.dll" {
         ioctlsocket :: (s: Socket, command: i32, argument: *u32) -> i32;
     }
     WsaeWouldBlock :: 10035;

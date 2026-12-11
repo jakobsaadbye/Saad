@@ -439,7 +439,7 @@ copyMessage :: (text: c.string) -> string {
 @private OpenNoMutex   :: 0x00008000;
 
 // On Linux, tools/linux/link.sh links libsqlite3 (shim_sqlite.c)
-extern "sqlite3.dll" {
+extern "sys:sqlite3.dll" {
     sqlite3_open_v2              :: (filename: c.string, db: **void, flags: int, vfs: c.string) -> int;
     sqlite3_close_v2             :: (db: *void) -> int;
     sqlite3_errmsg               :: (db: *void) -> c.string;
