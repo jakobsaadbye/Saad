@@ -16400,7 +16400,10 @@ Type *check_literal(Typer *typer, AstLiteral *literal, Type *ctx_type) {
         // Narrowed by a check of its kind, e.g t.kind == .struct. 'x = value' gives it a value of its own type
         if (typer->narrowings.count > 0 && !(typer->current_place && typer->plain_assignment_target)) {
             Type *narrowed = narrowed_type(typer, ident);
-            if (narrowed) return narrowed;
+            if (narrowed) {
+                index_narrowed_use((Ast *)literal, narrowed);   // For a hover and completion
+                return narrowed;
+            }
         }
         return ident->type;
     }}

@@ -40,6 +40,7 @@ typedef struct Segment {
     bool index;
     bool optional; // Reached with ?., so it is a member of the value inside an optional, e.g the b of a?.b
     int  array_start, array_end; // An array literal that the chain starts with, e.g the [1, 2] of [1, 2].map(f): its '[' and after its ']'
+    int  start;    // Where its name starts in the text
 } Segment;
 
 // What a chain is: a namespace, a type by its name (e.g Shape. or Status.), or a value of a type
@@ -160,6 +161,7 @@ static int read_chain(const char *text, int end, Segment *segments) {
 
         if (length == 0 || length >= (int)sizeof(segment.name) || isdigit((unsigned char)text[at])) return -1;
         memcpy(segment.name, &text[at], length);
+        segment.start = at;
         reversed[count++] = segment;
 
         // Another part before it
@@ -248,7 +250,16 @@ static AstIdentifier *member_of(Typer *typer, Type *type, const char *name) {
 }
 
 // The position completion is asked for, so names declared below it in a function are not seen
+// The groups of a kind enum are values too where the kind is compared, e.g x.kind == .expr or case .expr (see expected_type_at)
+static bool values_with_groups;
+
 static AstFile *completing_file;
+
+// The detail of a value of an enum, e.g "Num = 0", "= 2" or "Expr { num, add }" for a group
+static char *value_detail(AstEnumerator *etor) {
+    char *detail = enumerator_detail(etor);   // ": Num = 0", " = 2"
+    return detail[0] == ':' ? detail + 2 : detail + 1;
+}
 static int      completing_offset;
 
 // A name in scope at the position: in a function only the ones declared above it
@@ -287,7 +298,9 @@ static bool target_of_identifier(Typer *typer, AstIdentifier *ident, Segment *se
         target->type_name = ident;
         return true;
     }
-    target->type = after_call_or_index(typer, ident->type, segment);
+    // Narrowed there by a check of its kind, e.g the s of 's.' after 'if s.kind == .circle': the members of a *Circle
+    Type *narrowed = completing_file ? narrowed_use_at(completing_file, segment->start) : NULL;
+    target->type = after_call_or_index(typer, narrowed ? narrowed : ident->type, segment);
     return target->type != NULL;
 }
 
@@ -728,9 +741,7 @@ static void add_static_members(AstIdentifier *type_name) {
         AstEnum *node = ((TypeEnum *)type)->node;
         for (int i = 0; i < node->enumerators.count; i++) {
             AstEnumerator *etor = ((AstEnumerator **)node->enumerators.items)[i];
-            char value[32];
-            snprintf(value, sizeof(value), "%d", etor->value);
-            add_item(etor->name, "enumMember", value, NULL);
+            add_item(etor->name, "enumMember", value_detail(etor), NULL);
         }
 
         // What every enum has, the constants and @static functions of 'extend enum E' of std/prelude/any.sd, with E the enum,
@@ -1395,7 +1406,10 @@ static Type *expected_type_at(Typer *typer, AstFile *file, AstBlock *scope, int 
     char before = at > 1 ? text[at - 2] : 0;
 
     // a == .open, a != .open
-    if (c == '=' && (before == '=' || before == '!')) return type_of_chain_before(typer, file, scope, at - 2);
+    if (c == '=' && (before == '=' || before == '!')) {
+        values_with_groups = true;
+        return type_of_chain_before(typer, file, scope, at - 2);
+    }
 
     // a = .open, a: Status = .open, but not a := .open, which has no type to go by
     if (c == '=' && before != ':' && before != '<' && before != '>' && before != '=') {
@@ -1412,6 +1426,7 @@ static Type *expected_type_at(Typer *typer, AstFile *file, AstBlock *scope, int 
 
     // case .open, in the switch on a value of the type
     if (ends_with_word(text, at, "case")) {
+        values_with_groups = true;
         int depth = 0;
         for (int p = at - 5; p >= 0; p--) {
             if (text[p] == '}') depth++;
@@ -1458,9 +1473,11 @@ static void add_values_of(Type *type) {
         AstEnum *node = ((TypeEnum *)type)->node;
         for (int i = 0; i < node->enumerators.count; i++) {
             AstEnumerator *etor = ((AstEnumerator **)node->enumerators.items)[i];
-            char value[32];
-            snprintf(value, sizeof(value), "%d", etor->value);
-            add_item(etor->name, "enumMember", value, NULL);
+            add_item(etor->name, "enumMember", value_detail(etor), NULL);
+        }
+        for (int i = 0; values_with_groups && i < node->groups.count; i++) {
+            AstEnumerator *group = ((AstEnumerator **)node->groups.items)[i];
+            add_item(group->name, "enumMember", value_detail(group), "A group: true for each of its values");
         }
     }
     if (type->kind == TYPE_STRUCT && ((TypeStruct *)type)->node->is_union) {
@@ -1595,6 +1612,16 @@ char *repair_for_completion(const char *path, char *text) {
     if (!needs_name && !needs_comma && open == 0) return text;
 
     bool ends_statement = rest_end > offset && (text[rest_end - 1] == ';' || text[rest_end - 1] == '{');
+    // A block that the line ends with, e.g case .rect { return s. }, ends without a ';'. A struct literal doesn't, e.g Point{x: a.}
+    if (rest_end > offset && text[rest_end - 1] == '}' && open == 0) {
+        int depth = 0, p = rest_end - 1;
+        for (; p >= line_start; p--) {
+            if (text[p] == '}') depth++;
+            if (text[p] == '{' && --depth == 0) break;
+        }
+        char before_brace = p > line_start ? text[p - 1] : 0;
+        if (p >= line_start && !is_name_char(before_brace) && !(before_brace && strchr("=,([:", before_brace))) ends_statement = true;
+    }
     StringBuilder sb = sb_init(length + 64);
     sb_append(&sb, "%.*s", offset, text);
     if (needs_name)  sb_append(&sb, "%s", COMPLETION_PLACEHOLDER);
@@ -1692,6 +1719,7 @@ void complete_program(Typer *typer, DynamicArray files) {
     program_completion.item_count = 0;
     program_completion.signature = NULL;
     program_completion.missing_import = NULL;
+    values_with_groups = false;
 
     AstFile *file = completion_file(files, program_completion.path);
     if (!file || !file->text) return;

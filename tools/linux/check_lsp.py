@@ -547,8 +547,72 @@ def main():
     check(m.get("result") == [], f"a formatted text needs no edits: {m}")
     client.notify("textDocument/didClose", {"textDocument": {"uri": fmt_uri}})
 
+    print("kind enums and narrowing")
+    kinds = os.path.join(REPO, "tests", "kind_narrowing.sd")
+    kinds_text = open(kinds).read()
+    kinds_doc = {"uri": uri_of(kinds)}
+    client.notify("textDocument/didOpen", {"textDocument": {"uri": kinds_doc["uri"], "languageId": "saad", "version": 1, "text": kinds_text}})
+    check(client.diagnostics_until(kinds_doc["uri"], lambda d: d == []) == [], "no errors in tests/kind_narrowing.sd")
+    def kinds_hover(line, needle, nth=0):
+        m = client.request("textDocument/hover", {"textDocument": kinds_doc, "position": position_of(kinds_text, line, needle, nth)})
+        return m["result"]["contents"]["value"] if m["result"] else ""
+    value = kinds_hover(34, "n.value")
+    check("n: *Num" in value and "narrowed" in value, f"hover of n after n.kind == .num: {value!r}")
+    value = kinds_hover(37, "n.left")
+    check("n: *Add" in value, f"hover of n in case .add: {value!r}")
+    value = kinds_hover(38, "n.line")
+    check("n: *Expr" in value, f"hover of n in case .expr, a group: {value!r}")
+    value = kinds_hover(46, "n.line")
+    check("n: *Expr" in value, f"hover of n after 'if n.kind != .expr {{ return 0; }}': {value!r}")
+    value = kinds_hover(33, "n")
+    check("n: *Node" in value and "narrowed" not in value, f"hover of n where it isn't narrowed: {value!r}")
+    value = kinds_hover(33, "num")
+    check("NodeKind.num: Num = 0" in value, f"hover of .num: {value!r}")
+    value = kinds_hover(39, "stmt")
+    check("NodeKind.stmt = 2" in value, f"hover of .stmt: {value!r}")
+    value = kinds_hover(9, "expr")
+    check("NodeKind.expr: Expr { num, add }" in value and "group" in value, f"hover of the group expr: {value!r}")
+    def kinds_complete(old, new, line, character):
+        changed = kinds_text.replace(old, new)
+        client.notify("textDocument/didChange", {"textDocument": {"uri": kinds_doc["uri"], "version": 2}, "contentChanges": [{"text": changed}]})
+        m = client.request("textDocument/completion", {"textDocument": kinds_doc, "position": {"line": line - 1, "character": character}})
+        return [item["label"] for item in m["result"]]
+    labels = kinds_complete("        return n.value;", "        return n.", 34, 17)
+    check("value" in labels and "line" in labels and "kind" in labels, f"the members of n after n.kind == .num: {labels}")
+    labels = kinds_complete("        case .add { return n.left + n.right; }", "        case .add { return n. }", 37, 29)
+    check("left" in labels and "right" in labels, f"the members of n in case .add: {labels}")
+    labels = kinds_complete("        case .stmt { return 0; }", "        case . { return 0; }", 39, 14)
+    check(labels[:4] == ["num", "add", "stmt", "expr"], f"the values and the groups after case .: {labels}")
+    labels = kinds_complete("    num.kind = .num;", "    num.kind = .;", 51, 16)
+    check("num" in labels and "expr" not in labels, f"a group isn't a value to give: {labels}")
+    client.notify("textDocument/didChange", {"textDocument": {"uri": kinds_doc["uri"], "version": 3}, "contentChanges": [{"text": kinds_text}]})
+    check(client.diagnostics_until(kinds_doc["uri"], lambda d: d == []) == [], "tests/kind_narrowing.sd as it was")
+
+    print("documentHighlight, typeDefinition, inlayHint and foldingRange")
+    m = client.request("textDocument/documentHighlight", {"textDocument": kinds_doc, "position": position_of(kinds_text, 34, "n.value")})
+    lines = sorted((h["range"]["start"]["line"] + 1, h["kind"]) for h in m["result"])
+    check((32, 3) in lines and (34, 2) in lines and (46, 2) not in lines, f"the uses of n in evaluate: {lines}")
+    def type_definition(line, needle):
+        m = client.request("textDocument/typeDefinition", {"textDocument": kinds_doc, "position": position_of(kinds_text, line, needle)})
+        return m["result"]["range"]["start"]["line"] + 1 if m["result"] else None
+    check(type_definition(34, "n.value") == 21, "the type of n after n.kind == .num is Num")
+    check(type_definition(33, "n.kind") == 4, "the type of n is Node")
+    check(type_definition(10, "num") == 21, "the type of .num is its subtype Num")
+    check(type_definition(32, "evaluate") is None, "evaluate gives an int, which has no declaration")
+    m = client.request("textDocument/inlayHint", {"textDocument": kinds_doc, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 80, "character": 0}}})
+    hints = {(h["position"]["line"] + 1, h["label"]) for h in m["result"]}
+    lines = kinds_text.split("\n")
+    doubled = next(i + 1 for i, l in enumerate(lines) if "doubled :=" in l)
+    check((doubled, ": int") in hints, f"the type of doubled: {sorted(hints)}")
+    check((doubled + 3, ": int") in hints and (doubled + 3, ": List<int>") in hints, f"the types of big and of the parameter v of the lambda: {sorted(hints)}")
+    check(not any(label == ": Num" for _, label in hints), f"no hint for num := Num{{}}: {sorted(hints)}")
+    m = client.request("textDocument/foldingRange", {"textDocument": kinds_doc})
+    folds = {(f["startLine"] + 1, f["endLine"] + 1) for f in m["result"]}
+    check((32, 41) in folds and (8, 13) in folds, f"the folds of evaluate and NodeKind: {sorted(folds)}")
+    client.notify("textDocument/didClose", {"textDocument": kinds_doc})
+
     print("unknown request")
-    m = client.request("textDocument/foldingRange", {"textDocument": doc})
+    m = client.request("textDocument/linkedEditingRange", {"textDocument": doc, "position": {"line": 0, "character": 0}})
     check(m.get("error", {}).get("code") == -32601, f"an unknown request is an error: {m}")
 
     print("shutdown")

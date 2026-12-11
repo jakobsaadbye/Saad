@@ -1,0 +1,67 @@
+// A kind enum with groups, narrowed by checks of the kind. tools/linux/check_lsp.py hovers and completes the names here
+import fmt;
+
+Node :: struct {
+    kind: NodeKind;
+}
+
+NodeKind :: enum: Node {
+    expr: Expr {
+        num: Num,
+        add: Add,
+    },
+    stmt,
+}
+
+Expr :: struct {
+    @embed head: Node;
+    line: int;
+}
+
+Num :: struct {
+    @embed head: Expr;
+    value: int;
+}
+
+Add :: struct {
+    @embed head: Expr;
+    left:  int;
+    right: int;
+}
+
+evaluate :: (n: *Node) -> int {
+    if n.kind == .num {
+        return n.value;
+    }
+    switch n.kind {
+        case .add { return n.left + n.right; }
+        case .expr { return n.line; }
+        case .stmt { return 0; }
+    }
+    return -1;
+}
+
+lineOf :: (n: *Node) -> int {
+    if n.kind != .expr { return 0; }
+    return n.line;
+}
+
+main :: () {
+    num := Num{};
+    num.kind = .num;
+    num.value = 7;
+    assert(evaluate(&num.head.head) == 7);
+    add := Add{};
+    add.kind = .add;
+    add.left = 2;
+    add.right = 3;
+    assert(evaluate(&add.head.head) == 5);
+    add.line = 4;
+    assert(lineOf(&add.head.head) == 4);
+    doubled := evaluate(&add.head.head) * 2;
+    assert(doubled == 10);
+    values := [1, 2, 3];
+    big := values.filter(v => v > 1);
+    assert(big.count == 2);
+    fmt.print("kind narrowing ok");
+}
