@@ -28,8 +28,19 @@ typedef struct IndexReference {
     int      symbol;
 } IndexReference;
 
+// A use of a name as the type a check of its kind narrows it to, e.g the s of s.radius after 'if s.kind == .circle'. A
+// hover shows that type, and completion gives its members
+typedef struct NarrowedUse {
+    AstFile *file;
+    int      start;  // The offsets of the name
+    int      end;
+    Type    *type;
+} NarrowedUse;
+
 typedef struct Index {
     bool         enabled;    // Only 'saad index' records anything
+    bool         narrowings; // Record the narrowed uses: 'saad index' and 'saad complete'
+    DynamicArray narrowed;   // of NarrowedUse
     bool         with_std;   // Also write the uses in the standard library, and its declarations that the program doesn't use: 'saad index --std'
     bool         all_std;    // Check every namespace of the standard library with the program, so the uses in all of it are known: 'saad index --all-std'
     char        *std_path;   // Absolute path of the standard library
@@ -49,6 +60,9 @@ void index_name_use(Ast *site, Pos start, Pos end, AstIdentifier *ident);
 void index_enumerator_use(Ast *site, AstEnumerator *etor);
 int  index_identifier(AstIdentifier *ident);
 void index_insert_piece(AstFile *file, Pos keyword, AstFile *generated, int code_start, int code_end);
+char *enumerator_detail(AstEnumerator *etor);
+void index_narrowed_use(Ast *site, Type *type);
+Type *narrowed_use_at(AstFile *file, int start);
 void index_namespace_use(Ast *site, Pos start, Pos end, Namespace *ns, const char *spelled);
 
 #endif

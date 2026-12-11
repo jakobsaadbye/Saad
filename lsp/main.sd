@@ -113,6 +113,10 @@ handle :: (m: rpc.Message) {
         case "textDocument/rename"     { rename(m); }
         case "textDocument/codeAction" { codeActions(m); }
         case "textDocument/formatting" { formatting(m); }
+        case "textDocument/documentHighlight" { documentHighlights(m); }
+        case "textDocument/typeDefinition"    { typeDefinition(m); }
+        case "textDocument/inlayHint"         { inlayHints(m); }
+        case "textDocument/foldingRange"      { foldingRanges(m); }
         else {
             if rpc.isRequest(m) {
                 rpc.fail(m.id, rpc.MethodNotFound, fmt.sprint("% is not supported", m.name));
@@ -140,7 +144,7 @@ initialize :: (m: rpc.Message) {
     }
     rpc.log(fmt.sprint("The workspace is '%'. The compiler is %", workspaceRoot, compiler));
 
-    capabilities := "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":false}},\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"],\"retriggerCharacters\":[\",\"]},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":%,\"tokenModifiers\":%},\"full\":true},\"renameProvider\":{\"prepareProvider\":true},\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]},\"documentFormattingProvider\":true}";
+    capabilities := "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":false}},\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"],\"retriggerCharacters\":[\",\"]},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":%,\"tokenModifiers\":%},\"full\":true},\"renameProvider\":{\"prepareProvider\":true},\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]},\"documentFormattingProvider\":true,\"documentHighlightProvider\":true,\"typeDefinitionProvider\":true,\"inlayHintProvider\":true,\"foldingRangeProvider\":true}";
     capabilities = fmt.sprint(capabilities, json.encode(TokenTypes), json.encode(TokenModifiers));
     rpc.respond(m.id, fmt.sprint("{\"capabilities\":%,\"serverInfo\":{\"name\":\"saad-lsp\",\"version\":\"0.4.1\"}}", capabilities));
 }
@@ -755,6 +759,13 @@ hover :: (m: rpc.Message) {
 
     // The attributes above the signature, as they are written, e.g @Route("/posts")
     signature := signatureOf(p, sym);
+    // A name that a check of its kind narrows there, e.g s of s.radius after 'if s.kind == .circle'
+    ref := p.referenceAt(place.file, place.at);
+    if ref != null && ref.symbol == sym.id && ref.narrowed != "" {
+        text := fmt.sprint("```saad\n%: %\n```\n\nA `%` narrowed to `%` here by a check of its kind", sym.name, ref.narrowed, sym.detail, ref.narrowed);
+        rpc.respond(m.id, fmt.sprint("{\"contents\":{\"kind\":\"markdown\",\"value\":%}}", json.encode(text)));
+        return;
+    }
     if sym.attributes != "" { signature = fmt.sprint("%\n%", sym.attributes, signature); }
     text := fmt.sprint("```saad\n%\n```", signature);
     // A method of an interface with a body, e.g greet of Named, which the types that implement Named get
@@ -762,12 +773,216 @@ hover :: (m: rpc.Message) {
     if sym.kind == "method" && owner != null && owner.kind == "interface" && signature.indexOf("self: *Self") >= 0 {
         text = fmt.sprint("%\n\n%, of %: the types that implement % have it", text, sym.name, owner.name, owner.name);
     }
+    // A group of a kind enum, e.g expr of 'expr: Expr { num, add }'
+    if sym.kind == "enumMember" && sym.detail.endsWith("}") {
+        text = fmt.sprint("%\n\nA group of values: `x.kind == .%` is true for each of them, and narrows x to its type", text, sym.name);
+    }
     if sym.kind == "insertcode" {
         text = fmt.sprint("%\n\nThe code of this insertcode (from the last build), in build/generated.sd", text);
     } else if sym.doc != "" {
         text = fmt.sprint("%\n\n%", text, sym.doc);
     }
     rpc.respond(m.id, fmt.sprint("{\"contents\":{\"kind\":\"markdown\",\"value\":%}}", json.encode(text)));
+}
+
+// The uses of the name at the position in its file, and its declaration when it is in the file
+documentHighlights :: (m: rpc.Message) {
+    place := placeOf(m.params);
+    sym := symbolAt(place);
+    if sym == null {
+        rpc.respond(m.id, "[]");
+        return;
+    }
+    p := projects.indexRef(place.program);
+    path := p.index.files[place.file];
+    key  := source.keyOf(path);
+    sb := fmt.newStringBuilder(512);
+    sb.addChar('[');
+    count := 0;
+    if sym.file == place.file {
+        sb.addString(fmt.sprint("{\"range\":%,\"kind\":3}", rangeJson(key, path, sym.nameRange)));   // Write: where it is declared
+        count += 1;
+    }
+    for ref in p.index.references {
+        if ref.symbol == sym.id && ref.file == place.file {
+            if count > 0 { sb.addChar(','); }
+            sb.addString(fmt.sprint("{\"range\":%,\"kind\":2}", rangeJson(key, path, ref.range)));   // Read
+            count += 1;
+        }
+    }
+    sb.addChar(']');
+    rpc.respond(m.id, sb.toString());
+}
+
+// The name of the type that a type is written with, e.g Circle of *Circle, [..]Circle, ?Circle, List<Circle> (List) or
+// geometry.Circle. Empty for a type without a name, e.g a function type
+typeNameOf :: (type: string) -> string {
+    at := 0;
+    while at < type.len {
+        ch := type[at];
+        if ch == '*' || ch == '?' || ch == ' ' {
+            at += 1;
+        } else if ch == '[' {
+            while at < type.len && type[at] != ']' { at += 1; }
+            at += 1;
+        } else {
+            break;
+        }
+    }
+    end := at;
+    while end < type.len && (type[end].isLetterOrDigit() || type[end] == '_' || type[end] == '.') { end += 1; }
+    name := type.slice(at, end);
+    dot := name.lastIndexOf(".");
+    if dot >= 0 { name = name.slice(dot + 1); }
+    return name;
+}
+
+// The declaration of the type of the name at the position, e.g Circle for a c: *Circle, or for the c of c.radius where a
+// check of its kind narrows it to a *Circle
+typeDefinition :: (m: rpc.Message) {
+    place := placeOf(m.params);
+    sym := symbolAt(place);
+    if sym == null {
+        rpc.respond(m.id, "null");
+        return;
+    }
+    p := projects.indexRef(place.program);
+    type := sym.detail;
+    ref := p.referenceAt(place.file, place.at);
+    if ref != null && ref.symbol == sym.id && ref.narrowed != "" {
+        type = ref.narrowed;
+    } else if isTypeKind(sym.kind) {
+        type = sym.name;
+    } else if sym.kind == "enumMember" {
+        type = if sym.detail.startsWith(": ") then sym.detail.slice(2) else "";   // e.g ": Num = 0", the subtype of the value
+    } else if sym.kind == "function" || sym.kind == "method" {
+        arrow := sym.detail.lastIndexOf("-> ");   // The type it gives
+        type = if arrow >= 0 then sym.detail.slice(arrow + 3) else "";
+    }
+    name := typeNameOf(type);
+    found: *project.Symbol = null;
+    for *candidate in p.index.symbols {
+        if candidate.name == name && isTypeKind(candidate.kind) && (found == null || candidate.file == sym.file) {
+            found = candidate;
+        }
+    }
+    if found == null {
+        rpc.respond(m.id, "null");
+        return;
+    }
+    rpc.respond(m.id, symbolLocation(p, found.file, found.nameRange));
+}
+
+isTypeKind :: (kind: string) -> bool {
+    return kind == "struct" || kind == "union" || kind == "enum" || kind == "interface" || kind == "typeAlias";
+}
+
+// The types the compiler gives to names that aren't written with one: a variable of 'x := ...' or of a loop, and a
+// parameter of a lambda, e.g the p of 'p => p.age'. Not when the value starts with the type, e.g c := Circle{}
+inlayHints :: (m: rpc.Message) {
+    uri  := m.params.get("textDocument").get("uri").asString();
+    path := source.pathOf(uri);
+    key  := source.keyOf(path);
+    i    := projectFor(key, path);
+    if i < 0 {
+        rpc.respond(m.id, "[]");
+        return;
+    }
+    p    := projects.indexRef(i);
+    file := p.fileNumber(key);
+    from := m.params.get("range").get("start").get("line").asNumber() as int;
+    to   := m.params.get("range").get("end").get("line").asNumber() as int;
+    text := textOf(key, path);
+
+    sb := fmt.newStringBuilder(1024);
+    sb.addChar('[');
+    count := 0;
+    for sym in p.index.symbols {
+        if sym.file != file || sym.detail == "" || (sym.kind != "variable" && sym.kind != "parameter") { continue; }
+        line := sym.nameRange.end.line;
+        if line < from || line > to { continue; }
+        content := text.line(line);
+        after := sym.nameRange.end.character;
+        if after > content.len { continue; }
+        rest := content.slice(after);
+        while rest.len > 0 && rest[0] == ' ' { rest = rest.slice(1); }
+        inferred := false;
+        lambda := content.indexOf("=>", after) >= 0 && content.slice(after, content.indexOf("=>", after)).indexOf(":") < 0;
+        if rest.startsWith("=>") || ((rest.startsWith(",") || rest.startsWith(")")) && lambda) {   // A parameter of a lambda, e.g (a, b) => ...
+            inferred = true;
+        } else if sym.kind == "parameter" {
+            inferred = false;
+        } else if rest.startsWith(":=") {
+            value := rest.slice(2);
+            while value.len > 0 && value[0] == ' ' { value = value.slice(1); }
+            name := typeNameOf(sym.detail);   // e.g Reader of project.Reader, for r := Reader{text: text}
+            written := name != "" && value.startsWith(name) && (value.len == name.len || !(value[name.len].isLetterOrDigit() || value[name.len] == '_'));
+            inferred = !value.startsWith(sym.detail) && !written;
+        } else {
+            inferred = rest.startsWith("in ") || (rest.startsWith(",") && (content.indexOf(" in ", after) >= 0 || content.indexOf(":=", after) >= 0));
+        }
+        if !inferred { continue; }
+        if count > 0 { sb.addChar(','); }
+        sb.addString(fmt.sprint("{\"position\":{\"line\":%,\"character\":%},\"label\":%,\"kind\":1}", line, source.toUtf16(content, after), json.encode(fmt.sprint(": %", sym.detail))));
+        count += 1;
+    }
+    sb.addChar(']');
+    rpc.respond(m.id, sb.toString());
+}
+
+// The blocks of a file, from each '{' to the line before its '}', and the comments and the imports of more than a line
+foldingRanges :: (m: rpc.Message) {
+    uri  := m.params.get("textDocument").get("uri").asString();
+    path := source.pathOf(uri);
+    text := textOf(source.keyOf(path), path);
+
+    sb := fmt.newStringBuilder(1024);
+    sb.addChar('[');
+    count := 0;
+    opened: [..]int;   // The lines of the '{' that are open
+    runStart := -1;    // The first line of the comments or the imports that are in a row
+    runKind  := "";
+    for n in 0..text.lines.count {
+        line := text.line(n as int);
+        trimmed := line;
+        while trimmed.len > 0 && (trimmed[0] == ' ' || trimmed[0] == '\t') { trimmed = trimmed.slice(1); }
+        kind := if trimmed.startsWith("//") then "comment" else if trimmed.startsWith("import ") then "imports" else "";
+        if kind != runKind {
+            if runStart >= 0 && n - 1 > runStart {
+                if count > 0 { sb.addChar(','); }
+                sb.addString(fmt.sprint("{\"startLine\":%,\"endLine\":%,\"kind\":%}", runStart, n - 1, json.encode(runKind)));
+                count += 1;
+            }
+            runStart = if kind != "" then n as int else -1;
+            runKind = kind;
+        }
+        i := 0;
+        while i < line.len {
+            ch := line[i];
+            if ch == '/' && i + 1 < line.len && line[i + 1] == '/' { break; }
+            if ch == '"' || ch == '\'' {   // A string or a character, whose brackets don't count
+                i += 1;
+                while i < line.len && line[i] != ch {
+                    if line[i] == '\\' { i += 1; }
+                    i += 1;
+                }
+            } else if ch == '{' {
+                opened.add(n as int);
+            } else if ch == '}' && opened.count > 0 {
+                start := opened[opened.count - 1];
+                opened.removeAt(opened.count - 1);
+                if n - 1 > start {
+                    if count > 0 { sb.addChar(','); }
+                    sb.addString(fmt.sprint("{\"startLine\":%,\"endLine\":%}", start, n - 1));
+                    count += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+    opened.free();
+    sb.addChar(']');
+    rpc.respond(m.id, sb.toString());
 }
 
 // How a symbol is shown, e.g "area :: method (self: *Circle) -> f32" or "Vec2.x: f32"
@@ -787,7 +1002,7 @@ signatureOf :: (p: *project.Project, sym: *project.Symbol) -> string {
         case "enum"
         case "typeAlias"     => fmt.sprint("% :: %", name, sym.detail);
         case "namespace"     => fmt.sprint("namespace %", name);
-        case "enumMember"    => fmt.sprint("% = %", name, sym.detail);
+        case "enumMember"    => fmt.sprint("%%", name, sym.detail);   // e.g Status.open = 0, NodeKind.num: Num = 0 or NodeKind.expr: Expr { num, add }
         case "constant"      => fmt.sprint("% : % : (constant)", name, sym.detail);
         case "typeParameter" => fmt.sprint("% (a type parameter)", name);
         case "insertcode"    => sym.detail;

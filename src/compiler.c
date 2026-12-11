@@ -1150,6 +1150,7 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     // ----------- Typecheck -----------
     report.typer_time_start = wall_clock();
     if (program_index.enabled || program_completion.enabled) {
+        program_index.narrowings = true;
         // An editor doesn't run the insertcode's, which would be slow: their code is that of the last build
         FILE *last = fopen("build/generated.sd", "rb");
         parser.last_generated_text = "";

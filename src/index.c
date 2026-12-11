@@ -139,6 +139,9 @@ static const char *kind_of(AstIdentifier *ident) {
         AstStruct *owner = struct_of_member(ident);
         return owner && owner->is_union ? "variant" : "field";
     }
+    // A member of a struct, which the parser doesn't flag, e.g radius of Circle :: struct { radius: f32; }
+    AstStruct *owner = (flags & IDENTIFIER_IS_CONSTANT) ? NULL : struct_of_member(ident);
+    if (owner) return owner->is_union ? "variant" : "field";
     if (flags & IDENTIFIER_IS_GLOBAL)   return "global";
     // A variable at the top of a file, e.g 'total := 0;'
     if (!(flags & IDENTIFIER_IS_CONSTANT) && ident->decl && !(ident->decl->flags & DECLARATION_IS_FUNCTION_PARAMETER) &&
@@ -295,6 +298,34 @@ int index_identifier(AstIdentifier *ident) {
     return id;
 }
 
+// What comes after the name of a value of an enum, e.g " = 2", or ": Num = 0" for a value with a subtype, or
+// ": Expr { num, add }" for a group with the values written in its braces
+char *enumerator_detail(AstEnumerator *etor) {
+    StringBuilder sb = sb_init(32);
+    if (etor->subtype) sb_append(&sb, ": %s", type_to_str(etor->subtype));
+    if (!etor->is_group) {
+        sb_append(&sb, " = %lld", (long long)etor->value);
+        return sb_to_string(&sb);
+    }
+    // A group: the values and the groups written in its braces
+    sb_append(&sb, " {");
+    int shown = 0;
+    AstEnum *parent = etor->parent;
+    for (int list = 0; parent && list < 2; list++) {
+        DynamicArray items = list == 0 ? parent->enumerators : parent->groups;
+        for (int i = 0; i < items.count; i++) {
+            AstEnumerator *e = ((AstEnumerator **)items.items)[i];
+            if (e->group != etor) continue;
+            if (shown == 8) { sb_append(&sb, ", ..."); shown++; continue; }
+            if (shown > 8) continue;
+            sb_append(&sb, shown > 0 ? ", %s" : " %s", e->name);
+            shown++;
+        }
+    }
+    sb_append(&sb, " }");
+    return sb_to_string(&sb);
+}
+
 static int index_enumerator(AstEnumerator *etor) {
     if (!program_index.enabled || !has_position((Ast *)etor)) return -1;
 
@@ -311,9 +342,7 @@ static int index_enumerator(AstEnumerator *etor) {
     symbol.kind       = "enumMember";
     symbol.container  = -1;
 
-    StringBuilder sb = sb_init(16);
-    sb_append(&sb, "%lld", (long long)etor->value);
-    symbol.detail = sb_to_string(&sb);
+    symbol.detail = enumerator_detail(etor);
 
     int id = add_symbol(symbol);
     if (etor->parent && !etor->parent->is_anonymous && etor->parent->identifier) {
@@ -401,6 +430,26 @@ void index_operator_use(AstFile *file, Pos from, Pos to, const char *spelled, As
         if (text[0] == '\n') { at.line += 1; at.col = 1; } else { at.col += 1; }
         at.input_idx += 1;
     }
+}
+
+void index_narrowed_use(Ast *site, Type *type) {
+    if (!program_index.narrowings || !has_position(site) || type == NULL) return;
+    if (program_index.narrowed.item_size == 0) program_index.narrowed = da_init(64, sizeof(NarrowedUse));
+    for (int i = program_index.narrowed.count - 1; i >= 0 && i >= program_index.narrowed.count - 8; i--) {   // Checked again, e.g in a loop
+        NarrowedUse *use = &((NarrowedUse *)program_index.narrowed.items)[i];
+        if (use->file == site->file && use->start == site->start.input_idx) { use->type = type; return; }
+    }
+    NarrowedUse use = { site->file, site->start.input_idx, site->end.input_idx, type };
+    da_append(&program_index.narrowed, use);
+}
+
+// The type a name that starts at the offset is narrowed to there, or null
+Type *narrowed_use_at(AstFile *file, int start) {
+    for (int i = 0; i < program_index.narrowed.count; i++) {
+        NarrowedUse *use = &((NarrowedUse *)program_index.narrowed.items)[i];
+        if (use->file == file && use->start == start) return use->type;
+    }
+    return NULL;
 }
 
 void index_identifier_use(Ast *site, AstIdentifier *ident) {
@@ -846,6 +895,20 @@ void write_index_json(FILE *out, bool success) {
         sb_int(&sb, new_id[r->symbol]);
     }
     (void)in_std;
+
+    // The references that are of a narrowed type there: the place of the reference, and the type
+    sb_append(&sb, "\n],\n\"narrowed\": [");
+    bool first_narrowed = true;
+    for (int i = 0; i < kept_references.count; i++) {
+        IndexReference *r = &((IndexReference *)kept_references.items)[i];
+        Type *type = narrowed_use_at(r->file, r->start.input_idx);
+        if (!type) continue;
+        sb_copy_string(&sb, first_narrowed ? "\n" : ",\n");
+        first_narrowed = false;
+        sb_int(&sb, i);
+        sb_copy_string(&sb, ",");
+        json_write_string(&sb, (char *)type_to_str(type));
+    }
 
     sb_append(&sb, "\n],\n\"files\": [");
     for (int i = 0; i < files.count; i++) {

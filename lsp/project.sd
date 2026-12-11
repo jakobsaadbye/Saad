@@ -36,9 +36,10 @@ Symbol :: struct {
 }
 
 Reference :: struct {
-    file:   int;
-    range:  Range;
-    symbol: int;
+    file:     int;
+    range:    Range;
+    symbol:   int;
+    narrowed: string; // The type a check of its kind narrows the name to there, e.g *Circle after s.kind == .circle, or ""
 }
 
 Related :: struct {
@@ -194,6 +195,18 @@ symbol :: method (p: *Project, id: int) -> *Symbol {
 }
 
 // The symbol of the name at the position: a use of it, or its declaration. -1 when there is no name there
+// The use of a name at the position, or null
+referenceAt :: method (p: *Project, file: int, at: Position) -> *Reference {
+    for pass in 0..2 {
+        for *ref in p.index.references {
+            if ref.file == file && contains(ref.range, at, pass == 1) {
+                return ref;
+            }
+        }
+    }
+    return null;
+}
+
 symbolAt :: method (p: *Project, file: int, at: Position) -> int {
     // A cursor right after a name is also on it, but a name that starts there comes first
     for pass in 0..2 {
@@ -245,6 +258,9 @@ free :: method (index: *Index) {
     }
     for file in index.files {
         file.free();
+    }
+    for ref in index.references {
+        ref.narrowed.free();
     }
     index.freeDiagnostics();
     index.symbols.free();
@@ -541,6 +557,15 @@ decodeIndex :: (text: string) -> (Index, string) {
                 r.expect(',');
                 ref.symbol = r.readInt();
                 index.references.add(ref);
+                r.next(',');
+            }
+        } else if key == "narrowed" {
+            r.expect('[');
+            while !r.next(']') && r.failed == "" {
+                at := r.readInt();
+                r.expect(',');
+                type := r.readString();
+                if at >= 0 && at < index.references.count { index.references[at].narrowed = type; } else { type.free(); }
                 r.next(',');
             }
         } else if key == "files" {
