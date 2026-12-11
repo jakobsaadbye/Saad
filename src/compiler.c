@@ -802,21 +802,14 @@ static bool link_imports(Parser *parser, DynamicArray parsed_files) {
     return true;
 }
 
-// Copies a DLL the program imports next to it, e.g packages/raylib/lib/raylib.dll. A DLL of Windows isn't in packages/
+// Copies a DLL the program imports next to it, e.g std/vendor/raylib/lib/raylib.dll. A DLL of Windows isn't in std/vendor
 static char *program_folder(CompilerConfig *config);
 
 static void copy_library(CompilerConfig *config, const char *library) {
-    char *packages = join_path(config->compiler_path, "packages");
-    DIR *d = opendir(packages);
-    if (d == NULL) return;
-    struct dirent *entry;
-    while ((entry = readdir(d)) != NULL) {
-        if (entry->d_name[0] == '.') continue;
-        char path[1024];
-        snprintf(path, sizeof(path), "%s/%s/lib/%s", packages, entry->d_name, library);
-        FILE *from = fopen(path, "rb");
-        if (!from) continue;
-
+    char *path = find_vendor_library(library);   // ir_interp.c
+    if (path == NULL) return;
+    FILE *from = fopen(path, "rb");
+    if (from) {
         char target[1024];
         snprintf(target, sizeof(target), "%s/%s", program_folder(config), library);
         struct stat source_info, target_info;
@@ -831,9 +824,8 @@ static void copy_library(CompilerConfig *config, const char *library) {
             }
         }
         fclose(from);
-        break;
     }
-    closedir(d);
+    free(path);
 }
 
 // Where the program is written: --out, or ./build/out.exe (./build/out.o with --elf)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs tests/raylib/*.sd, which call the functions of raymath (std/vendor/raymath.sd) and the operators of raylib.sd, on
-# Linux. raylib.dll is for Windows, so raymath.h of packages/raylib/include is compiled here instead, with the calling
+# Runs tests/raylib/*.sd, which call the functions of raymath (std/vendor/raylib/raymath.sd) and the operators of raylib.sd, on
+# Linux. raylib.dll is for Windows, so raymath.h of std/vendor/raylib/include is compiled here instead, with the calling
 # convention of Windows (ms_abi) that the compiler uses for extern functions, and its functions renamed to the 'ms_' names of
 # shim.c. The object is put together with the object of the program, and linked like any program.
 #
@@ -30,7 +30,7 @@ typedef struct Matrix { float m0, m4, m8, m12, m1, m5, m9, m13, m2, m6, m10, m14
 #include "raymath.h"
 C
 # With BUILD_LIBTYPE_SHARED, raymath.h declares its functions with __attribute__((visibility("default"))), which becomes ms_abi
-gcc -O1 -w -c -I"$REPO/packages/raylib/include" -DBUILD_LIBTYPE_SHARED '-Dvisibility(x)=ms_abi' "$TMP/raymath.c" -o "$TMP/raymath0.o"
+gcc -O1 -w -c -I"$REPO/std/vendor/raylib/include" -DBUILD_LIBTYPE_SHARED '-Dvisibility(x)=ms_abi' "$TMP/raymath.c" -o "$TMP/raymath0.o"
 nm "$TMP/raymath0.o" | awk '$2 == "T" { print $3 " ms_" $3 }' > "$TMP/names"
 objcopy --redefine-syms="$TMP/names" "$TMP/raymath0.o" "$TMP/raymath.o"
 
