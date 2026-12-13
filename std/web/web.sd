@@ -58,6 +58,19 @@ Method :: enum {
     get,
 }
 
+// A result that is a file instead of JSON, e.g an attachment to download:
+//
+//     @web.endpoint(.get)
+//     attachment :: (session: *Session, id: i64) -> web.File {
+//         return web.File{name: "kvittering.pdf", contentType: "application/pdf", data: bytes};
+//     }
+File :: struct {
+    name:        string;   // What the browser saves it as. Any characters: Content-Disposition gets an ASCII one and UTF-8
+    contentType: string;   // E.g image/png; application/octet-stream when empty
+    data:        string;   // The bytes
+    inline:      bool;     // Shown in the browser, e.g an image, instead of saved
+}
+
 // The kinds of errors that give a status other than 500
 BadRequest   :: ErrorKind{"web.BadRequest"};     // 400
 Unauthorized :: ErrorKind{"web.Unauthorized"};   // 401
@@ -390,6 +403,10 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
     for result, i in f.results {
         if !isErrorType(result.type) { values.add(call.result(i)); }
     }
+    if values.count == 1 && values[0].type.is<File>() {
+        writeFile(w, values[0].data as *File);
+        return;
+    }
     w.setHeader("Content-Type", "application/json");
     if values.count == 0 {
         w.write("null");
@@ -403,6 +420,53 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
         }
         w.write("]");
     }
+}
+
+// The bytes of a File, with its type and its name
+writeFile :: (w: *http.ResponseWriter, file: *File) {
+    contentType := file.contentType;
+    if contentType == "" { contentType = "application/octet-stream"; }
+    w.setHeader("Content-Type", contentType);
+    w.setHeader("Content-Disposition", contentDisposition(file.name, file.inline));
+    w.setHeader("X-Content-Type-Options", "nosniff");
+    w.write(file.data);
+}
+
+// attachment; filename="..." with the name in ASCII, and filename*=UTF-8''... with all of it (RFC 6266), e.g for
+// "nøgle.jpg": attachment; filename="n_gle.jpg"; filename*=UTF-8''n%C3%B8gle.jpg
+contentDisposition :: (name: string, inline: bool) -> string {
+    kind := "attachment";
+    if inline { kind = "inline"; }
+    if name == "" { return kind; }
+    ascii := fmt.newStringBuilder(name.len as int);
+    encoded := fmt.newStringBuilder(name.len as int * 3);
+    i := 0;
+    n := name.len as int;
+    while i < n {
+        c := name[i];
+        plain := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+        if plain {
+            encoded.addChar(c);
+        } else {
+            encoded.addChar('%');
+            encoded.addChar(hexDigit(c >> 4));
+            encoded.addChar(hexDigit(c & 15));
+        }
+        if c >= 128 {
+            // One _ for each character, not each of its bytes
+            if (c & 0xC0) != 0x80 { ascii.addChar('_'); }
+        } else if c == '"' || c == '\\' || c < 32 {
+            ascii.addChar('_');
+        } else {
+            ascii.addChar(c);
+        }
+        i += 1;
+    }
+    return fmt.sprint("%; filename=\"%\"; filename*=UTF-8''%", kind, ascii.toString(), encoded.toString());
+}
+
+hexDigit :: (v: u8) -> u8 {
+    return "0123456789ABCDEF"[v as int];
 }
 
 // What of the type can't be JSON, e.g "Job.run is a function", or empty when all of it can. A parameter is read from JSON,

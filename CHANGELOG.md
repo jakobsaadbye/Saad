@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `web`: an endpoint whose result is a `web.File{name, contentType, data, inline}` answers with the bytes instead of
+  JSON, e.g an attachment to download. The name goes in `Content-Disposition` in ASCII and in UTF-8, so any name is
+  saved as it is
 * `postgres.EntityGenerator`: `fileNames: .camelCase` names the files of the rows and enums in camelCase, e.g
   `entity/orderItem.sd`. The default stays `.snakeCase`
 * `web`: `app.startSessionsFrom(template)` gives each new session a copy of the template, e.g a pointer to what lives

@@ -1,0 +1,68 @@
+// web: an endpoint whose result is a web.File answers with its bytes, its type and its name, instead of JSON
+
+import web;
+import net.http;
+import thread;
+import fmt;
+import errors;
+
+@web.endpoint(.get)
+attachment :: (session: *web.Session, name: string) -> web.File {
+    return web.File{name: name, contentType: "image/png", data: pngBytes()};
+}
+
+@web.endpoint(.get)
+inlineText :: (session: *web.Session) -> web.File {
+    return web.File{data: "hej", inline: true};
+}
+
+@web.endpoint(.get)
+missing :: (session: *web.Session) -> web.File, error {
+    return web.File{}, errors.make("no such file", kind: web.NotFound);
+}
+
+// Bytes that aren't text: 137 P N G 0 1 2
+pngBytes :: () -> string {
+    sb := fmt.newStringBuilder();
+    for b in [137, 'P', 'N', 'G', 0, 1, 2] { sb.addChar(b as u8); }
+    return sb.toString();
+}
+
+run :: (app: *web.App) {
+    app.server.serve();
+}
+
+main :: () {
+    app := web.newApp<web.Session>("/v1");
+    app.server.workers = 1;
+    app.server.log = false;
+    assert(app.server.listen("127.0.0.1:0") == null);
+    base := fmt.sprint("http://%/v1", app.server.listener.addr.toString());
+    thread.spawn(run, app);
+
+    // The bytes as they are, a NUL among them
+    png := http.get(fmt.sprint("%/attachment?name=%", base, "n%C3%B8gle%20%22gammel%22.png"));
+    assert(png.status == 200);
+    assert(png.body == pngBytes());
+    assert(png.body.len == 7);
+    contentType, _ := png.header("Content-Type");
+    assert(contentType == "image/png", contentType);
+    disposition, _ := png.header("Content-Disposition");
+    assert(disposition == "attachment; filename=\"n_gle _gammel_.png\"; filename*=UTF-8''n%C3%B8gle%20%22gammel%22.png", disposition);
+    sniff, _ := png.header("X-Content-Type-Options");
+    assert(sniff == "nosniff");
+
+    // Without a type or a name
+    text := http.get(fmt.sprint("%/inlineText", base));
+    assert(text.body == "hej");
+    contentType, _ = text.header("Content-Type");
+    assert(contentType == "application/octet-stream", contentType);
+    disposition, _ = text.header("Content-Disposition");
+    assert(disposition == "inline", disposition);
+
+    // An error is JSON as always
+    gone := http.get(fmt.sprint("%/missing", base));
+    assert(gone.status == 404);
+    assert(gone.body == "{\"error\":\"no such file\",\"kind\":\"web.NotFound\"}", gone.body);
+    fmt.print("ok");
+}
