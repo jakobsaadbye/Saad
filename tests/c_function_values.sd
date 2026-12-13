@@ -1,0 +1,30 @@
+// A function of C as a value: extern (...) -> T, e.g an address of GetProcAddress or dlsym. A call through it is a call
+// of C, at any address, also an odd one, which a function type of Saad would take for a closure (docs/closures.md)
+use fmt;
+
+extern "C" { strlen :: (s: *u8) -> u64; }
+
+Library :: struct {
+    loaded: bool;
+    length: extern (s: *u8) -> u64;
+}
+
+main :: () {
+    text := "hello".data;
+
+    // From an address, like the functions of a DLL loaded at runtime
+    library: Library;
+    library.length = (strlen as *void) as extern (s: *u8) -> u64;
+    assert(library.length(text) == 5);
+
+    // A function of C itself, with only the types of the parameters
+    length: extern (*u8) -> u64 = strlen;
+    assert(length(text) == 5);
+
+    // Closures still work beside them
+    n := 3;
+    add := (x: int) -> int { return x + n; };
+    kept := escape(add);
+    assert(add(1) == 4 && kept(2) == 5);
+    print("c function values: ok");
+}

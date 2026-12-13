@@ -81,6 +81,17 @@ pthread_create(&id, null, a => run(a, job), null);   // error: the lambda captur
 
 The `argument: *void` of a C callback is how C passes state.
 
+A function of C as a value, e.g of `GetProcAddress` or `dlsym`, has the type `extern (...) -> T`. A call through it is a
+call of C, like one of an extern function: a function type of Saad would give it hidden parameters for its results and
+take an odd address for a closure.
+
+```odin
+sslNew := GetProcAddress(ssl, "SSL_new") as extern (ctx: *void) -> *void;
+handle := sslNew(ctx);
+```
+
+A function of Saad can't be given for one, as it is called differently.
+
 ## Where the captures live
 
 Two ways were weighed, and A is built:

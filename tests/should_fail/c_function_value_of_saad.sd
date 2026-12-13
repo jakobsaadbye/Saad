@@ -1,0 +1,7 @@
+// expect-error: Type mismatch
+
+twice :: (x: int) -> int { return x * 2; }
+
+main :: () {
+    f: extern (int) -> int = twice;   // A function of Saad is called differently than one of C
+}

@@ -4,6 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* A function of C as a value: `extern (...) -> T`, e.g of `GetProcAddress` or `dlsym`. A call through it is a call of C.
+  Before, a function type of Saad was the only one, which passes hidden pointers for the results and takes an odd
+  address for a closure, so calling a function of a DLL through it crashed
+* `net`: TLS on Windows calls the functions of the DLLs of OpenSSL as functions of C. It crashed with an access
+  violation at the first https request, e.g `http.post`
 * `time.local()`: the time now in the zone of the computer, with daylight saving time, e.g for the date of today where
   the program runs, and `time.localOffset()`, its offset in seconds east of UTC
 * `web`: `app.onError(hook)` is called with every error a request ends with, and the status it gives: thrown,

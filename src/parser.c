@@ -2624,6 +2624,24 @@ Type *parse_type(Parser *parser) {
         return (Type *)func_type;
     }
 
+    if (next.type == TOKEN_EXTERN && peek_token(parser, 1).type == '(') {
+        // A function of C, e.g extern (ssl: *void) -> i32 for an address of GetProcAddress or dlsym: a call through
+        // it is a call of C, like one of an extern function, and it can't be a closure (docs/closures.md)
+        eat_token(parser);
+        TypeFunction *func_type;
+        if (starts_function_defn(parser)) {
+            func_type = parse_function_signature(parser);
+        } else {
+            parser->unnamed_parameters = true;
+            func_type = parse_function_signature(parser);
+            parser->unnamed_parameters = false;
+        }
+        if (func_type == NULL) return NULL;
+        func_type->node->calling_convention = CALLING_CONV_MSVC;
+        func_type->head.head.start = next.start;
+        return (Type *)func_type;
+    }
+
     if (next.type == '(') {
         // A function type with only the types of its parameters e.g (T) -> U or (int, string) -> bool
         parser->unnamed_parameters = true;

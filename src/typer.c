@@ -4599,6 +4599,13 @@ bool types_are_equal(Type *lhs, Type *rhs) {
         TypeFunction *left_func = (TypeFunction *) lhs;
         TypeFunction *right_func = (TypeFunction *) rhs;
 
+        // A function of C is called differently: a function of Saad can't be given for an extern (...) -> T. A function
+        // of C can still be given to a C function for a callback, e.g c.free to pthread_key_create
+        bool left_c  = left_func->node->calling_convention == CALLING_CONV_MSVC;
+        bool right_c = right_func->node->calling_convention == CALLING_CONV_MSVC || right_func->node->is_extern;
+        if (left_c && !right_c) {
+            return false;
+        }
         if (left_func->node->parameters.count != right_func->node->parameters.count) {
             return false;
         }
