@@ -314,7 +314,8 @@ int main(int argc, char const *argv[]) {
         printf("\n\nCompiled successfully.\n\n");
         return 0;
     } else {
-        printf("There were errors.\n\n");
+        // When the program itself failed, run_executable said how
+        if (!config.program_failed) printf("There were errors.\n\n");
         return 1;
     }
 }

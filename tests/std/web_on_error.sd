@@ -1,0 +1,81 @@
+// web: app.onError sees every error a request ends with, with its status, and errors.describe gives it with its trace
+
+import web;
+import net.http;
+import thread;
+import fmt;
+import errors;
+
+Session :: struct {
+    @embed base: web.Session;
+    seen: *[..]string;
+}
+
+@web.endpoint(.get)
+missing :: (session: *Session) -> string {
+    return find(7);
+}
+
+find :: (id: int) -> string {
+    throw errors.make("no user with the id %", id, kind: web.NotFound);
+    return "";
+}
+
+@web.endpoint(.get)
+broken :: (session: *Session, n: int) -> int {
+    xs := [1, 2, 3];
+    return xs[n];
+}
+
+@web.endpoint(.get)
+returned :: (session: *Session) -> int, error {
+    return 0, errors.make("the database is gone", cause: errors.make("connection refused"));
+}
+
+@web.endpoint(.get)
+fine :: (session: *Session) -> string {
+    return "ok";
+}
+
+mutex: thread.Mutex;
+seen: [..]string;
+
+record :: (session: *Session, err: error, status: int) {
+    mutex.lock();
+    defer mutex.unlock();
+    hasSession := "a session";
+    if session == null { hasSession = "no session"; }
+    // The hook runs in the memory of the request, which is freed after it: what is kept goes on the heap
+    seen.allocator = heapAllocator();
+    seen.add(fmt.sprint("% % %", status, hasSession, errors.describe(err)).copy(heapAllocator()));
+}
+
+run :: (app: *web.App) {
+    app.server.serve();
+}
+
+main :: () {
+    app := web.newApp<Session>("/v1");
+    app.onError(record);
+    app.server.workers = 1;
+    app.server.log = false;
+    assert(app.server.listen("127.0.0.1:0") == null);
+    base := fmt.sprint("http://%/v1", app.server.listener.addr.toString());
+    thread.spawn(run, app);
+
+    assert(http.get(fmt.sprint("%/fine", base)).status == 200);
+    assert(http.get(fmt.sprint("%/missing", base)).status == 404);
+    assert(http.get(fmt.sprint("%/broken?n=5", base)).status == 500);
+    assert(http.get(fmt.sprint("%/broken?n=x", base)).status == 400);
+    assert(http.get(fmt.sprint("%/returned", base)).status == 500);
+    assert(http.get(fmt.sprint("%/nope", base)).status == 404);
+
+    assert(seen.count == 5, fmt.sprint("%", seen.count));
+    assert(seen[0].startsWith("404 a session web.NotFound: no user with the id 7\n    at find (tests/std/web_on_error.sd:20)\n    at missing (tests/std/web_on_error.sd:16)"), seen[0]);
+    assert(seen[1].startsWith("500 a session Panic: Index 5 is out of bounds, as there are 3 elements\n    at broken (tests/std/web_on_error.sd:27)"), seen[1]);
+    assert(seen[2].startsWith("400 a session web.InvalidParameter: n: 'x' isn't a value of type int"), seen[2]);
+    assert(seen[3].startsWith("500 a session error: the database is gone\n    at returned (tests/std/web_on_error.sd:32)"), seen[3]);
+    assert(seen[3].endsWith("\ncaused by error: connection refused"), seen[3]);
+    assert(seen[4].startsWith("404 no session web.NoEndpoint: There is no endpoint at /v1/nope"), seen[4]);
+    fmt.print("ok");
+}

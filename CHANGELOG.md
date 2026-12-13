@@ -4,6 +4,13 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `web`: `app.onError(hook)` is called with every error a request ends with, and the status it gives: thrown,
+  returned, a Panic, a wrong parameter, or a path without an endpoint (then without a session). With it, web leaves
+  printing the 500s to the program, e.g to log them
+* `errors.describe(err)`: the whole error as text, with its kind, its trace and its causes, as an error that nothing
+  catches is reported
+* `saad run`: a program that ends with an exit code that isn't 0 is said to, instead of "There were errors.", and a crash
+  is named, e.g `The program crashed: access violation, ... (exit code 0xC0000005)`
 * `web`: an endpoint whose result is a `web.File{name, contentType, data, inline}` answers with the bytes instead of
   JSON, e.g an attachment to download. The name goes in `Content-Disposition` in ASCII and in UTF-8, so any name is
   saved as it is
