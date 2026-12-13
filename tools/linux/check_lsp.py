@@ -459,11 +459,11 @@ def main():
     check(client.diagnostics_until(uri, lambda d: d == []) == [], "saved without errors")
 
     print("a file of the standard library")
-    encode = os.path.join(REPO, "std", "json", "encode.sd")
+    encode = os.path.join(REPO, "std", "encodings", "json", "encode.sd")
     encode_text = open(encode).read()
     encode_uri = uri_of(encode)
     client.notify("textDocument/didOpen", {"textDocument": {"uri": encode_uri, "languageId": "saad", "version": 1, "text": encode_text}})
-    check(client.diagnostics_until(encode_uri, lambda d: d == []) == [], "no errors in std/json/encode.sd")
+    check(client.diagnostics_until(encode_uri, lambda d: d == []) == [], "no errors in std/encodings/json/encode.sd")
     encode_line = next(i + 1 for i, line in enumerate(encode_text.split("\n")) if line.startswith("encode ::"))
     m = client.request("textDocument/hover", {"textDocument": {"uri": encode_uri}, "position": position_of(encode_text, encode_line, "encode")})
     value = m["result"]["contents"]["value"] if m["result"] else ""
@@ -479,7 +479,7 @@ def main():
     check("Writer" in names and "writeAny" in names, f"the outline of encode.sd: {names[:12]}")
 
     print("a change to the program doesn't index the standard library again")
-    std_runs = lambda: sum("Indexed" in line and "/std/json/encode.sd" in line for line in client.log)
+    std_runs = lambda: sum("Indexed" in line and "/std/encodings/json/encode.sd" in line for line in client.log)
     before = std_runs()
     edited = text.replace("    n: Count = Limit;", "    n: Count = Limit; extra := 1;")
     client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 60}, "contentChanges": [{"text": edited}]})

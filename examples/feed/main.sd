@@ -12,7 +12,7 @@
 // another process makes them). See README.md
 
 import web;
-import json;
+import encodings.json;
 import jwt;
 import dbms;
 import dbms.sqlite;

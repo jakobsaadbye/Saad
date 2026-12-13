@@ -1,4 +1,4 @@
-namespace toml;
+namespace encodings.toml;
 
 // TOML (https://toml.io), e.g a file of settings:
 //
@@ -19,7 +19,7 @@ namespace toml;
 // Dates and times are read as strings, e.g "2026-12-13T10:00:00Z", which json.decode reads into a time.Time.
 // A key given twice is an error.
 
-import json;
+import encodings.json;
 import fmt;
 import errors;
 

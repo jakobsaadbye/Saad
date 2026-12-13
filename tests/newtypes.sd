@@ -2,7 +2,7 @@
 // itself, and has methods of its own
 
 use fmt;
-import json;
+import encodings.json;
 
 Meters :: newtype f64;
 Feet   :: newtype f64;

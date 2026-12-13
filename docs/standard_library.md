@@ -24,7 +24,6 @@ std/
   c/            namespace c: bindings for the C runtime (stdio, stdlib, string)
   cli/          namespace cli: the arguments of the command line, read into a struct (cli.parseArguments<T>)
   collections/  namespace collections: PriorityQueue<T> (priority_queue.sd), smallest first
-  toml/         namespace toml: TOML into a json.Value or a struct
   crypto/       namespace crypto: SHA-256 and HMAC-SHA256 (sha256.sd), seal and open (seal.sd)
   errors/       namespace errors: errors.make, errors.typed and errors.wrap, which make errors (see docs/errors.md)
   dbms/         namespace dbms: run SQL and read rows into structs, dbms.Table<T> and dbms.KeyedTable<T, K> (see docs/dbms.md)
@@ -33,7 +32,8 @@ std/
     sqlite/         namespace dbms.sqlite: the SQLite driver, with prepared statements kept per connection
   fmt/          namespace fmt: print, sprint, StringBuilder, and FormatLike, the format check of print (check.sd)
   io/           namespace io: bytes on stdin, stdout and stderr
-  json/         namespace json: encode, decode, parse and json.Value
+  encodings/    Text formats of data, imported as encodings.json or encodings.toml:
+    json/         namespace encodings.json: encode, decode, parse and json.Value
   net/          namespace net: TCP connections and listeners, and TLS with OpenSSL (tls.sd)
     sys.sd          namespace net.sys: the typed bindings of Winsock and BSD sockets
     http/           namespace net.http: an HTTP/1.1 server with a router, forms, cookies, basic auth and the files of a
@@ -732,6 +732,8 @@ of the key. `crypto.chacha20(key, nonce, counter, data)` is the cipher alone.
 ## toml
 
 ```odin
+import encodings.toml;   // toml.parse, toml.decode
+
 Microsoft :: struct {
     clientId: string;
     tenant:   string = "organizations";   // kept when the file doesn't have it
@@ -830,6 +832,8 @@ open.peek(); open.count(); open.isEmpty(); open.clear(); open.free();
 ## json
 
 ```odin
+import encodings.json;   // json.encode, json.decode, json.parse
+
 Person :: struct {
     @json.Field(name: "first_name")
     firstName: string;

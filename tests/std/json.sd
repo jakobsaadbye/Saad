@@ -1,6 +1,6 @@
-// std/json: encode, decode and parse
+// std/encodings/json: encode, decode and parse
 
-import json;
+import encodings.json;
 import fmt;
 
 Status :: enum { open, closed }

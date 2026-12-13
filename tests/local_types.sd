@@ -1,6 +1,6 @@
 // Structs and enums declared in a function or a block. Each is a type of its own, also when another type has its name
 import fmt;
-import json;
+import encodings.json;
 
 first :: () -> string {
     P :: struct {

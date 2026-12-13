@@ -1,7 +1,7 @@
 // cli.parseArguments: the options of the command line, read into a struct. The test starts itself again with the
 // arguments of each case (CLI_TEST says which struct), and the started one writes what it read as JSON, or the mistake
 import cli;
-import json;
+import encodings.json;
 import os;
 use fmt;
 

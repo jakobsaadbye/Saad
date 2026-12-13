@@ -4,7 +4,7 @@
 
 ```
 saad fmt .                 # every .sd file in this folder and the folders in it, but not build or hidden folders
-saad fmt main.sd std/json  # files and folders
+saad fmt main.sd std/encodings/json  # files and folders
 saad fmt --check .         # only list the files that aren't formatted, and fail if there are any, e.g in CI
 saad fmt --stdout main.sd  # write the formatted file instead of changing it, e.g for an editor
 ```

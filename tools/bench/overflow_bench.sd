@@ -7,7 +7,7 @@
 // 2. Sorting a list of 1M numbers, whose index arithmetic is checked
 // 3. Encoding a list of structs as JSON
 
-import json;
+import encodings.json;
 import time;
 import fmt;
 

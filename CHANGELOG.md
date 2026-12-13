@@ -4,7 +4,10 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
-* `std/toml`: `toml.parse(text)` gives a `json.Value` of a TOML text, and `toml.decode<T>(text)` reads it into a struct
+* `json` and `toml` are in the folder `std/encodings/`, as the namespaces `encodings.json` and `encodings.toml`, so
+  a program writes `import encodings.json;` and `import encodings.toml;`. They are still used as `json.encode(x)` and
+  `toml.decode<T>(text)`. More formats of data go there too
+* `std/encodings/toml`: `toml.parse(text)` gives a `json.Value` of a TOML text, and `toml.decode<T>(text)` reads it into a struct
   with the rules of `json.decode`, e.g a file of settings. Tables, arrays of tables, dotted and quoted keys, inline
   tables, all the strings, numbers and booleans of TOML; dates are strings
 * `s.trim()`, `s.trimStart()` and `s.trimEnd()`: a string without spaces, tabs and line breaks at its ends, without a copy

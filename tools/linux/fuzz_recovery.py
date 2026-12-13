@@ -21,7 +21,7 @@ PROGRAMS = [
     ("tests/switch.sd", ["tests/switch.sd"]),
     ("tests/unions.sd", ["tests/unions.sd"]),
     ("tests/generic_structs.sd", ["tests/generic_structs.sd"]),
-    ("tests/std/json.sd", ["tests/std/json.sd", "std/json/decode.sd", "std/json/encode.sd"]),
+    ("tests/std/json.sd", ["tests/std/json.sd", "std/encodings/json/decode.sd", "std/encodings/json/encode.sd"]),
     ("tests/namespaces.sd", ["tests/namespaces.sd", "tests/namespaces/geometry/shapes.sd"]),
     ("examples/breakout/breakout.sd", ["examples/breakout/breakout.sd"]),
     ("lsp/main.sd", ["lsp/main.sd", "lsp/project.sd", "lsp/source.sd", "lsp/rpc.sd"]),

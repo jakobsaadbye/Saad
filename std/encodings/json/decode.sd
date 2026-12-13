@@ -1,4 +1,4 @@
-namespace json;
+namespace encodings.json;
 
 // Reads JSON text into a value through reflection, e.g
 //
