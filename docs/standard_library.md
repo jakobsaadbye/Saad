@@ -348,6 +348,7 @@ fmt.print(t.format("Mon 2 Jan 2006 15:04"));     // Go's layout of Mon Jan 2 15:
 fmt.print(t.format(time.RFC3339));               // also DateTime, DateOnly and TimeOnly
 parsed, ok := time.parse("2026-11-02 10:15:00.25+01");   // RFC 3339 and ISO 8601, like Postgres writes them
 copenhagen := t.inOffset(3600);                  // the same instant, shown at +01:00
+today := time.local().format(time.DateOnly);     // now in the zone of the computer, also time.localOffset()
 
 seconds := t.unix();
 again := time.fromUnix(seconds);

@@ -42,6 +42,21 @@ FindData :: struct {
     alternateName:  [14]u8;
 }
 
+// TIME_ZONE_INFORMATION, of GetTimeZoneInformation. The biases are minutes west of UTC: the zone's is bias, and
+// standardBias or daylightBias is added to it in the part of the year it is in. A SYSTEMTIME is eight u16
+TimeZoneInformation :: struct {
+    bias:         i32;
+    standardName: [32]u16;
+    standardDate: [8]u16;
+    standardBias: i32;
+    daylightName: [32]u16;
+    daylightDate: [8]u16;
+    daylightBias: i32;
+}
+
+TimeZoneIdStandard :: 1; // GetTimeZoneInformation: the zone is in standard time now
+TimeZoneIdDaylight :: 2; // GetTimeZoneInformation: the zone is in daylight saving time now
+
 extern "sys:kernel32.dll" {
     CreateThread :: (
         lpThreadAttributes: *void,  // NULL for default
@@ -76,6 +91,7 @@ extern "sys:kernel32.dll" {
     QueryPerformanceCounter   :: (lpPerformanceCount: *i64) -> bool;
     QueryPerformanceFrequency :: (lpFrequency: *i64) -> bool;
     GetSystemTimeAsFileTime   :: (lpSystemTimeAsFileTime: *u64);  // 100 nanosecond intervals since January 1, 1601 (UTC)
+    GetTimeZoneInformation    :: (lpTimeZoneInformation: *TimeZoneInformation) -> u32;  // TimeZoneIdStandard, ...Daylight, 0 or 0xFFFFFFFF
 
     //
     // Files and the standard streams

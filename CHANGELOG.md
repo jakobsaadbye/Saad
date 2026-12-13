@@ -4,6 +4,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `time.local()`: the time now in the zone of the computer, with daylight saving time, e.g for the date of today where
+  the program runs, and `time.localOffset()`, its offset in seconds east of UTC
 * `web`: `app.onError(hook)` is called with every error a request ends with, and the status it gives: thrown,
   returned, a Panic, a wrong parameter, or a path without an endpoint (then without a session). With it, web leaves
   printing the 500s to the program, e.g to log them

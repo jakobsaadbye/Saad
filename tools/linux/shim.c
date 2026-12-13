@@ -263,6 +263,9 @@ MS int32_t ms_BCryptGenRandom(void *algorithm, uint8_t *buffer, uint32_t count, 
 MS int  ms_QueryPerformanceCounter(int64_t *c) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); *c = (int64_t) t.tv_sec * 1000000000 + t.tv_nsec; return 1; }
 MS int  ms_QueryPerformanceFrequency(int64_t *f) { *f = 1000000000; return 1; }
 MS void ms_GetSystemTimeAsFileTime(uint64_t *ft) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); *ft = ((uint64_t) t.tv_sec + 11644473600ULL) * 10000000ULL + (uint64_t) t.tv_nsec / 100; }
+// The bias of the zone of the computer in minutes west of UTC, as TIME_ZONE_INFORMATION's first field, with its
+// daylight saving in it: TIME_ZONE_ID_UNKNOWN, so the other fields, which stay 0, don't count
+MS uint32_t ms_GetTimeZoneInformation(int32_t *info) { time_t now = time(NULL); struct tm local; localtime_r(&now, &local); memset(info, 0, 172); info[0] = (int32_t) (-local.tm_gmtoff / 60); return 0; }
 #define F1(name) MS double ms_##name(double x) { return name(x); } MS float ms_##name##f(float x) { return name##f(x); }
 F1(ceil) F1(floor) F1(fabs) F1(round) F1(trunc) F1(rint) F1(nearbyint)
 F1(sin) F1(cos) F1(tan) F1(asin) F1(acos) F1(atan) F1(sinh) F1(cosh) F1(tanh) F1(sqrt) F1(exp) F1(log) F1(log10)

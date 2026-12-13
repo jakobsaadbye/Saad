@@ -83,6 +83,9 @@ main :: () {
     // The clock
     now := time.now();
     assert(now.year() >= 2025 && now.after(t) && time.since(t) > 0);
+    // The zone of the computer: the same instant, at a whole number of quarter hours from UTC
+    here := time.local();
+    assert(here.offset == time.localOffset() && here.offset % 900 == 0 && here.sub(time.now()) <= time.Second);
     start := time.clock();
     assert(time.clock() >= start);
 
