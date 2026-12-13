@@ -31,10 +31,17 @@ EntityGenerator :: struct {
     schema:           string = "public";    // The schema whose tables are written
     entities:         string = "entities";  // The namespace of the rows and enums, in the folder entity
     database:         string = "database";  // The namespace of database.sd: the tables, Database and open
+    fileNames:        FileNames = .snakeCase;  // entity/order_item.sd, or entity/orderItem.sd with .camelCase
 
     typeNames:     Map<string, string>;     // A name for the struct of a table or an enum, e.g people is Person
     relationNames: Map<string, string>;     // A name for a method of a relation, by table.method, e.g posts.author
     skip:          [..]string;              // Tables that are left out
+}
+
+// How the files of the rows and enums are named
+FileNames :: enum {
+    snakeCase,   // entity/order_item.sd
+    camelCase,   // entity/orderItem.sd
 }
 
 // What run() did
@@ -280,16 +287,27 @@ Member :: struct {
     defaulted: bool;     // Has a default the database computes, e.g now(), but the program can write it
 }
 
-// The file of a row or an enum, e.g entity/order_item.sd. A row with the name of an enum gets _table
+// The file of a row or an enum, e.g entity/order_item.sd, or entity/orderItem.sd with fileNames .camelCase. A row
+// with the name of an enum gets _table (Table)
 @private
 fileNameOf :: method (w: *Writer, name: string, isEnum: bool) -> string {
-    file := dbms.columnName(camelCase(name));
+    file := w.fileStem(name);
     if !isEnum {
         for e in w.enums {
-            if dbms.columnName(camelCase(e.name)) == file { return fmt.sprint("entity/%_table.sd", file); }
+            if w.fileStem(e.name) == file {
+                if w.g.fileNames == .camelCase { return fmt.sprint("entity/%Table.sd", file); }
+                return fmt.sprint("entity/%_table.sd", file);
+            }
         }
     }
     return fmt.sprint("entity/%.sd", file);
+}
+
+// The name of a file without .sd, e.g order_item or orderItem
+@private
+fileStem :: method (w: *Writer, name: string) -> string {
+    if w.g.fileNames == .camelCase { return camelCase(name); }
+    return dbms.columnName(camelCase(name));
 }
 
 @private
