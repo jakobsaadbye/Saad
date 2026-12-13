@@ -21,7 +21,8 @@ import errors;
 TlsError :: ErrorKind{"net.TlsError"};   // The TLS handshake failed, e.g the certificate isn't valid for the host
 
 // OpenSSL is loaded when TLS is started the first time, so a program without TLS doesn't need it. On Windows from its
-// DLLs with LoadLibraryA, and on Linux through tools/linux/shim_ssl.c
+// DLLs with LoadLibraryA, and on Linux through tools/linux/shim_ssl.c. The functions of the DLLs are of C, so their
+// types are extern (...): a function type of Saad is called differently. long is 32 bits on Windows
 #if OS == .windows {
     extern "sys:kernel32.dll" {
         LoadLibraryA   :: (lpLibFileName: c.string) -> *void;
@@ -32,25 +33,25 @@ TlsError :: ErrorKind{"net.TlsError"};   // The TLS handshake failed, e.g the ce
     OpenSsl :: struct {
         loaded:                           bool;
         failed:                           bool;
-        TLS_client_method:                () -> *void;
-        SSL_CTX_new:                      (sslMethod: *void) -> *void;
-        SSL_CTX_free:                     (ctx: *void);
-        SSL_CTX_set_default_verify_paths: (ctx: *void) -> i32;
-        SSL_CTX_set_verify:               (ctx: *void, mode: i32, callback: *void);
-        SSL_new:                          (ctx: *void) -> *void;
-        SSL_free:                         (ssl: *void);
-        SSL_set_fd:                       (ssl: *void, fd: i32) -> i32;
-        SSL_ctrl:                         (ssl: *void, command: i32, larg: i64, parg: *void) -> i64;
-        SSL_set1_host:                    (ssl: *void, hostname: c.string) -> i32;
-        SSL_connect:                      (ssl: *void) -> i32;
-        SSL_read:                         (ssl: *void, buffer: *u8, count: i32) -> i32;
-        SSL_write:                        (ssl: *void, buffer: *u8, count: i32) -> i32;
-        SSL_get_error:                    (ssl: *void, result: i32) -> i32;
-        SSL_shutdown:                     (ssl: *void) -> i32;
-        SSL_get_verify_result:            (ssl: *void) -> i64;
-        ERR_get_error:                    () -> u64;
-        ERR_error_string_n:               (code: u64, buffer: *u8, length: u64);
-        X509_verify_cert_error_string:    (code: i64) -> c.string;
+        TLS_client_method:                extern () -> *void;
+        SSL_CTX_new:                      extern (sslMethod: *void) -> *void;
+        SSL_CTX_free:                     extern (ctx: *void);
+        SSL_CTX_set_default_verify_paths: extern (ctx: *void) -> i32;
+        SSL_CTX_set_verify:               extern (ctx: *void, mode: i32, callback: *void);
+        SSL_new:                          extern (ctx: *void) -> *void;
+        SSL_free:                         extern (ssl: *void);
+        SSL_set_fd:                       extern (ssl: *void, fd: i32) -> i32;
+        SSL_ctrl:                         extern (ssl: *void, command: i32, larg: i32, parg: *void) -> i32;   // long is 32 bits on Windows
+        SSL_set1_host:                    extern (ssl: *void, hostname: c.string) -> i32;
+        SSL_connect:                      extern (ssl: *void) -> i32;
+        SSL_read:                         extern (ssl: *void, buffer: *u8, count: i32) -> i32;
+        SSL_write:                        extern (ssl: *void, buffer: *u8, count: i32) -> i32;
+        SSL_get_error:                    extern (ssl: *void, result: i32) -> i32;
+        SSL_shutdown:                     extern (ssl: *void) -> i32;
+        SSL_get_verify_result:            extern (ssl: *void) -> i32;
+        ERR_get_error:                    extern () -> u32;
+        ERR_error_string_n:               extern (code: u32, buffer: *u8, length: u64);
+        X509_verify_cert_error_string:    extern (code: i32) -> c.string;
     }
 
     @private openSsl: OpenSsl;
@@ -72,61 +73,61 @@ TlsError :: ErrorKind{"net.TlsError"};   // The TLS handshake failed, e.g the ce
         address: *void;
         address = GetProcAddress(ssl, "TLS_client_method");
         if address == null { missing = true; }
-        openSsl.TLS_client_method = address as () -> *void;
+        openSsl.TLS_client_method = address as extern () -> *void;
         address = GetProcAddress(ssl, "SSL_CTX_new");
         if address == null { missing = true; }
-        openSsl.SSL_CTX_new = address as (sslMethod: *void) -> *void;
+        openSsl.SSL_CTX_new = address as extern (sslMethod: *void) -> *void;
         address = GetProcAddress(ssl, "SSL_CTX_free");
         if address == null { missing = true; }
-        openSsl.SSL_CTX_free = address as (ctx: *void);
+        openSsl.SSL_CTX_free = address as extern (ctx: *void);
         address = GetProcAddress(ssl, "SSL_CTX_set_default_verify_paths");
         if address == null { missing = true; }
-        openSsl.SSL_CTX_set_default_verify_paths = address as (ctx: *void) -> i32;
+        openSsl.SSL_CTX_set_default_verify_paths = address as extern (ctx: *void) -> i32;
         address = GetProcAddress(ssl, "SSL_CTX_set_verify");
         if address == null { missing = true; }
-        openSsl.SSL_CTX_set_verify = address as (ctx: *void, mode: i32, callback: *void);
+        openSsl.SSL_CTX_set_verify = address as extern (ctx: *void, mode: i32, callback: *void);
         address = GetProcAddress(ssl, "SSL_new");
         if address == null { missing = true; }
-        openSsl.SSL_new = address as (ctx: *void) -> *void;
+        openSsl.SSL_new = address as extern (ctx: *void) -> *void;
         address = GetProcAddress(ssl, "SSL_free");
         if address == null { missing = true; }
-        openSsl.SSL_free = address as (ssl: *void);
+        openSsl.SSL_free = address as extern (ssl: *void);
         address = GetProcAddress(ssl, "SSL_set_fd");
         if address == null { missing = true; }
-        openSsl.SSL_set_fd = address as (ssl: *void, fd: i32) -> i32;
+        openSsl.SSL_set_fd = address as extern (ssl: *void, fd: i32) -> i32;
         address = GetProcAddress(ssl, "SSL_ctrl");
         if address == null { missing = true; }
-        openSsl.SSL_ctrl = address as (ssl: *void, command: i32, larg: i64, parg: *void) -> i64;
+        openSsl.SSL_ctrl = address as extern (ssl: *void, command: i32, larg: i32, parg: *void) -> i32;
         address = GetProcAddress(ssl, "SSL_set1_host");
         if address == null { missing = true; }
-        openSsl.SSL_set1_host = address as (ssl: *void, hostname: c.string) -> i32;
+        openSsl.SSL_set1_host = address as extern (ssl: *void, hostname: c.string) -> i32;
         address = GetProcAddress(ssl, "SSL_connect");
         if address == null { missing = true; }
-        openSsl.SSL_connect = address as (ssl: *void) -> i32;
+        openSsl.SSL_connect = address as extern (ssl: *void) -> i32;
         address = GetProcAddress(ssl, "SSL_read");
         if address == null { missing = true; }
-        openSsl.SSL_read = address as (ssl: *void, buffer: *u8, count: i32) -> i32;
+        openSsl.SSL_read = address as extern (ssl: *void, buffer: *u8, count: i32) -> i32;
         address = GetProcAddress(ssl, "SSL_write");
         if address == null { missing = true; }
-        openSsl.SSL_write = address as (ssl: *void, buffer: *u8, count: i32) -> i32;
+        openSsl.SSL_write = address as extern (ssl: *void, buffer: *u8, count: i32) -> i32;
         address = GetProcAddress(ssl, "SSL_get_error");
         if address == null { missing = true; }
-        openSsl.SSL_get_error = address as (ssl: *void, result: i32) -> i32;
+        openSsl.SSL_get_error = address as extern (ssl: *void, result: i32) -> i32;
         address = GetProcAddress(ssl, "SSL_shutdown");
         if address == null { missing = true; }
-        openSsl.SSL_shutdown = address as (ssl: *void) -> i32;
+        openSsl.SSL_shutdown = address as extern (ssl: *void) -> i32;
         address = GetProcAddress(ssl, "SSL_get_verify_result");
         if address == null { missing = true; }
-        openSsl.SSL_get_verify_result = address as (ssl: *void) -> i64;
+        openSsl.SSL_get_verify_result = address as extern (ssl: *void) -> i32;
         address = GetProcAddress(crypto, "ERR_get_error");
         if address == null { missing = true; }
-        openSsl.ERR_get_error = address as () -> u64;
+        openSsl.ERR_get_error = address as extern () -> u32;
         address = GetProcAddress(crypto, "ERR_error_string_n");
         if address == null { missing = true; }
-        openSsl.ERR_error_string_n = address as (code: u64, buffer: *u8, length: u64);
+        openSsl.ERR_error_string_n = address as extern (code: u32, buffer: *u8, length: u64);
         address = GetProcAddress(crypto, "X509_verify_cert_error_string");
         if address == null { missing = true; }
-        openSsl.X509_verify_cert_error_string = address as (code: i64) -> c.string;
+        openSsl.X509_verify_cert_error_string = address as extern (code: i32) -> c.string;
         openSsl.failed = missing;
         openSsl.loaded = !missing;
         return openSsl.loaded;
@@ -235,7 +236,7 @@ sslSetFd :: (ssl: *void, fd: i32) -> i32 {
 @private
 sslCtrl :: (ssl: *void, command: i32, larg: i64, parg: *void) -> i64 {
     #if OS == .windows {
-        return openSsl.SSL_ctrl(ssl, command, larg, parg);
+        return openSsl.SSL_ctrl(ssl, command, larg as i32, parg) as i64;
     } else {
         return SSL_ctrl(ssl, command, larg, parg);
     }
@@ -298,7 +299,7 @@ sslShutdown :: (ssl: *void) -> i32 {
 @private
 sslGetVerifyResult :: (ssl: *void) -> i64 {
     #if OS == .windows {
-        return openSsl.SSL_get_verify_result(ssl);
+        return openSsl.SSL_get_verify_result(ssl) as i64;
     } else {
         return SSL_get_verify_result(ssl);
     }
@@ -307,7 +308,7 @@ sslGetVerifyResult :: (ssl: *void) -> i64 {
 @private
 errGetError :: () -> u64 {
     #if OS == .windows {
-        return openSsl.ERR_get_error();
+        return openSsl.ERR_get_error() as u64;
     } else {
         return ERR_get_error();
     }
@@ -316,7 +317,7 @@ errGetError :: () -> u64 {
 @private
 errErrorStringN :: (code: u64, buffer: *u8, length: u64) {
     #if OS == .windows {
-        openSsl.ERR_error_string_n(code, buffer, length);
+        openSsl.ERR_error_string_n(code as u32, buffer, length);
     } else {
         ERR_error_string_n(code, buffer, length);
     }
@@ -325,7 +326,7 @@ errErrorStringN :: (code: u64, buffer: *u8, length: u64) {
 @private
 x509VerifyCertErrorString :: (code: i64) -> c.string {
     #if OS == .windows {
-        return openSsl.X509_verify_cert_error_string(code);
+        return openSsl.X509_verify_cert_error_string(code as i32);
     } else {
         return X509_verify_cert_error_string(code);
     }
