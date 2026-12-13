@@ -66,6 +66,25 @@ toLower :: method (s: string) -> string {
     return result;
 }
 
+// The string without spaces, tabs and line breaks at its start. Not a copy
+trimStart :: method (s: string) -> string {
+    start: i64 = 0;
+    while start < s.len && (s[start] as char).isSpace() { start += 1; }
+    return s.slice(start);
+}
+
+// The string without spaces, tabs and line breaks at its end. Not a copy
+trimEnd :: method (s: string) -> string {
+    end := s.len;
+    while end > 0 && (s[end - 1] as char).isSpace() { end -= 1; }
+    return s.slice(0, end);
+}
+
+// The string without spaces, tabs and line breaks at its start and end, e.g "  a b \n".trim() is "a b". Not a copy
+trim :: method (s: string) -> string {
+    return s.trimStart().trimEnd();
+}
+
 startsWith :: method (s: string, str: string) -> bool {
     if s.len < str.len {
         return false; // It read past the end of s before, which the bounds checks found
