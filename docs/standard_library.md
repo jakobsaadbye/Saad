@@ -601,6 +601,17 @@ app.setMessage(web.InternalError, "internal server error");
   `web.MethodNotAllowed`, and `web.InternalError` for the message of every 500. Any kind can be given a message,
   also the program's own.
 * `onStart` and `onFinish` run for every request that has an endpoint, also when its parameters are wrong.
+* An endpoint whose result is a `web.File` answers with a file instead of JSON, e.g an attachment:
+
+  ```odin
+  @web.endpoint(.get)
+  receipt :: (session: *Session, id: i64) -> web.File {
+      return web.File{name: "kvittering.pdf", contentType: "application/pdf", data: pdfBytes(id)};
+  }
+  ```
+
+  `data` is the bytes. `contentType` is `application/octet-stream` when empty. The browser saves the file under
+  `name`, which can have any characters; `inline: true` shows it instead, e.g an image. An error is JSON as always.
 * `app.startSessionsFrom(Session{service: &service})`: each new session starts as a copy of the template, before
   `onStart`, so what lives as long as the program, e.g its settings and a `dbms.Pool`, is reached through
   `session.service` and not through a global. Without a template a session starts as zeros. Its `web.Session` is
