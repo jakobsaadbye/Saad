@@ -74,7 +74,7 @@ main :: () {
     for file in other { code = sprint("%%", code, file.code); }
     assert(code.indexOf("Customer :: struct {") >= 0 && code.indexOf("User :: struct") < 0);
     assert(code.indexOf("OrderState :: enum") >= 0 && code.indexOf("status: OrderState") >= 0);
-    assert(code.indexOf("buyer :: method () -> (*Customer, error)") >= 0);
+    assert(code.indexOf("buyer :: () -> (*Customer, error)") >= 0);
     assert(code.indexOf("Category") < 0 && code.indexOf("categories") < 0);
 
     conn.close();

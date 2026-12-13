@@ -4,6 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `dbms`: the files of `postgres.EntityGenerator` compile again: relation methods are written without `method`, and
+  `dbms.related` (the one end, e.g `post.author()`) works again since lambdas became `Code`. `where`, `orderBy` and
+  `select` compute the values of a lambda that aren't of the row when they are called, so a query given by a function
+  or a method, e.g `author.posts()`, no longer reads the stack of a function that returned. Tested on SQLite in
+  `tests/std/dbms_relations.sd`
 * Kind enums: `NodeKind :: enum: Node { ... }` is the kind of the struct `Node`, whose one `NodeKind` member is its kind.
   `value: Type` on an enum value gives it a subtype, the struct that a struct holding that kind is, and
   `expr: Expr { name: Name, binary: Binary }` names a group of values with the subtype they have in common. Each subtype
