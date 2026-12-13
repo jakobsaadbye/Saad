@@ -1,0 +1,54 @@
+// web: each new session starts as a copy of the template of app.startSessionsFrom, so the endpoints reach what lives
+// as long as the program through their session, without a global
+
+import web;
+import net.http;
+import thread;
+import fmt;
+
+// What lives as long as the program, e.g its settings
+Service :: struct {
+    greeting: string;
+    calls:    int;
+    mutex:    thread.Mutex;
+}
+
+Session :: struct {
+    @embed base: web.Session;
+    service: *Service;
+    name:    string;   // Of the request: each session starts with the template's
+}
+
+@web.endpoint(.get)
+greet :: (session: *Session, who: string) -> string {
+    session.service.mutex.lock();
+    session.service.calls += 1;
+    session.service.mutex.unlock();
+    old := session.name;
+    session.name = who;   // Changes only this session, not the template
+    return fmt.sprint("% %, before: %", session.service.greeting, who, old);
+}
+
+run :: (app: *web.App) {
+    app.server.serve();
+}
+
+main :: () {
+    service := new(Service);
+    service.greeting = "Hej";
+    app := web.newApp<Session>("/v1");
+    app.startSessionsFrom(Session{service: service, name: "nobody"});
+    app.server.workers = 1;
+    app.server.log = false;
+    assert(app.server.listen("127.0.0.1:0") == null);
+    base := fmt.sprint("http://%/v1", app.server.listener.addr.toString());
+    thread.spawn(run, app);
+
+    first := http.get(fmt.sprint("%/greet?who=Anna", base));
+    assert(first.status == 200);
+    assert(first.body == "\"Hej Anna, before: nobody\"", first.body);
+    second := http.get(fmt.sprint("%/greet?who=Bo", base));
+    assert(second.body == "\"Hej Bo, before: nobody\"", second.body);
+    assert(service.calls == 2);
+    fmt.print("ok");
+}

@@ -601,6 +601,10 @@ app.setMessage(web.InternalError, "internal server error");
   `web.MethodNotAllowed`, and `web.InternalError` for the message of every 500. Any kind can be given a message,
   also the program's own.
 * `onStart` and `onFinish` run for every request that has an endpoint, also when its parameters are wrong.
+* `app.startSessionsFrom(Session{service: &service})`: each new session starts as a copy of the template, before
+  `onStart`, so what lives as long as the program, e.g its settings and a `dbms.Pool`, is reached through
+  `session.service` and not through a global. Without a template a session starts as zeros. Its `web.Session` is
+  always the request's own.
 * The session is new for each request, and freed with it. While the endpoint runs, the allocator of the thread is the
   arena of the request, so what it allocates, also its result, is freed after the response. Give what lives longer
   the heap, e.g `post.title.copy(mem.heap())`. A `dbms.Pool` gives each session a connection (see `docs/dbms.md`).
