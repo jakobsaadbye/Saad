@@ -24,6 +24,7 @@ std/
   c/            namespace c: bindings for the C runtime (stdio, stdlib, string)
   cli/          namespace cli: the arguments of the command line, read into a struct (cli.parseArguments<T>)
   collections/  namespace collections: PriorityQueue<T> (priority_queue.sd), smallest first
+  toml/         namespace toml: TOML into a json.Value or a struct
   crypto/       namespace crypto: SHA-256 and HMAC-SHA256 (sha256.sd), seal and open (seal.sd)
   errors/       namespace errors: errors.make, errors.typed and errors.wrap, which make errors (see docs/errors.md)
   dbms/         namespace dbms: run SQL and read rows into structs, dbms.Table<T> and dbms.KeyedTable<T, K> (see docs/dbms.md)
@@ -727,6 +728,27 @@ secret, ok := crypto.open(key, sealed);            // false when sealed was chan
 
 `seal` encrypts with ChaCha20 (RFC 8439) and signs with HMAC-SHA256 (encrypt-then-MAC), with two keys that are HMACs
 of the key. `crypto.chacha20(key, nonce, counter, data)` is the cipher alone.
+
+## toml
+
+```odin
+Microsoft :: struct {
+    clientId: string;
+    tenant:   string = "organizations";   // kept when the file doesn't have it
+}
+Settings :: struct {
+    connectionString: string;
+    microsoft:        Microsoft;           // the table [microsoft]
+}
+text, err := os.readFile("appSettings.local.toml");
+settings, err2 := toml.decode<Settings>(text);        // with the rules of json.decode, also its options
+value, err3 := toml.parse(text);                       // a json.Value: tables are objects
+```
+
+Tables (`[a.b]`), arrays of tables (`[[a]]`), dotted and quoted keys, inline tables, arrays, basic, literal and
+multi-line strings, integers (`_`, `0x`, `0o`, `0b`), floats, `inf`, `nan` and booleans. Dates and times are strings,
+which `json.decode` reads into a `time.Time`. Errors are `toml.ParseError` and say the line, e.g
+`Line 2: The key 'a' is given twice`.
 
 ## jwt
 

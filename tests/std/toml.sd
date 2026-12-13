@@ -1,0 +1,93 @@
+// toml: parse and decode
+import toml;
+import json;
+use fmt;
+
+Database :: struct {
+    connectionString: string;
+    pool:             int = 8;
+}
+
+Settings :: struct {
+    name:     string;
+    port:     int;
+    debug:    bool;
+    ratio:    f64;
+    tags:     [..]string;
+    database: Database;
+    servers:  [..]Server;
+}
+
+Server :: struct {
+    host: string;
+    port: int;
+}
+
+Text :: [
+    "# The settings of an app\n",
+    "name = \"Sankt \\\"Kjeld\\\" æ\"   # a comment after a value\n",
+    "port = 3_000\n",
+    "debug = true\n",
+    "ratio = 0.5e1\n",
+    "tags = [ \"a\",\n",
+    "  'b\\c',   # literal: the backslash stays\n",
+    "]\n",
+    "\n",
+    "[database]\n",
+    "connectionString = 'host=localhost dbname=app'\n",
+    "\n",
+    "[[servers]]\n",
+    "host = \"one\"\n",
+    "port = 0x10\n",
+    "\n",
+    "[[servers]]\n",
+    "host = \"two\"\n",
+    "port = -2\n",
+    "\n",
+    "[extra.deep]\n",
+    "\"quoted key\" = { a = 1, b.c = [1, 2] }\n",
+    "when = 2026-12-13T10:00:00Z\n",
+    "text = \"\"\"\n",
+    "line one\n",
+    "line two\"\"\"\n",
+];
+
+// The lines of Text as one text
+textOf :: (lines: []string) -> string {
+    sb := fmt.newStringBuilder(256);
+    for line in lines { sb.addString(line); }
+    return sb.toString();
+}
+
+main :: () {
+    text := textOf(Text);
+    settings, err := toml.decode<Settings>(text);
+    if err != null { print("%", err.message); }
+    assert(err == null);
+    assert(settings.name == "Sankt \"Kjeld\" æ");
+    assert(settings.port == 3000 && settings.debug && settings.ratio == 5.0);
+    assert(settings.tags.count == 2 && settings.tags[0] == "a" && settings.tags[1] == "b\\c");
+    assert(settings.database.connectionString == "host=localhost dbname=app" && settings.database.pool == 8);
+    assert(settings.servers.count == 2 && settings.servers[0].host == "one" && settings.servers[0].port == 16 && settings.servers[1].port == -2);
+
+    value, err2 := toml.parse(text);
+    assert(err2 == null);
+    deep := value.get("extra").get("deep");
+    assert(deep.get("quoted key").get("a").asInt() == 1);
+    assert(deep.get("quoted key").get("b").get("c").at(1).asInt() == 2);
+    assert(deep.get("when").asString() == "2026-12-13T10:00:00Z");
+    assert(deep.get("text").asString() == "line one\nline two");
+
+    // Errors say the line
+    _, twice := toml.parse("a = 1\na = 2");
+    assert(twice != null && twice.message == "Line 2: The key 'a' is given twice");
+    _, open := toml.parse("a = \"x");
+    assert(open != null && open.message.indexOf("isn't closed") >= 0);
+    _, noValue := toml.parse("a = ");
+    assert(noValue != null);
+    _, tableOverValue := toml.parse("a = 1\n[a]\nb = 2");
+    assert(tableOverValue != null);
+    empty, emptyErr := toml.parse("# only a comment\n\n");
+    assert(emptyErr == null && empty.fields.count == 0);
+    print("toml ok");
+}

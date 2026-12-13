@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `std/toml`: `toml.parse(text)` gives a `json.Value` of a TOML text, and `toml.decode<T>(text)` reads it into a struct
+  with the rules of `json.decode`, e.g a file of settings. Tables, arrays of tables, dotted and quoted keys, inline
+  tables, all the strings, numbers and booleans of TOML; dates are strings
 * `s.trim()`, `s.trimStart()` and `s.trimEnd()`: a string without spaces, tabs and line breaks at its ends, without a copy
 * `postgres.runScript(&conn, sql)` runs SQL of several statements, e.g a migration from a file (`PQexec`)
 * `crypto.seal(key, message)` and `crypto.open(key, sealed)`: encryption with a key, e.g of a token a program keeps in
