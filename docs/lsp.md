@@ -110,7 +110,7 @@ generic) are the same symbol. `tools/linux/check_index.py` checks that `saad ind
 
 ## The server
 
-`lsp/` is a program in Saad. It reads JSON-RPC messages with `std/io` and `std/json`, and answers them from the
+`lsp/` is a program in Saad. It reads JSON-RPC messages with `std/io` and `std/encodings/json`, and answers them from the
 index:
 
 ```

@@ -1,6 +1,6 @@
 // toml: parse and decode
-import toml;
-import json;
+import encodings.toml;
+import encodings.json;
 use fmt;
 
 Database :: struct {

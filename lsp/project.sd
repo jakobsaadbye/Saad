@@ -2,7 +2,7 @@ namespace project;
 
 // A program that the server knows: its main file, and what 'saad index' says about it (docs/lsp.md)
 
-import json;
+import encodings.json;
 import os;
 import fmt;
 import rpc;

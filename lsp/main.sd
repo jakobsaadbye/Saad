@@ -14,7 +14,7 @@ import cli;
 import rpc;
 import source;
 import project;
-import json;
+import encodings.json;
 import fmt;
 import os;
 import io;

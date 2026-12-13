@@ -3,7 +3,7 @@
 // A few of the namespaces in std/. See docs/standard_library.md for all of them, and examples/feed for a web
 // server with a database.
 
-import json;
+import encodings.json;
 import time;
 import os;
 import random;

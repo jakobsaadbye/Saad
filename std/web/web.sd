@@ -35,7 +35,7 @@ namespace web;
 // allocates from it
 
 import net.http;
-import json;
+import encodings.json;
 import time;
 import fmt;
 import mem;

@@ -3,7 +3,7 @@
 import web;
 import net.http;
 import thread;
-import json;
+import encodings.json;
 import fmt;
 import mem;
 import errors;

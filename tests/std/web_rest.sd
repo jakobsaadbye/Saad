@@ -2,7 +2,7 @@
 // errors, and names in snake_case
 import web;
 import net.http;
-import json;
+import encodings.json;
 import errors;
 import thread;
 use fmt;

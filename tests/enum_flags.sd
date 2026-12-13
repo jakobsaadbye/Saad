@@ -1,5 +1,5 @@
 // enum flags: values that are combined, 1, 2, 4, ...
-import json;
+import encodings.json;
 use fmt;
 
 Options :: enumflags { verbose, color, quiet }

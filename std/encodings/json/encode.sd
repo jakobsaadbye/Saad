@@ -1,4 +1,4 @@
-namespace json;
+namespace encodings.json;
 
 // Writes values as JSON text, e.g
 //

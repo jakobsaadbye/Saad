@@ -9,7 +9,7 @@ namespace rpc;
 // A request has an id and wants a response with the same id. A notification has no id and gets no response.
 
 import io;
-import json;
+import encodings.json;
 import fmt;
 
 Message :: struct {

@@ -1,6 +1,6 @@
 // std/time.sd: dates and times like Go's time package
 import time;
-import json;
+import encodings.json;
 use fmt;
 
 // A struct with times, and a member that isn't data

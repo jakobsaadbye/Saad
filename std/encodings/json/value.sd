@@ -1,4 +1,4 @@
-namespace json;
+namespace encodings.json;
 
 // A JSON value of any shape, e.g
 //

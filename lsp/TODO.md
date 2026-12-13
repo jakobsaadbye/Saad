@@ -6,7 +6,7 @@
      the type, each colored by itself.
 [x]: Syntax highlighting gets marked as string after a " inside a character literal. This happens in string_builder.sd where
     sb.addChar('"'); starts messing with syntax highlighting
-     The grammar handles characters since a959411; checked with vscode-textmate on std/json/encode.sd. The extension
+     The grammar handles characters since a959411; checked with vscode-textmate on std/encodings/json/encode.sd. The extension
      is now 0.2.0, so build and install it again (see README.md) to get the new grammar.
 
 [x]: Inferred struct literals are not getting auto-complete on the members
