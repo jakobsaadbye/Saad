@@ -57,6 +57,14 @@ main :: () {
     assert(!os.fileExists(sprint("%/entity/category.sd", folder) as os.Path) && os.fileExists(sprint("%/entity/mine.sd", folder) as os.Path));
     os.removeFile(sprint("%/entity/mine.sd", folder) as os.Path);
 
+    // Files named in camelCase, e.g entity/orderItem.sd
+    camel := postgres.EntityGenerator{schema: "saad_shop", fileNames: .camelCase};
+    camelFiles, errCamel := camel.generate(&conn);
+    assert(errCamel == null);
+    camelNames := camelFiles.map((f: postgres.GeneratedFile) -> string { return f.name; });
+    assert(sprint("%", camelNames) == "[\"entity/orderStatus.sd\", \"entity/role.sd\", \"entity/category.sd\", \"entity/orderItem.sd\", \"entity/order.sd\", \"entity/user.sd\", \"database.sd\"]", sprint("%", camelNames));
+    assert(camelFiles[6].code.indexOf("entity/orderItem.sd") >= 0);
+
     // A schema that doesn't exist has only a database.sd, with no tables but the context
     nothing := postgres.EntityGenerator{schema: "no_such_schema"};
     empty, err3 := nothing.generate(&conn);

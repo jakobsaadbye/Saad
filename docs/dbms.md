@@ -344,6 +344,7 @@ main :: () {
     generator.typeNames["people"] = "Person";             // The struct of a table, or an enum, by its name
     generator.relationNames["orders.user"] = "buyer";     // A method of a relation, by table.method
     generator.skip.add("schema_migrations");              // A table that is left out
+    generator.fileNames = .camelCase;                     // entity/orderItem.sd, not entity/order_item.sd
     report := generator.run();                            // report.written and report.removed
 }
 ```

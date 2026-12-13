@@ -4,6 +4,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `postgres.EntityGenerator`: `fileNames: .camelCase` names the files of the rows and enums in camelCase, e.g
+  `entity/orderItem.sd`. The default stays `.snakeCase`
 * `web`: `app.startSessionsFrom(template)` gives each new session a copy of the template, e.g a pointer to what lives
   as long as the program, so endpoints reach it through their session instead of a global. A session without a
   template now starts as zeros, not with what was in the memory of the request before
