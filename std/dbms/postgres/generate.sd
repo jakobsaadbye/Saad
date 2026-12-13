@@ -452,11 +452,11 @@ writeRelations :: method (w: *Writer, sb: *fmt.StringBuilder, table: SchemaTable
         sb.addLine("    // %", r.constraint);
         if r.toMany {
             row := w.rowType(r.otherTable);
-            sb.addLine("    % :: method () -> dbms.Query<%> {", r.name, row);
+            sb.addLine("    % :: () -> dbms.Query<%> {", r.name, row);
             sb.addLine("        return dbms.relatedRows<%>(self.%, %).where(row => row.% == self.%);", row, link, saadString(r.otherTable), memberName(r.column), memberName(r.otherColumn));
         } else {
             row := w.rowType(r.otherTable);
-            sb.addLine("    % :: method () -> (*%, error) {", r.name, row);
+            sb.addLine("    % :: () -> (*%, error) {", r.name, row);
             sb.addLine("        return dbms.related<%>(self.%, %, %, self.%);", row, link, saadString(r.otherTable), saadString(r.otherColumn), memberName(r.column));
         }
         sb.addLine("    }");
