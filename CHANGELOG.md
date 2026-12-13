@@ -4,6 +4,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `net`: TLS on Windows trusts the root certificates of Windows. A DLL of OpenSSL, e.g of PostgreSQL, has none of its own,
+  so every https request failed with `unable to get local issuer certificate`
 * A function of C as a value: `extern (...) -> T`, e.g of `GetProcAddress` or `dlsym`. A call through it is a call of C.
   Before, a function type of Saad was the only one, which passes hidden pointers for the results and takes an odd
   address for a closure, so calling a function of a DLL through it crashed

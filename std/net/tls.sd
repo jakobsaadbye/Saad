@@ -10,7 +10,7 @@ namespace net;
 // authority of the system; SSL_CERT_FILE or SSL_CERT_DIR give others, e.g of a test.
 //
 // On Windows it needs the DLLs of OpenSSL 3 (libssl-3-x64.dll and libcrypto-3-x64.dll) next to the program or on the
-// PATH, and on Linux libssl (tools/linux links it).
+// PATH, and trusts the root certificates of Windows, and on Linux libssl (tools/linux links it).
 
 use c;
 import fmt;
@@ -52,10 +52,55 @@ TlsError :: ErrorKind{"net.TlsError"};   // The TLS handshake failed, e.g the ce
         ERR_get_error:                    extern () -> u32;
         ERR_error_string_n:               extern (code: u32, buffer: *u8, length: u64);
         X509_verify_cert_error_string:    extern (code: i32) -> c.string;
+        SSL_CTX_get_cert_store:           extern (ctx: *void) -> *void;
+        X509_STORE_add_cert:              extern (store: *void, x509: *void) -> i32;
+        d2i_X509:                         extern (x509: *void, data: **u8, length: i32) -> *void;
+        roots:                            [..]*void;   // The trusted root certificates of Windows, as X509s of OpenSSL
+    }
+
+    // The certificate stores of Windows (crypt32), for its trusted root certificates. OpenSSL doesn't read them: it
+    // looks for files of certificates in the folder it was built with, which a DLL of OpenSSL, e.g of PostgreSQL,
+    // doesn't have
+    extern "sys:crypt32.dll" {
+        CertOpenSystemStoreA        :: (provider: u64, name: c.string) -> *void;
+        CertEnumCertificatesInStore :: (store: *void, previous: *CertContext) -> *CertContext;
+        CertCloseStore              :: (store: *void, flags: u32) -> bool;
+    }
+
+    // CERT_CONTEXT: a certificate of a store, in DER
+    CertContext :: struct {
+        encodingType: u32;
+        encoded:      *u8;
+        size:         u32;
+        info:         *void;
+        store:        *void;
     }
 
     @private openSsl: OpenSsl;
     @private openSslMutex: thread.Mutex;
+
+    // The trusted root certificates of Windows ("ROOT"), read once into openSsl.roots. They live as long as the program
+    @private
+    loadWindowsRoots :: () {
+        openSsl.roots.allocator = heapAllocator();
+        store := CertOpenSystemStoreA(0, "ROOT");
+        if store == null { return; }
+        cert := CertEnumCertificatesInStore(store, null);
+        while cert != null {
+            data := cert.encoded;
+            x509 := openSsl.d2i_X509(null, &data, cert.size as i32);
+            if x509 != null { openSsl.roots.add(x509); }
+            cert = CertEnumCertificatesInStore(store, cert);
+        }
+        CertCloseStore(store, 0);
+    }
+
+    // Trusts the root certificates of Windows in the context, beside those of OpenSSL's own folder
+    @private
+    addWindowsRoots :: (ctx: *void) {
+        store := openSsl.SSL_CTX_get_cert_store(ctx);
+        for x509 in openSsl.roots { openSsl.X509_STORE_add_cert(store, x509); }
+    }
 
     // The functions of the DLLs of OpenSSL 3. false when they aren't there
     @private
@@ -128,6 +173,16 @@ TlsError :: ErrorKind{"net.TlsError"};   // The TLS handshake failed, e.g the ce
         address = GetProcAddress(crypto, "X509_verify_cert_error_string");
         if address == null { missing = true; }
         openSsl.X509_verify_cert_error_string = address as extern (code: i32) -> c.string;
+        address = GetProcAddress(ssl, "SSL_CTX_get_cert_store");
+        if address == null { missing = true; }
+        openSsl.SSL_CTX_get_cert_store = address as extern (ctx: *void) -> *void;
+        address = GetProcAddress(crypto, "X509_STORE_add_cert");
+        if address == null { missing = true; }
+        openSsl.X509_STORE_add_cert = address as extern (store: *void, x509: *void) -> i32;
+        address = GetProcAddress(crypto, "d2i_X509");
+        if address == null { missing = true; }
+        openSsl.d2i_X509 = address as extern (x509: *void, data: **u8, length: i32) -> *void;
+        if !missing { loadWindowsRoots(); }
         openSsl.failed = missing;
         openSsl.loaded = !missing;
         return openSsl.loaded;
@@ -347,6 +402,7 @@ startTls :: method (conn: *Conn, host: string) -> error {
     ctx := sslCtxNew(tlsClientMethod());
     if ctx == null { return tlsError("TLS isn't available (OpenSSL couldn't start)"); }
     sslCtxSetDefaultVerifyPaths(ctx);
+    #if OS == .windows { addWindowsRoots(ctx); }
     sslCtxSetVerify(ctx, SslVerifyPeer, null);
     ssl := sslNew(ctx);
     sslCtxFree(ctx);   // The SSL keeps it
