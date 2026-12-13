@@ -1,6 +1,15 @@
-// crypto: SHA-256 and HMAC-SHA256 against the test vectors of FIPS 180-4 and RFC 4231
+// crypto: SHA-256 and HMAC-SHA256 against the test vectors of FIPS 180-4 and RFC 4231, ChaCha20 against RFC 8439,
+// and seal and open
 import crypto;
 use fmt;
+
+// The hex of the bytes of a string
+hexOf :: (s: string) -> string {
+    bytes: []u8;
+    bytes.data  = s.data;
+    bytes.count = s.len;
+    return crypto.hex(bytes);
+}
 
 main :: () {
     assert(crypto.sha256("").hex() == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
@@ -44,5 +53,43 @@ main :: () {
     a := crypto.sha256("a");
     b := crypto.sha256("b");
     assert(!a.equals(b) && a.equals(a) && crypto.equal(a.bytes, a.bytes));
+
+    // ChaCha20: RFC 8439, section 2.4.2
+    key: [32]u8;
+    for i in 0..32 { key[i] = i as u8; }
+    keyText: string;
+    keyText.data = &key[0];
+    keyText.len  = 32;
+    nonce: [12]u8;
+    nonce[7] = 0x4a;
+    nonceText: string;
+    nonceText.data = &nonce[0];
+    nonceText.len  = 12;
+    sunscreen := "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    encrypted := crypto.chacha20(keyText, nonceText, 1, sunscreen);
+    assert(hexOf(encrypted) == "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d");
+    assert(crypto.chacha20(keyText, nonceText, 1, encrypted) == sunscreen);
+
+    // seal and open
+    sealed := crypto.seal("a key", "a refresh token");
+    assert(sealed.len == crypto.NonceSize + 15 + crypto.TagSize);
+    opened, ok := crypto.open("a key", sealed);
+    assert(ok && opened == "a refresh token");
+    assert(crypto.seal("a key", "a refresh token") != sealed);       // A new nonce each time
+    _, wrongKey := crypto.open("another key", sealed);
+    assert(!wrongKey);
+    changed := crypto.seal("a key", "a refresh token");
+    changed.data[crypto.NonceSize] ^= 1;                             // One bit of the encrypted bytes
+    _, wasChanged := crypto.open("a key", changed);
+    assert(!wasChanged);
+    _, tooShort := crypto.open("a key", "short");
+    assert(!tooShort);
+    empty, emptyOk := crypto.open("a key", crypto.seal("a key", ""));
+    assert(emptyOk && empty == "");
+    several := sunscreen;
+    for i in 0..3 { several = sprint("%%", several, several); }     // Over several blocks
+    severalOpened, severalOk := crypto.open("a key", crypto.seal("a key", several));
+    assert(severalOk && severalOpened == several);
+
     print("crypto ok");
 }
