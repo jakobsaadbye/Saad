@@ -29,11 +29,18 @@ import fmt;
 import time;
 import ast;
 
+// A column and the value it has, a condition of a query that isn't a lambda
+ColumnValue :: struct {
+    column: string;
+    value:  any;
+}
+
 // A query of the rows of a table. The methods that add to it give a new query, so a query can be the start of others
 Query :: struct <T> {
     context:    *Context;
     table:      TableInfo;      // table.type is the struct of the rows of the table, which isn't T after a select
     conditions: [..]*ast.Code;  // Of where, joined with AND
+    equals:     [..]ColumnValue; // Columns that have a value, e.g the foreign key of a relation, joined with AND
     orderings:  [..]Ordering;
     selection:  *ast.Code;      // Of select, or null for every column
     single:     bool;           // select gave a value that isn't a struct, e.g u => u.name
@@ -62,13 +69,17 @@ Query :: struct <T> {
         if q.selection != null && q.failure == "" {
             q.failure = "where after select isn't supported. Put the where before the select";
         }
-        q.conditions.add(bodyOf(condition));
+        body := bodyOf(condition);
+        keepValues(body);
+        q.conditions.add(body);
         return q;
     }
 
     orderTree :: (by: *ast.Code, descending: bool) -> Query<T> {
         q := self.copy();
-        q.orderings.add(Ordering{bodyOf(by), descending});
+        body := bodyOf(by);
+        keepValues(body);
+        q.orderings.add(Ordering{body, descending});
         return q;
     }
 
@@ -99,11 +110,13 @@ Query :: struct <T> {
         q.context    = self.context;
         q.table      = self.table;
         q.conditions = copyList(self.conditions);
+        q.equals = copyList(self.equals);
         q.orderings  = copyList(self.orderings);
         q.take       = self.take;
         q.skip       = self.skip;
         q.failure    = self.failure;
         q.selection  = bodyOf(f);
+        keepValues(q.selection);
 
         empty: U;
         boxed: any = empty;
@@ -290,6 +303,13 @@ Query :: struct <T> {
             w.write(condition);
             w.sb.addChar(')');
         }
+        for e, i in self.equals {
+            if i == 0 && self.conditions.count == 0 { w.sb.addString(" WHERE "); } else { w.sb.addString(" AND "); }
+            if qualified { w.sb.addString("t0."); }
+            w.sb.addString(quoted(e.column));
+            w.args.add(e.value);
+            w.sb.addString(fmt.sprint(" = $%", w.args.count));
+        }
         for ordering, i in self.orderings {
             if i == 0 { w.sb.addString(" ORDER BY "); } else { w.sb.addString(", "); }
             w.write(ordering.by);
@@ -328,6 +348,7 @@ Query :: struct <T> {
     copy :: () -> Query<T> {
         q := *self;
         q.conditions = copyList(self.conditions);
+        q.equals = copyList(self.equals);
         q.orderings  = copyList(self.orderings);
         return q;
     }
@@ -893,6 +914,27 @@ argumentsOf :: (call: *ast.Code) -> [..]*ast.Expr {
     if call.kind == .call { return call.args; }
     none: [..]*ast.Expr;
     return none;
+}
+
+// Computes the values of the parts without the parameters of a lambda when it is given, e.g self.id of
+// where(row => row.authorId == self.id) in a method that gives the query. They may be on the stack of a function that
+// returns before the query runs
+@private
+keepValues :: (node: *ast.Code) {
+    if node == null { return; }
+    switch node.kind {
+        case .value  { partValue(node); }
+        case .unary  { keepValues(node.operand); }
+        case .member { keepValues(node.object); }
+        case .binary { keepValues(node.left); keepValues(node.right); }
+        case .call {
+            keepValues(node.callee);
+            for arg in node.args { keepValues(arg); }
+        }
+        case .structLiteral { for v in node.values { keepValues(v); } }
+        case .function { keepValues(node.body); }
+        else {}
+    }
 }
 
 // The value of a part without the parameters, e.g minAge. It is computed the first time, and kept, so a query that is

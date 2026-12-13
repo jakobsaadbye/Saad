@@ -54,7 +54,7 @@ related :: <T>(link: Link, table: string, column: string, value: any) -> (*T, er
     }
 
     q := queryOf<T>(context, info);
-    q.conditions.add(exprBinary("==", exprMember(exprParameter(0, "row"), memberOfColumn(info, column)), exprValue(value)));
+    q.equals.add(ColumnValue{column: column, value: value});
     return q.first();
 }
 
@@ -104,16 +104,4 @@ linkRow :: (context: *Context, type: *TypeStruct, row: *void) {
             return;
         }
     }
-}
-
-// The member of a column of the rows of the table
-@private
-memberOfColumn :: (info: TableInfo, column: string) -> string {
-    columns := columnsOf(info.type, info.generated, info.defaulted, info.key);
-    name := column;
-    for c in columns {
-        if c.name == column { name = c.member.name; }
-    }
-    columns.free();
-    return name;
 }
