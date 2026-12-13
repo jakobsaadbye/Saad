@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `crypto.seal(key, message)` and `crypto.open(key, sealed)`: encryption with a key, e.g of a token a program keeps in
+  its database. ChaCha20 (RFC 8439) with a random nonce, signed with HMAC-SHA256; `open` gives false when the sealed
+  bytes were changed or are of another key. `crypto.chacha20` is the cipher itself. See `std/crypto/seal.sd`
 * `dbms`: the files of `postgres.EntityGenerator` compile again: relation methods are written without `method`, and
   `dbms.related` (the one end, e.g `post.author()`) works again since lambdas became `Code`. `where`, `orderBy` and
   `select` compute the values of a lambda that aren't of the row when they are called, so a query given by a function

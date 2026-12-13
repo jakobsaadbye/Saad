@@ -1,0 +1,135 @@
+namespace crypto;
+
+// Encrypting with a key, e.g a token of another service that a program keeps in its database:
+//
+//     key := random.secureBytes(32);                  // Kept apart from the data, e.g in an environment variable
+//     sealed := crypto.seal(key, "a secret");         // The nonce, the encrypted bytes and a tag
+//     secret, ok := crypto.open(key, sealed);         // false when sealed was changed, or sealed with another key
+//
+// seal encrypts with ChaCha20 (RFC 8439) and a random nonce, and signs the nonce and the encrypted bytes with
+// HMAC-SHA256 (encrypt-then-MAC). Its two keys are HMACs of the key, so the key can have any length; 32 random bytes
+// is the right size. open checks the tag in constant time before it decrypts anything.
+
+import mem;
+import random;
+
+NonceSize :: 12;
+TagSize   :: 32;
+
+// The message encrypted and signed with the key: NonceSize + message.len + TagSize bytes
+seal :: (key: string, message: string) -> string {
+    encryptKey, signKey := keysOf(key);
+    nonce := random.secureBytes(NonceSize);
+    result := bytesOf(NonceSize + message.len + TagSize);
+    for i in 0..NonceSize { result.data[i] = nonce[i]; }
+    encrypted := chacha20(encryptKey, nonce, 1, message);
+    for i in 0..message.len { result.data[NonceSize + i] = encrypted[i]; }
+    tag := hmacSha256(signKey, result.slice(0, NonceSize + message.len));
+    for i in 0..TagSize { result.data[NonceSize + message.len + i] = tag.bytes[i]; }
+    return result;
+}
+
+// The message of seal, and true. false when sealed isn't of the key or was changed
+open :: (key: string, sealed: string) -> string, bool {
+    none: string;
+    if sealed.len < NonceSize + TagSize { return none, false; }
+    encryptKey, signKey := keysOf(key);
+    count := sealed.len - NonceSize - TagSize;
+    tag := hmacSha256(signKey, sealed.slice(0, NonceSize + count));
+    given: [32]u8;
+    for i in 0..TagSize { given[i] = sealed[NonceSize + count + i]; }
+    if !equal(tag.bytes, given) { return none, false; }
+    return chacha20(encryptKey, sealed.slice(0, NonceSize), 1, sealed.slice(NonceSize, NonceSize + count)), true;
+}
+
+// The data XOR the ChaCha20 key stream of the key (32 bytes), the nonce (12 bytes) and the block counter to start at,
+// which encrypts and decrypts alike. RFC 8439, section 2.4
+chacha20 :: (key: string, nonce: string, counter: u32, data: string) -> string {
+    assert(key.len == 32 && nonce.len == 12);
+    state: [16]u32;
+    state[0] = 0x61707865; state[1] = 0x3320646e; state[2] = 0x79622d32; state[3] = 0x6b206574;
+    for i in 0..8 { state[4 + i] = littleEndian(key, i * 4); }
+    state[12] = counter;
+    for i in 0..3 { state[13 + i] = littleEndian(nonce, i * 4); }
+
+    result := bytesOf(data.len);
+    block: [64]u8;
+    offset: i64 = 0;
+    while offset < data.len {
+        chachaBlock(&state[0], &block[0]);
+        state[12] = nextCounter(state[12]);
+        for i in 0..64 {
+            if offset + i >= data.len { break; }
+            result.data[offset + i] = data[offset + i] ^ block[i];
+        }
+        offset += 64;
+    }
+    return result;
+}
+
+@private
+keysOf :: (key: string) -> (string, string) {
+    encrypt := hmacSha256(key, "crypto.seal encrypt");
+    sign := hmacSha256(key, "crypto.seal sign");
+    return copyOf(encrypt.bytes), copyOf(sign.bytes);
+}
+
+@private
+copyOf :: (bytes: []u8) -> string {
+    s := bytesOf(32);
+    for i in 0..32 { s.data[i] = bytes[i]; }
+    return s;
+}
+
+@private
+bytesOf :: (count: i64) -> string {
+    s: string;
+    if count == 0 { return s; }
+    s.data = mem.allocate(count) as *u8;
+    s.len  = count;
+    return s;
+}
+
+@private
+littleEndian :: (s: string, at: int) -> u32 {
+    return s[at] as u32 | (s[at + 1] as u32 << 8) | (s[at + 2] as u32 << 16) | (s[at + 3] as u32 << 24);
+}
+
+@private
+@noOverflowCheck   // The counter of the blocks goes around, after 256 GB
+nextCounter :: (n: u32) -> u32 {
+    return n + 1;
+}
+
+@private
+rotl :: (x: u32, n: u32) -> u32 {
+    return (x << n) | (x >> (32 - n));
+}
+
+// The 64 bytes of the key stream of the state
+@private
+@noOverflowCheck   // ChaCha20 adds modulo 2^32
+chachaBlock :: (state: *u32, out: *u8) {
+    x: [16]u32;
+    for i in 0..16 { x[i] = state[i]; }
+    for round in 0..10 {
+        quarter(&x[0], 0, 4, 8, 12); quarter(&x[0], 1, 5, 9, 13); quarter(&x[0], 2, 6, 10, 14); quarter(&x[0], 3, 7, 11, 15);
+        quarter(&x[0], 0, 5, 10, 15); quarter(&x[0], 1, 6, 11, 12); quarter(&x[0], 2, 7, 8, 13); quarter(&x[0], 3, 4, 9, 14);
+    }
+    for i in 0..16 {
+        v := x[i] + state[i];
+        out[i * 4]     = (v & 0xff) as u8;
+        out[i * 4 + 1] = ((v >> 8) & 0xff) as u8;
+        out[i * 4 + 2] = ((v >> 16) & 0xff) as u8;
+        out[i * 4 + 3] = (v >> 24) as u8;
+    }
+}
+
+@private
+@noOverflowCheck
+quarter :: (x: *u32, a: int, b: int, c: int, d: int) {
+    x[a] += x[b]; x[d] ^= x[a]; x[d] = rotl(x[d], 16);
+    x[c] += x[d]; x[b] ^= x[c]; x[b] = rotl(x[b], 12);
+    x[a] += x[b]; x[d] ^= x[a]; x[d] = rotl(x[d], 8);
+    x[c] += x[d]; x[b] ^= x[c]; x[b] = rotl(x[b], 7);
+}

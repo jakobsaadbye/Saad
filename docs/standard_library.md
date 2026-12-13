@@ -24,7 +24,7 @@ std/
   c/            namespace c: bindings for the C runtime (stdio, stdlib, string)
   cli/          namespace cli: the arguments of the command line, read into a struct (cli.parseArguments<T>)
   collections/  namespace collections: PriorityQueue<T> (priority_queue.sd), smallest first
-  crypto/       namespace crypto: SHA-256 and HMAC-SHA256 (sha256.sd)
+  crypto/       namespace crypto: SHA-256 and HMAC-SHA256 (sha256.sd), seal and open (seal.sd)
   errors/       namespace errors: errors.make, errors.typed and errors.wrap, which make errors (see docs/errors.md)
   dbms/         namespace dbms: run SQL and read rows into structs, dbms.Table<T> and dbms.KeyedTable<T, K> (see docs/dbms.md)
     postgres/       namespace dbms.postgres: the Postgres driver, through libpq.dll, and EntityGenerator, which writes the
@@ -718,6 +718,15 @@ digest = h.finish();
 ```
 
 `crypto.equal(a, b)` compares bytes in constant time, so the time doesn't tell where they differ.
+
+```odin
+key := random.secureBytes(32);                     // kept apart from the data, e.g in an environment variable
+sealed := crypto.seal(key, "a secret");            // a random nonce, the encrypted bytes and a tag
+secret, ok := crypto.open(key, sealed);            // false when sealed was changed, or is of another key
+```
+
+`seal` encrypts with ChaCha20 (RFC 8439) and signs with HMAC-SHA256 (encrypt-then-MAC), with two keys that are HMACs
+of the key. `crypto.chacha20(key, nonce, counter, data)` is the cipher alone.
 
 ## jwt
 
