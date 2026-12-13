@@ -1,0 +1,438 @@
+namespace toml;
+
+// TOML (https://toml.io), e.g a file of settings:
+//
+//     # appSettings.local.toml
+//     connectionString = "host=localhost dbname=app user=postgres"
+//     [microsoft]
+//     clientId = "..."
+//
+//     Settings :: struct {
+//         connectionString: string;
+//         microsoft: struct { clientId: string; };
+//     }
+//     settings, err := toml.decode<Settings>(text);     // json.Options too, e.g toml.decode<Settings>(text, json.SnakeCase)
+//     value, err2 := toml.parse(text);                   // a json.Value of tables (objects), arrays and values
+//
+// It reads tables ([a.b]), arrays of tables ([[a]]), dotted and quoted keys, inline tables ({ a = 1 }), arrays,
+// strings (basic, literal and multi-line), integers (with _, and 0x, 0o and 0b), floats, inf and nan, and booleans.
+// Dates and times are read as strings, e.g "2026-12-13T10:00:00Z", which json.decode reads into a time.Time.
+// A key given twice is an error.
+
+import json;
+import fmt;
+import errors;
+
+ParseError :: ErrorKind{"toml.ParseError"};
+
+// The text as a json.Value: the tables are objects
+parse :: (text: string) -> json.Value, error {
+    p := Parser{text: text, line: 1};
+    root := json.newObject();
+    current := &root;
+    while true {
+        p.skipBlank();
+        if p.at >= p.text.len { break; }
+        ch := p.peek();
+        if ch == '[' {
+            many := p.at + 1 < p.text.len && p.text[p.at + 1] == '[';
+            p.at += 1;
+            if many { p.at += 1; }
+            keys := p.parseKey();
+            p.skipSpaces();
+            if !p.eat(']') || (many && !p.eat(']')) { p.fail("Expected ']' after the name of the table"); }
+            if p.failed != "" { break; }
+            current = p.tableAt(&root, keys, many);
+        } else {
+            p.parseKeyValue(current);
+        }
+        if p.failed != "" { break; }
+        p.endOfLine();
+        if p.failed != "" { break; }
+    }
+    if p.failed != "" {
+        return root, errors.make("Line %: %", p.line, p.failed, kind: ParseError);
+    }
+    return root, null;
+}
+
+// The TOML text read into a T, with the rules of json.decode
+decode :: <T>(text: string, options := json.Options{}) -> T, error {
+    value: T;
+    err := decodeInto(text, &value, options);
+    return value, err;
+}
+
+// Like decode, into a value that exists. What the text doesn't have keeps its value
+decodeInto :: <T>(text: string, value: *T, options := json.Options{}) -> error {
+    root, err := parse(text);
+    if err != null { return err; }
+    return json.assignAt(root, anyOf(value), "", options);
+}
+
+@private
+Parser :: struct {
+    text:   string;
+    at:     i64;
+    line:   int;
+    failed: string;
+}
+
+@private
+peek :: method (p: *Parser) -> u8 {
+    if p.at >= p.text.len { return 0; }
+    return p.text[p.at];
+}
+
+@private
+eat :: method (p: *Parser, ch: u8) -> bool {
+    if p.peek() != ch { return false; }
+    p.at += 1;
+    return true;
+}
+
+@private
+fail :: method (p: *Parser, message: string) {
+    if p.failed == "" { p.failed = message; }
+}
+
+// Spaces and tabs
+@private
+skipSpaces :: method (p: *Parser) {
+    while p.peek() == ' ' || p.peek() == '\t' { p.at += 1; }
+}
+
+// Spaces, line breaks and comments, between the lines of the file and in arrays
+@private
+skipBlank :: method (p: *Parser) {
+    while p.at < p.text.len {
+        ch := p.peek();
+        if ch == ' ' || ch == '\t' || ch == '\r' {
+            p.at += 1;
+        } else if ch == '\n' {
+            p.at += 1;
+            p.line += 1;
+        } else if ch == '#' {
+            while p.at < p.text.len && p.peek() != '\n' { p.at += 1; }
+        } else {
+            break;
+        }
+    }
+}
+
+// After a key and value or a table: only a comment until the end of the line
+@private
+endOfLine :: method (p: *Parser) {
+    p.skipSpaces();
+    if p.peek() == '#' {
+        while p.at < p.text.len && p.peek() != '\n' { p.at += 1; }
+    }
+    p.eat('\r');
+    if p.at < p.text.len && !p.eat('\n') { p.fail("Expected the end of the line"); return; }
+    p.line += 1;
+}
+
+// A key: bare, quoted or dotted, e.g server.port or "a b".c
+@private
+parseKey :: method (p: *Parser) -> [..]string {
+    keys: [..]string;
+    while true {
+        p.skipSpaces();
+        ch := p.peek();
+        if ch == '"' {
+            keys.add(p.parseBasicString());
+        } else if ch == '\'' {
+            keys.add(p.parseLiteralString());
+        } else {
+            start := p.at;
+            while isBareKeyChar(p.peek()) { p.at += 1; }
+            if p.at == start { p.fail("Expected a key"); return keys; }
+            keys.add(p.text.slice(start, p.at));
+        }
+        p.skipSpaces();
+        if !p.eat('.') { break; }
+    }
+    return keys;
+}
+
+@private
+isBareKeyChar :: (ch: u8) -> bool {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+}
+
+// key = value, into the table
+@private
+parseKeyValue :: method (p: *Parser, table: *json.Value) {
+    keys := p.parseKey();
+    if p.failed != "" { return; }
+    p.skipSpaces();
+    if !p.eat('=') { p.fail("Expected '=' after the key"); return; }
+    p.skipSpaces();
+    value := p.parseValue();
+    if p.failed != "" { return; }
+    target := table;
+    for i in 0..keys.count - 1 {
+        target = p.child(target, keys[i]);
+        if target == null { return; }
+    }
+    last := keys[keys.count - 1];
+    if target.fields.has(last) { p.fail(fmt.sprint("The key '%' is given twice", last)); return; }
+    target.fields.set(last, value);
+}
+
+// The table of the key in the table, made when it isn't there
+@private
+child :: method (p: *Parser, table: *json.Value, key: string) -> *json.Value {
+    if !table.fields.has(key) { table.fields.set(key, json.newObject()); }
+    value := &table.fields[key];
+    if value.kind == .array && value.items.count > 0 {
+        return &value.items[value.items.count - 1];   // The last table of an array of tables
+    }
+    if value.kind != .object { p.fail(fmt.sprint("'%' is a value, not a table", key)); return null; }
+    return value;
+}
+
+// The table of [a.b], or a new table at the end of the array of [[a.b]]
+@private
+tableAt :: method (p: *Parser, root: *json.Value, keys: [..]string, many: bool) -> *json.Value {
+    table := root;
+    for i in 0..keys.count - 1 {
+        table = p.child(table, keys[i]);
+        if table == null { return root; }
+    }
+    last := keys[keys.count - 1];
+    if many {
+        if !table.fields.has(last) { table.fields.set(last, json.newArray()); }
+        array := &table.fields[last];
+        if array.kind != .array { p.fail(fmt.sprint("'%' isn't an array of tables", last)); return root; }
+        array.items.add(json.newObject());
+        return &array.items[array.items.count - 1];
+    }
+    result := p.child(table, last);
+    if result == null { return root; }
+    return result;
+}
+
+@private
+parseValue :: method (p: *Parser) -> json.Value {
+    ch := p.peek();
+    if ch == '"' {
+        if p.text.slice(p.at).startsWith("\"\"\"") { return json.newString(p.parseMultiLineString("\"\"\"")); }
+        return json.newString(p.parseBasicString());
+    }
+    if ch == '\'' {
+        if p.text.slice(p.at).startsWith("'''") { return json.newString(p.parseMultiLineString("'''")); }
+        return json.newString(p.parseLiteralString());
+    }
+    if ch == '[' { return p.parseArray(); }
+    if ch == '{' { return p.parseInlineTable(); }
+    rest := p.text.slice(p.at);
+    if rest.startsWith("true")  { p.at += 4; return json.newBool(true); }
+    if rest.startsWith("false") { p.at += 5; return json.newBool(false); }
+    return p.parseNumberOrDate();
+}
+
+@private
+parseArray :: method (p: *Parser) -> json.Value {
+    p.at += 1;   // [
+    array := json.newArray();
+    while true {
+        p.skipBlank();
+        if p.eat(']') { return array; }
+        array.items.add(p.parseValue());
+        if p.failed != "" { return array; }
+        p.skipBlank();
+        if p.eat(']') { return array; }
+        if !p.eat(',') { p.fail("Expected ',' or ']' in the array"); return array; }
+    }
+    return array;
+}
+
+@private
+parseInlineTable :: method (p: *Parser) -> json.Value {
+    p.at += 1;   // {
+    table := json.newObject();
+    p.skipSpaces();
+    if p.eat('}') { return table; }
+    while true {
+        p.parseKeyValue(&table);
+        if p.failed != "" { return table; }
+        p.skipSpaces();
+        if p.eat('}') { return table; }
+        if !p.eat(',') { p.fail("Expected ',' or '}' in the inline table"); return table; }
+        p.skipSpaces();
+    }
+    return table;
+}
+
+// "...", with the escapes of TOML
+@private
+parseBasicString :: method (p: *Parser) -> string {
+    p.at += 1;   // "
+    sb := fmt.newStringBuilder(16);
+    while true {
+        if p.at >= p.text.len || p.peek() == '\n' { p.fail("The string isn't closed"); return sb.toString(); }
+        ch := p.text[p.at];
+        p.at += 1;
+        if ch == '"' { break; }
+        if ch == '\\' { p.parseEscape(&sb); } else { sb.addChar(ch); }
+    }
+    return sb.toString();
+}
+
+@private
+parseEscape :: method (p: *Parser, sb: *fmt.StringBuilder) {
+    ch := p.peek();
+    p.at += 1;
+    switch ch {
+        case 'n'  { sb.addChar('\n'); }
+        case 't'  { sb.addChar('\t'); }
+        case 'r'  { sb.addChar('\r'); }
+        case 'b'  { sb.addChar('\x08'); }
+        case 'f'  { sb.addChar('\x0C'); }
+        case 'e'  { sb.addChar('\x1B'); }
+        case '"'  { sb.addChar('"'); }
+        case '\\' { sb.addChar('\\'); }
+        case 'u'  { p.parseUnicode(sb, 4); }
+        case 'U'  { p.parseUnicode(sb, 8); }
+        else      { p.fail(fmt.sprint("Unknown escape: '%' after a backslash", ch as char)); }
+    }
+}
+
+@private
+parseUnicode :: method (p: *Parser, sb: *fmt.StringBuilder, digits: int) {
+    code := 0;
+    for i in 0..digits {
+        ch := p.peek();
+        value := -1;
+        if ch >= '0' && ch <= '9' { value = (ch - '0') as int; }
+        if ch >= 'a' && ch <= 'f' { value = (ch - 'a') as int + 10; }
+        if ch >= 'A' && ch <= 'F' { value = (ch - 'A') as int + 10; }
+        if value < 0 { p.fail("Expected a hexadecimal digit in the escape"); return; }
+        code = code * 16 + value;
+        p.at += 1;
+    }
+    addUtf8(sb, code);
+}
+
+// '...', as it is written
+@private
+parseLiteralString :: method (p: *Parser) -> string {
+    p.at += 1;   // '
+    start := p.at;
+    while p.at < p.text.len && p.peek() != '\'' && p.peek() != '\n' { p.at += 1; }
+    if !p.eat('\'') { p.fail("The string isn't closed"); return ""; }
+    return p.text.slice(start, p.at - 1);
+}
+
+// """...""" or '''...''': a line break right after the opening is left out. Escapes in """ only
+@private
+parseMultiLineString :: method (p: *Parser, quotes: string) -> string {
+    p.at += 3;
+    if p.peek() == '\r' { p.at += 1; }
+    if p.peek() == '\n' { p.at += 1; p.line += 1; }
+    sb := fmt.newStringBuilder(64);
+    while true {
+        if p.at >= p.text.len { p.fail("The string isn't closed"); return sb.toString(); }
+        if p.text.slice(p.at).startsWith(quotes) { p.at += 3; break; }
+        ch := p.text[p.at];
+        p.at += 1;
+        if ch == '\n' { p.line += 1; }
+        if ch == '\\' && quotes[0] == '"' {
+            // A \ at the end of a line leaves out the line break and the spaces after it
+            if p.peek() == '\n' || p.peek() == '\r' || p.peek() == ' ' {
+                while p.peek() == ' ' || p.peek() == '\t' || p.peek() == '\r' || p.peek() == '\n' {
+                    if p.peek() == '\n' { p.line += 1; }
+                    p.at += 1;
+                }
+                continue;
+            }
+            p.parseEscape(&sb);
+            continue;
+        }
+        sb.addChar(ch);
+    }
+    return sb.toString();
+}
+
+// A number, inf, nan, or a date or time (kept as a string)
+@private
+parseNumberOrDate :: method (p: *Parser) -> json.Value {
+    start := p.at;
+    while p.at < p.text.len {
+        ch := p.peek();
+        if ch == ',' || ch == ']' || ch == '}' || ch == '#' || ch == '\n' || ch == '\r' || ch == '\t' { break; }
+        // A space is part of a date and time, e.g 1979-05-27 07:32:00
+        if ch == ' ' {
+            if p.at + 1 < p.text.len && p.text[p.at + 1] >= '0' && p.text[p.at + 1] <= '9' && p.text.slice(start, p.at).indexOf("-") > 0 { p.at += 1; continue; }
+            break;
+        }
+        p.at += 1;
+    }
+    word := p.text.slice(start, p.at);
+    if word == "" { p.fail("Expected a value"); return json.Value{}; }
+    if word == "inf" || word == "+inf" || word == "-inf" || word == "nan" || word == "+nan" || word == "-nan" {
+        return json.Value{kind: .number, text: word};
+    }
+    // A date or a time, e.g 2026-12-13 or 07:32:00
+    if (word.len >= 10 && word[4] == '-' && word[7] == '-') || (word.len >= 8 && word[2] == ':') {
+        return json.newString(word);
+    }
+
+    sb := fmt.newStringBuilder(word.len as int);
+    for c in word { if c != '_' { sb.addChar(c); } }
+    digits := sb.toString();
+    negative := digits.startsWith("-");
+    unsigned := digits;
+    if digits.startsWith("-") || digits.startsWith("+") { unsigned = digits.slice(1); }
+    base := 10;
+    if unsigned.startsWith("0x") { base = 16; }
+    if unsigned.startsWith("0o") { base = 8; }
+    if unsigned.startsWith("0b") { base = 2; }
+    if base != 10 {
+        n: i64 = 0;
+        for c in unsigned.slice(2) {
+            value := digitOf(c);
+            if value < 0 || value >= base { p.fail(fmt.sprint("'%' isn't a number", word)); return json.Value{}; }
+            n = n * base + value;
+        }
+        if negative { n = -n; }
+        return json.Value{kind: .number, number: n as f64, text: fmt.sprint("%", n)};
+    }
+    for c in unsigned {
+        if !((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') {
+            p.fail(fmt.sprint("'%' isn't a value", word));
+            return json.Value{};
+        }
+    }
+    number := digits.toFloat();
+    if number == null { p.fail(fmt.sprint("'%' isn't a number", word)); return json.Value{}; }
+    return json.Value{kind: .number, number: number.value(), text: digits};
+}
+
+@private
+digitOf :: (c: u8) -> int {
+    if c >= '0' && c <= '9' { return (c - '0') as int; }
+    if c >= 'a' && c <= 'f' { return (c - 'a') as int + 10; }
+    if c >= 'A' && c <= 'F' { return (c - 'A') as int + 10; }
+    return -1;
+}
+
+@private
+addUtf8 :: (sb: *fmt.StringBuilder, code: int) {
+    if code < 0x80 {
+        sb.addChar(code as u8);
+    } else if code < 0x800 {
+        sb.addChar((0xC0 | (code >> 6)) as u8);
+        sb.addChar((0x80 | (code & 0x3F)) as u8);
+    } else if code < 0x10000 {
+        sb.addChar((0xE0 | (code >> 12)) as u8);
+        sb.addChar((0x80 | ((code >> 6) & 0x3F)) as u8);
+        sb.addChar((0x80 | (code & 0x3F)) as u8);
+    } else {
+        sb.addChar((0xF0 | (code >> 18)) as u8);
+        sb.addChar((0x80 | ((code >> 12) & 0x3F)) as u8);
+        sb.addChar((0x80 | ((code >> 6) & 0x3F)) as u8);
+        sb.addChar((0x80 | (code & 0x3F)) as u8);
+    }
+}
