@@ -4,6 +4,9 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `web`: `app.startSessionsFrom(template)` gives each new session a copy of the template, e.g a pointer to what lives
+  as long as the program, so endpoints reach it through their session instead of a global. A session without a
+  template now starts as zeros, not with what was in the memory of the request before
 * `json` and `toml` are in the folder `std/encodings/`, as the namespaces `encodings.json` and `encodings.toml`, so
   a program writes `import encodings.json;` and `import encodings.toml;`. They are still used as `json.encode(x)` and
   `toml.decode<T>(text)`. More formats of data go there too

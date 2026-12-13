@@ -104,6 +104,7 @@ App :: struct {
 
     sessionType:   *TypeStruct;   // Of the session of the program
     sessionOffset: int;           // Where its web.Session is in it
+    template:      *u8;           // What each new session starts as (startSessionsFrom), or null for zeros
     start:         (session: *u8);
     finish:        (session: *u8);
     authorizer:    (session: *u8);
@@ -188,6 +189,24 @@ newApp :: <S>(prefix: string) -> *App, error {
 onStart :: method <S>(app: *App, hook: (session: *S)) {
     address := hook as *void;
     app.start = address as (session: *u8);
+}
+
+// Each new session starts as a copy of the template, before onStart, e.g with what lives as long as the program, so
+// that an endpoint reaches it through its session and not through a global:
+//
+//     service := Service{settings: settings, pool: pool};
+//     app.startSessionsFrom(Session{service: &service});
+//
+//     @web.endpoint(.get)
+//     health :: (session: *Session) -> Health { return Health{version: session.service.settings.version}; }
+//
+// Without one, a session starts as zeros. The web.Session of the template is not copied: each session gets its own
+startSessionsFrom :: method <S>(app: *App, template: S) {
+    if typeInfo<S>().asStruct() != app.sessionType {
+        panic(fmt.sprint("startSessionsFrom takes a % like the endpoints, not a %", app.sessionType.name, typeInfo<S>().name));
+    }
+    if app.template == null { app.template = mem.allocate(sizeof(S), mem.heap()) as *u8; }
+    mem.copy(app.template, &template, sizeof(S));
 }
 
 // A function that is called with each session after its endpoint, also when the endpoint threw, e.g to save changes
@@ -336,6 +355,11 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
 
     // A new session, with the request and the response
     session := r.arena.allocate(app.sessionType.size) as *u8;
+    if app.template != null {
+        mem.copy(session, app.template, app.sessionType.size);
+    } else {
+        mem.set(session, 0, app.sessionType.size);
+    }
     base := (&session[app.sessionOffset]) as *Session;
     base.request  = r;
     base.response = w;
