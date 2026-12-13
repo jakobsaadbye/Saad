@@ -3,6 +3,7 @@ namespace time;
 // Dates and times like the time package of Go, clocks, stopwatches and sleeping, e.g
 //
 //     t := time.now();                                   // a time.Time, in UTC
+//     today := time.local().format(time.DateOnly);       // the date where the program runs
 //     due := t.add(2 * time.Hour).addDate(0, 1, 0);      // in a month and two hours
 //     print(due.format("Mon 2 Jan 2006 15:04"));          // e.g Wed 2 Dec 2026 10:15
 //     birthday := time.date(1815, 12, 10);
@@ -214,6 +215,23 @@ now :: () -> Time {
     // 100 nanoseconds since January 1, 1601
     ticks := fileTime as i64 - 116444736000000000;
     return Time{seconds: floorDiv(ticks, 10000000), nanoseconds: (floorMod(ticks, 10000000) * 100) as i32};
+}
+
+// The time now, shown in the zone of the computer, e.g for the date of today where the program runs
+local :: () -> Time {
+    return now().inOffset(localOffset());
+}
+
+// The offset of the zone of the computer now, in seconds east of UTC, with daylight saving time, e.g 7200 in Denmark in
+// the summer. 0 when it can't be told
+localOffset :: () -> int {
+    info: windows.TimeZoneInformation;
+    id := windows.GetTimeZoneInformation(&info);
+    if id == 0xFFFFFFFF { return 0; }
+    bias := info.bias as int;
+    if id == windows.TimeZoneIdStandard { bias += info.standardBias as int; }
+    if id == windows.TimeZoneIdDaylight { bias += info.daylightBias as int; }
+    return -bias * 60;
 }
 
 // The time of a date and a clock, in the zone that many seconds east of UTC. Values out of their range carry over, like
