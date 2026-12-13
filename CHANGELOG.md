@@ -4,6 +4,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `s.trim()`, `s.trimStart()` and `s.trimEnd()`: a string without spaces, tabs and line breaks at its ends, without a copy
+* `postgres.runScript(&conn, sql)` runs SQL of several statements, e.g a migration from a file (`PQexec`)
 * `crypto.seal(key, message)` and `crypto.open(key, sealed)`: encryption with a key, e.g of a token a program keeps in
   its database. ChaCha20 (RFC 8439) with a random nonce, signed with HMAC-SHA256; `open` gives false when the sealed
   bytes were changed or are of another key. `crypto.chacha20` is the cipher itself. See `std/crypto/seal.sd`

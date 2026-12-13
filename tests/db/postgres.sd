@@ -147,7 +147,21 @@ main :: () {
 
     run(&conn, "DROP TABLE saad_users");
     run(&conn, "DROP TYPE saad_role");
+
+    // runScript: several statements, e.g a migration from a file, in a transaction that rolls back with the first error
+    scriptErr := postgres.runScript(&conn, "CREATE TABLE saad_script (id int); -- a comment; with a ';'\nINSERT INTO saad_script VALUES (1), (2);");
+    assert(scriptErr == null);
+    rows, _, _ := conn.queryOne<i64>("SELECT count(*) FROM saad_script");
+    assert(rows == 2);
+    conn.begin();
+    failed := postgres.runScript(&conn, "INSERT INTO saad_script VALUES (3); INSERT INTO nope VALUES (1);");
+    assert(failed != null && failed.message.indexOf("nope") >= 0);
+    conn.rollback();
+    rows, _, _ = conn.queryOne<i64>("SELECT count(*) FROM saad_script");
+    assert(rows == 2);
+    run(&conn, "DROP TABLE saad_script");
     conn.close();
+    assert(postgres.runScript(&conn, "SELECT 1") != null);
 
     _, closed := conn.exec("SELECT 1");
     assert(closed.message == "The connection is closed");

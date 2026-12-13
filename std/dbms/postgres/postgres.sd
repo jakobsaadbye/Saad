@@ -36,6 +36,26 @@ connect :: (connectionString: string) -> dbms.Connection, error {
     return conn, null;
 }
 
+// Runs SQL of one or more statements separated by ';', e.g a migration from a file, without parameters. The statements
+// run in the transaction the connection is in, or each in its own when it is in none. An error is the first statement
+// that failed
+runScript :: (conn: *dbms.Connection, sql: string) -> error {
+    if conn.driver == null { return dbms.databaseError("The connection is closed"); }
+    pg := conn.driver as *PGconn;
+    query := sql.toCString();
+    result := PQexec(pg, query);
+    query.free();
+    if result == null { return dbms.databaseError(message(PQerrorMessage(pg))); }
+    status := PQresultStatus(result);
+    if status != ResultCommandOk && status != ResultTuplesOk {
+        err := message(PQresultErrorMessage(result));
+        PQclear(result);
+        return dbms.databaseError(err);
+    }
+    PQclear(result);
+    return null;
+}
+
 // The connection and the result of libpq. Only libpq knows what is in them, so they are only used through pointers. A
 // *PGconn is a dbms.Driver, and a *PGresult a dbms.Rows, by their methods
 PGconn   :: struct {}
@@ -128,6 +148,7 @@ extern "sys:libpq.dll" {
     PQstatus             :: (conn: *PGconn) -> int;
     PQerrorMessage       :: (conn: *PGconn) -> c.string;
     PQfinish             :: (conn: *PGconn);
+    PQexec               :: (conn: *PGconn, command: c.string) -> *PGresult;
     PQexecParams         :: (conn: *PGconn, command: c.string, nParams: int, paramTypes: *u32, paramValues: *c.string, paramLengths: *int, paramFormats: *int, resultFormat: int) -> *PGresult;
     PQresultStatus       :: (result: *PGresult) -> int;
     PQresultErrorMessage :: (result: *PGresult) -> c.string;

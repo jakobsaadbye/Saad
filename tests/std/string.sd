@@ -48,6 +48,14 @@ main :: () {
     }
 
     if !skip {
+        // trim, trimStart and trimEnd
+        assert("  a b \t\n".trim() == "a b");
+        assert("  a ".trimStart() == "a ");
+        assert("  a ".trimEnd() == "  a");
+        assert("".trim() == "" && " \r\n ".trim() == "" && "x".trim() == "x");
+    }
+
+    if !skip {
         // startsWith
         text := "The quick brown fox jumps over the lazy dog";
         assert(text.startsWith("The"));

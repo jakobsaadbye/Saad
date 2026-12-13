@@ -75,6 +75,7 @@ main :: () {
 | `conn.query<T>(sql, args...) -> [..]T, error` | A T for every row |
 | `conn.queryOne<T>(sql, args...) -> T, bool, error` | The first row as a struct, or the first column of it as a single value, e.g `count(*)`. `false` when there are no rows |
 | `conn.begin()`, `conn.commit()`, `conn.rollback()` | Transactions. Each gives an error, or null |
+| `postgres.runScript(&conn, sql) -> error` | SQL of several statements separated by `;`, e.g a migration from a file. Without parameters |
 | `conn.close()` | Closes the connection. Using it afterwards gives the error "The connection is closed" |
 
 * Every function gives an `error` (see `docs/errors.md`), null when it worked. Taken, it is a value; not taken, it is
