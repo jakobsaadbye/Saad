@@ -21,6 +21,7 @@ namespace errors;
 //     if ok { print(q.sql); }
 
 import fmt;
+use c;
 
 // A new error with the message in the format, like fmt.sprint, e.g errors.make("no user %", id). Without values the
 // message is as it is written, so a text from elsewhere can be the message, e.g errors.make(strerror). The message is
@@ -64,4 +65,37 @@ message :: (format: string, args: ...any) -> string {
     if args.count == 0 { sb.addString(format); }
     else               { sb.add(format, ...args); }
     return sb.toString();
+}
+
+// The whole error as text, like an error that nothing catches is reported: its kind and message, where it was made
+// and thrown, and its causes, e.g for a log
+//
+//     web.NotFound: no user with the id 7
+//         at findUser (users.sd:12)
+//         at getUser (endpoints.sd:30)
+//     caused by dbms.NotFound: no row
+describe :: (err: error) -> string {
+    if err == null { return ""; }
+    sb := fmt.newStringBuilder();
+    cause := err;
+    first := true;
+    while cause != null {
+        kind := cause.kind.name;
+        if kind.len == 0 { kind = "error"; }
+        if !first { sb.addString("\ncaused by "); }
+        sb.add("%: %", kind, cause.message);
+        for frame in cause.trace {
+            sb.add("\n    at % (%:%)", textOf(frame.function), textOf(frame.file), frame.line);
+        }
+        first = false;
+        cause = cause.cause;
+    }
+    return sb.toString();
+}
+
+// The text of a name of a frame, which a Panic of the runtime can be without
+@private
+textOf :: (name: c.string) -> string {
+    if name.data == null { return "?"; }
+    return name.toString();
 }

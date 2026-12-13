@@ -927,6 +927,25 @@ static void append_quoted_argument(StringBuilder *sb, const char *arg) {
 #endif
 
 // Runs ./build/out.exe in the folder saad was started in, with the arguments after '--'. True if it exited with code 0
+// What a Windows exit code of a crash means, e.g 0xC0000005, or NULL for one of the program's own, e.g 1
+const char *exit_code_reason(unsigned int code) {
+    switch (code) {
+        case 0xC0000005: return "access violation, a read or a write of memory that isn't the program's";
+        case 0xC00000FD: return "stack overflow, e.g a recursion that doesn't end, or a big array on the stack of a thread";
+        case 0xC0000409: return "the program stopped itself (a fail-fast or a check of a C runtime)";
+        case 0xC0000374: return "the heap is corrupt, e.g memory freed twice";
+        case 0xC0000135: return "a DLL that the program needs wasn't found";
+        case 0xC0000139: return "a function wasn't found in a DLL";
+        case 0xC000001D: return "an instruction the processor doesn't have";
+        case 0xC0000094: return "an integer division by zero";
+        case 0xC0000096: return "a privileged instruction";
+        case 0xC000013A: return "stopped with Ctrl+C";
+        case 0x80000003: return "a breakpoint";
+    }
+    if ((code & 0xF0000000) == 0xC0000000) return "an exception of Windows";
+    return NULL;
+}
+
 static bool run_executable(CompilerConfig *config, bool output_to_console) {
 #ifdef _WIN32
     StringBuilder sb = sb_init(256);
@@ -940,6 +959,15 @@ static bool run_executable(CompilerConfig *config, bool output_to_console) {
     if (config->caller_directory) change_directory(config->caller_directory);
     int exit_code = system(sb.buffer);
     change_directory(config->working_directory);
+    if (exit_code != 0) {
+        // The program was made, so it isn't an error of the compiler: say how the program ended, e.g a crash that
+        // printed nothing, which Windows tells by its exit code
+        config->program_failed = true;
+        fflush(stdout);
+        const char *reason = exit_code_reason((unsigned int) exit_code);
+        if (reason) printf("\nThe program crashed: %s (exit code 0x%08X)\n\n", reason, (unsigned int) exit_code);
+        else        printf("\nThe program ended with exit code %d\n\n", exit_code);
+    }
     return exit_code == 0;
 #else
     (void) config;

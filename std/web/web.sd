@@ -121,6 +121,7 @@ App :: struct {
     start:         (session: *u8);
     finish:        (session: *u8);
     authorizer:    (session: *u8);
+    errorHook:     (session: *u8, err: error, status: int);
 }
 
 // The app of the endpoints whose first parameter is a *S, with urls under the prefix, e.g "/v1". S is web.Session, or a
@@ -255,6 +256,20 @@ onAuthorize :: method <S>(app: *App, hook: (session: *S)) {
     app.authorizer = address as (session: *u8);
 }
 
+// A hook for every error a request ends with: thrown, returned, a Panic, or a wrong parameter, with the status it
+// gives, e.g to log it with errors.describe(err). With it, web doesn't print the errors that give a 500 itself. The
+// session is null when there is none yet, e.g for a path without an endpoint. The hook mustn't throw. It runs in the
+// memory of the request, like the endpoint, so what it keeps after the request goes on the heap
+//
+//     logError :: (session: *Session, err: error, status: int) {
+//         if status >= 500 { print("%\n", errors.describe(err)); }
+//     }
+//     app.onError(logError);
+onError :: method <S>(app: *App, hook: (session: *S, err: error, status: int)) {
+    address := hook as *void;
+    app.errorHook = address as (session: *u8, err: error, status: int);
+}
+
 listenAndServe :: method (app: *App, address: string) -> error {
     return app.server.listenAndServe(address);
 }
@@ -276,11 +291,14 @@ statusOf :: (err: error) -> int {
 
 // The error as JSON: {"error": message, "kind": kind}, or without the kind. The message of a 500 isn't told, as it can
 // be what went wrong inside, e.g of the database: it is written to stderr instead (server.log)
-respondWith :: (app: *App, w: *http.ResponseWriter, err: error) {
+respondWith :: (app: *App, w: *http.ResponseWriter, err: error, session: *u8 = null) {
     status := statusOf(err);
     message := err.message;
+    if app.errorHook != null {
+        app.errorHook(session, err, status);
+    }
     if status == 500 {
-        if app.server.log { io.writeError(fmt.sprint("web: %: %\n", err.kind.name, err.message)); }
+        if app.server.log && app.errorHook == null { io.writeError(fmt.sprint("web: %: %\n", err.kind.name, err.message)); }
         message = app.messages.get(InternalError.name, "Internal Server Error");
     }
     message = app.messages.get(err.kind.name, message);
@@ -387,7 +405,7 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
         call.invoke();
     } catch (thrown) {
         if app.finish != null { app.finish(session); }
-        respondWith(app, w, thrown);
+        respondWith(app, w, thrown, session);
         return;
     }
     if app.finish != null { app.finish(session); }
@@ -395,7 +413,7 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
     // The results: an error that is given, and the values
     given := call.error();
     if given != null {
-        respondWith(app, w, given);
+        respondWith(app, w, given, session);
         return;
     }
     values: [..]any;

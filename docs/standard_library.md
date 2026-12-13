@@ -601,6 +601,19 @@ app.setMessage(web.InternalError, "internal server error");
   `web.MethodNotAllowed`, and `web.InternalError` for the message of every 500. Any kind can be given a message,
   also the program's own.
 * `onStart` and `onFinish` run for every request that has an endpoint, also when its parameters are wrong.
+* `app.onError(hook)` is called with every error a request ends with, and the status it gives, e.g to log the 500s
+  with their trace:
+
+  ```odin
+  logError :: (session: *Session, err: error, status: int) {
+      if status >= 500 { print("% %\n", status, errors.describe(err)); }
+  }
+  app.onError(logError);
+  ```
+
+  It sees thrown and returned errors, Panics, wrong parameters, and paths without an endpoint; for those the session
+  is null. With a hook, web doesn't print the 500s itself. It runs in the memory of the request, so what it keeps
+  goes on the heap.
 * An endpoint whose result is a `web.File` answers with a file instead of JSON, e.g an attachment:
 
   ```odin

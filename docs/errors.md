@@ -73,6 +73,18 @@ errors.wrap(err, "loading %", path)                        // the same, and of t
   request.
 * A kind is declared as a constant: `NotFound :: ErrorKind{"NotFound"};`. Two kinds are the same when their names are.
 
+## Describing an error
+
+`errors.describe(err)` gives the whole error as text, as an error nothing catches is reported: its kind and message,
+where it was thrown and passed on, and its causes, e.g. to write it to a log:
+
+```
+NotFound: no user with the id 4
+    at find (src/users.sd:12)
+    at getUser (src/users.sd:30)
+caused by error: connection refused
+```
+
 ## Error types of their own
 
 An error can carry more than a message: what a catch needs to decide or to report, e.g the SQL of a query that failed.
