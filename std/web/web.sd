@@ -122,6 +122,9 @@ App :: struct {
     finish:        (session: *u8);
     authorizer:    (session: *u8);
     errorHook:     (session: *u8, err: error, status: int);
+
+    files:    string;   // The folder of serveFiles, or empty
+    fallback: string;   // Of a path in it that isn't a file, e.g index.html
 }
 
 // The app of the endpoints whose first parameter is a *S, with urls under the prefix, e.g "/v1". S is web.Session, or a
@@ -270,6 +273,21 @@ onError :: method <S>(app: *App, hook: (session: *S, err: error, status: int)) {
     app.errorHook = address as (session: *u8, err: error, status: int);
 }
 
+// Answers GET of the paths outside the prefix with the files of a folder, e.g the built site of a single page app:
+//
+//     app.serveFiles("../site/dist");                 // /assets/main.js is ../site/dist/assets/main.js
+//
+// * A path whose last segment has no ., e.g /henvendelser/SK-0142, that isn't a file gets the fallback, so the site
+//   routes it itself. A path with a ., e.g /logo.png, that isn't a file is a 404
+// * The fallback is sent with Cache-Control no-cache, so a new release is seen at once. A file whose name has a hash,
+//   e.g main-AB12CD34.js, is never changed, so the browser keeps it for a year
+// * A file has an ETag, and a file.gz next to it is sent to a browser that takes gzip (http.serveFile)
+serveFiles :: method (app: *App, folder: string, fallback := "index.html") {
+    app.files = folder;
+    if app.files.endsWith("/") { app.files = app.files.slice(0, app.files.len - 1); }
+    app.fallback = fallback;
+}
+
 listenAndServe :: method (app: *App, address: string) -> error {
     return app.server.listenAndServe(address);
 }
@@ -371,6 +389,7 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
     r.values.allocator = r.allocator;
     target, notFound := findEndpoint(app, r, &r.values);
     if notFound != null {
+        if notFound.is(NoEndpoint) && serveFromFolder(app, w, r) { return; }
         if notFound.is(MethodNotAllowed) {
             wanted := "POST";
             if target.method == .get { wanted = "GET"; }
@@ -438,6 +457,30 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
         }
         w.write("]");
     }
+}
+
+// A file of the folder of serveFiles, or its fallback. false when there is none, or the path is the prefix's
+serveFromFolder :: (app: *App, w: *http.ResponseWriter, r: *http.Request) -> bool {
+    if app.files.len == 0 || (r.method != "GET" && r.method != "HEAD") { return false; }
+    if r.path == app.prefix || r.path.startsWith(fmt.sprint("%/", app.prefix)) { return false; }
+    path, ok := http.fileOfPath(app.files, r.path, 0, &r.arena);
+    if ok && http.serveFile(w, r, path, cacheControlOf(path)) { return true; }
+    last := r.path.slice(r.path.lastIndexOf("/") + 1);
+    if last.indexOf(".") >= 0 || app.fallback.len == 0 { return false; }
+    return http.serveFile(w, r, fmt.sprint("%/%", app.files, app.fallback), "no-cache");
+}
+
+// A year for a name with a hash, e.g main-AB12CD34.js or chunk-5FGH7JKL.js, else no-cache, so a change is seen
+cacheControlOf :: (path: string) -> string {
+    name := path.slice(path.lastIndexOf("/") + 1);
+    dash := name.lastIndexOf("-");
+    dot := name.indexOf(".", dash + 1);
+    if dash < 0 || dot < 0 || dot - dash - 1 < 8 { return "no-cache"; }
+    for i in (dash + 1)..dot {
+        c := name[i];
+        if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { return "no-cache"; }
+    }
+    return "public, max-age=31536000, immutable";
 }
 
 // The bytes of a File, with its type and its name

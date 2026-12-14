@@ -1,0 +1,87 @@
+// web: app.serveFiles answers the paths outside the prefix with the files of a folder, e.g a built single page app,
+// with ETags, a file.gz for a browser that takes gzip, and index.html for its own routes
+
+import web;
+import net.http;
+import thread;
+import fmt;
+import os;
+
+@web.endpoint(.get)
+ping :: (session: *web.Session) -> string {
+    return "pong";
+}
+
+run :: (app: *web.App) {
+    app.server.serve();
+}
+
+header :: (response: *http.Response, name: string) -> string {
+    value, _ := response.header(name);
+    return value;
+}
+
+main :: () {
+    folder := "build/webfiles";
+    os.makeDirectoryAll(fmt.sprint("%/assets", folder) as os.Path);
+    os.writeFile(fmt.sprint("%/index.html", folder) as os.Path, "<app-root></app-root>");
+    os.writeFile(fmt.sprint("%/main-AB12CD34.js", folder) as os.Path, "console.log(1)");
+    os.writeFile(fmt.sprint("%/main-AB12CD34.js.gz", folder) as os.Path, "GZIPPED");
+    os.writeFile(fmt.sprint("%/assets/logo.svg", folder) as os.Path, "<svg/>");
+    os.writeFile("build/secret.txt", "outside");
+
+    app := web.newApp<web.Session>("/v1");
+    app.server.workers = 1;
+    app.server.log = false;
+    app.serveFiles(fmt.sprint("%/", folder));
+    assert(app.server.listen("127.0.0.1:0") == null);
+    base := fmt.sprint("http://%", app.server.listener.addr.toString());
+    thread.spawn(run, app);
+
+    // The endpoints are as before
+    pong := http.get(fmt.sprint("%/v1/ping", base));
+    assert(pong.status == 200 && pong.body == "\"pong\"", pong.body);
+
+    // A file with a hash in its name is kept for a year, with its ETag
+    js := http.get(fmt.sprint("%/main-AB12CD34.js", base));
+    assert(js.status == 200 && js.body == "console.log(1)", js.body);
+    assert(header(js, "Content-Type") == "text/javascript; charset=utf-8");
+    assert(header(js, "Cache-Control") == "public, max-age=31536000, immutable", header(js, "Cache-Control"));
+    assert(header(js, "Content-Encoding") == "");
+    etag := header(js, "ETag");
+    assert(etag.startsWith("\"14-") && etag.endsWith("\""), etag);
+
+    // A browser that has it gets a 304 without it
+    again := http.request("GET", fmt.sprint("%/main-AB12CD34.js", base), [http.Header{"If-None-Match", etag}]);
+    assert(again.status == 304 && again.body == "", again.body);
+
+    // A browser that takes gzip gets the file.gz, with the type of the file
+    zipped := http.request("GET", fmt.sprint("%/main-AB12CD34.js", base), [http.Header{"Accept-Encoding", "gzip, deflate, br"}]);
+    assert(zipped.status == 200 && zipped.body == "GZIPPED", zipped.body);
+    assert(header(zipped, "Content-Encoding") == "gzip");
+    assert(header(zipped, "Content-Type") == "text/javascript; charset=utf-8");
+    assert(header(zipped, "ETag") != etag);
+    assert(header(zipped, "Vary") == "Accept-Encoding");
+
+    // A file in a folder, without a hash: asked again each time, and a 304 when it didn't change
+    logo := http.get(fmt.sprint("%/assets/logo.svg", base));
+    assert(logo.status == 200 && logo.body == "<svg/>" && header(logo, "Cache-Control") == "no-cache");
+
+    // The app's own routes get index.html, which is never kept
+    for path in ["/", "/henvendelser", "/henvendelser/SK-0142"] {
+        page := http.get(fmt.sprint("%%", base, path));
+        assert(page.status == 200 && page.body == "<app-root></app-root>", path);
+        assert(header(page, "Content-Type") == "text/html; charset=utf-8" && header(page, "Cache-Control") == "no-cache");
+    }
+
+    // A file that isn't there, an endpoint that isn't there, and a path out of the folder are 404s
+    for path in ["/missing.png", "/v1/nope", "/v1", "/%2e%2e/secret.txt", "/assets/../../secret.txt"] {
+        gone := http.get(fmt.sprint("%%", base, path));
+        assert(gone.status == 404 && gone.body.indexOf("outside") < 0, path);
+    }
+
+    // Only GET and HEAD
+    posted := http.post(fmt.sprint("%/index.html", base), "text/plain", "x");
+    assert(posted.status == 404);
+    fmt.print("ok");
+}

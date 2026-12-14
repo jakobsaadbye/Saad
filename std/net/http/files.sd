@@ -11,6 +11,7 @@ namespace net.http;
 import os;
 import mem;
 import fmt;
+import allocators;
 
 // The Content-Type of a file by its extension, e.g text/css for site.css. application/octet-stream when it isn't known
 contentTypeOf :: (path: string) -> string {
@@ -50,15 +51,59 @@ ContentTypes :: [
     KnownType{"mp3", "audio/mpeg"}, KnownType{"zip", "application/zip"},
 ];
 
-// Answers with the file at the path, with its Content-Type. false when there is no such file, e.g a folder
-serveFile :: (w: *ResponseWriter, r: *Request, path: string) -> bool {
-    if !os.fileExists(path as os.Path) || os.isDirectory(path as os.Path) { return false; }
-    text, err := os.readFile(path as os.Path);
-    if err != null { return false; }
+// Answers with the file at the path, with its Content-Type, or false when there is no such file, e.g a folder:
+//
+// * Its ETag is of its size and the time it was written, so a browser that has it already gets a 304 without the file
+// * When the browser takes gzip and there is a path.gz next to it, e.g made with gzip -k when the site is released,
+//   that is sent instead, with Content-Encoding: gzip. Nothing is compressed while answering
+serveFile :: (w: *ResponseWriter, r: *Request, path: string, cacheControl := "public, max-age=3600") -> bool {
+    info, err := os.getFileInfo(path as os.Path);
+    if err != null || info.isDirectory() { return false; }
+    sent := path;
+    encoding := "";
+    accepted, _ := r.header("Accept-Encoding");
+    if accepted.indexOf("gzip") >= 0 {
+        zipped := fmt.sprint("%.gz", path);
+        zippedInfo, zipErr := os.getFileInfo(zipped as os.Path);
+        if zipErr == null && !zippedInfo.isDirectory() {
+            sent = zipped;
+            info = zippedInfo;
+            encoding = "gzip";
+        }
+    }
+    etag := fmt.sprint("\"%-%%\"", info.size, info.modified.unixMilli(), encoding);
+    w.setHeader("ETag", etag);
+    w.setHeader("Cache-Control", cacheControl);
+    w.setHeader("Vary", "Accept-Encoding");
+    known, has := r.header("If-None-Match");
+    if has && (known == etag || known.indexOf(etag) >= 0 || known == "*") {
+        w.writeHeader(304);
+        return true;
+    }
+    text, readErr := os.readFile(sent as os.Path);
+    if readErr != null { return false; }
     w.setHeader("Content-Type", contentTypeOf(path));
-    w.setHeader("Cache-Control", "public, max-age=3600");
+    if encoding != "" { w.setHeader("Content-Encoding", encoding); }
     w.write(text);
     return true;
+}
+
+// The path of a file in the folder for the segments of a url path, e.g public/css/site.css for /css/site.css when
+// skip is 0, or false when it can't be one: a segment that is .. or ., or has a \. The path is in the arena
+fileOfPath :: (folder: string, urlPath: string, skip: int, arena: *allocators.Arena) -> string, bool {
+    path := fmt.newStringBuilder(128);
+    path.addString(folder);
+    seen := 0;
+    for segment in urlPath.split("/") {
+        if segment.len == 0 { continue; }
+        seen += 1;
+        if seen <= skip { continue; }
+        part := decodeUrl(segment, arena);
+        if part == ".." || part == "." || part.indexOf("\\") >= 0 { path.free(); return "", false; }
+        path.add("/%", part);
+    }
+    if seen <= skip { path.free(); return "", false; }   // The prefix itself, which is a folder
+    return keep(path.toString(), arena), true;
 }
 
 // Answers GET and HEAD of the paths below the prefix with the files of the folder, see the top of the file
@@ -73,20 +118,7 @@ handleFiles :: method (router: *Router, prefix: string, folder: string) {
 // The path of the file of the request in the folder of its route, or false when it can't be one, e.g with ..
 @private
 filePath :: (route: *Route, r: *Request) -> string, bool {
-    segments: [..]string;
-    segments.allocator = r.allocator;
-    for segment in r.path.split("/") {
-        if segment.len > 0 { segments.add(segment); }
-    }
-    if segments.count <= route.segments.count { return "", false; }   // The prefix itself, which is a folder
-    path := fmt.newStringBuilder(128);
-    path.addString(route.folder);
-    for i in route.segments.count..segments.count {
-        segment := decodeUrl(segments[i], &r.arena);
-        if segment == ".." || segment == "." || segment.indexOf("\\") >= 0 { path.free(); return "", false; }
-        path.add("/%", segment);
-    }
-    return keep(path.toString(), &r.arena), true;
+    return fileOfPath(route.folder, r.path, route.segments.count as int, &r.arena);
 }
 
 @private
