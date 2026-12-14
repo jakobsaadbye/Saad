@@ -51,6 +51,15 @@ main :: () {
     etag := header(js, "ETag");
     assert(etag.startsWith("\"14-") && etag.endsWith("\""), etag);
 
+    // Hashes as bundlers write them, and names that only look like it
+    assert(web.cacheControlOf("dist/chunk-IItD-tqe.js") == "public, max-age=31536000, immutable");
+    assert(web.cacheControlOf("dist/chunk-CKh_OCcq.js") == "public, max-age=31536000, immutable");
+    assert(web.cacheControlOf("styles-KITRWES4.css") == "public, max-age=31536000, immutable");
+    assert(web.cacheControlOf("theme-settings.css") == "no-cache");
+    assert(web.cacheControlOf("my-component.js") == "no-cache");
+    assert(web.cacheControlOf("index.html") == "no-cache");
+    assert(web.cacheControlOf("a-AB12CD3!.js") == "no-cache");
+
     // A browser that has it gets a 304 without it
     again := http.request("GET", fmt.sprint("%/main-AB12CD34.js", base), [http.Header{"If-None-Match", etag}]);
     assert(again.status == 304 && again.body == "", again.body);
