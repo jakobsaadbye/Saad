@@ -470,16 +470,22 @@ serveFromFolder :: (app: *App, w: *http.ResponseWriter, r: *http.Request) -> boo
     return http.serveFile(w, r, fmt.sprint("%/%", app.files, app.fallback), "no-cache");
 }
 
-// A year for a name with a hash, e.g main-AB12CD34.js or chunk-5FGH7JKL.js, else no-cache, so a change is seen
+// A year for a name with a hash, as bundlers write them: after the first -, 8 letters, digits, _ or - with a capital or
+// a digit among them, e.g main-AB12CD34.js or chunk-IItD-tqe.js. Else no-cache, so a change is seen at once, e.g
+// index.html or theme-settings.css
 cacheControlOf :: (path: string) -> string {
     name := path.slice(path.lastIndexOf("/") + 1);
-    dash := name.lastIndexOf("-");
+    dash := name.indexOf("-");
+    if dash < 0 { return "no-cache"; }
     dot := name.indexOf(".", dash + 1);
-    if dash < 0 || dot < 0 || dot - dash - 1 < 8 { return "no-cache"; }
+    if dot - dash - 1 != 8 { return "no-cache"; }
+    marked := false;
     for i in (dash + 1)..dot {
         c := name[i];
-        if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { return "no-cache"; }
+        if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { marked = true; continue; }
+        if !((c >= 'a' && c <= 'z') || c == '_' || c == '-') { return "no-cache"; }
     }
+    if !marked { return "no-cache"; }
     return "public, max-age=31536000, immutable";
 }
 
