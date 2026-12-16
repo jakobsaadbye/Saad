@@ -14,6 +14,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
   `onAuthorize`, `startSessionsFrom`, `setMessage` and `errorKinds` are gone. A handler is marked `@web.handler` and
   added with `handle`; `onStart`/`onFinish` are the root's `onEnter`/`onLeave`, `startSessionsFrom` the template of
   `newRouter`, and `setMessage` the root's `onError`. `web.NoEndpoint` is `web.NoRoute`
+* `dbms.postgres.EntityGenerator` keeps an enum label that is a keyword as it is, e.g `.new`, instead of `._new`, which
+  wasn't the label when written back.
 * `net`: TLS on Windows trusts the root certificates of Windows. A DLL of OpenSSL, e.g of PostgreSQL, has none of its own,
   so every https request failed with `unable to get local issuer certificate`
 * A function of C as a value: `extern (...) -> T`, e.g of `GetProcAddress` or `dlsym`. A call through it is a call of C.

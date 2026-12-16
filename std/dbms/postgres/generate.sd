@@ -806,7 +806,8 @@ memberName :: (column: string) -> string {
     return name;
 }
 
-// The value of an enum label. A label that is a name is kept as it is, so that it is written back the same
+// The value of an enum label. A label that is a name is kept as it is, so that it is written back the same; a keyword
+// is a name too, e.g .new. Give the labels camelCase names, e.g ownOnly
 @private
 enumValueName :: (label: string) -> string {
     sb: fmt.StringBuilder;
@@ -815,7 +816,7 @@ enumValueName :: (label: string) -> string {
         else { sb.addChar('_'); }
     }
     name := sb.toString();
-    if name.len == 0 || (name[0] >= '0' && name[0] <= '9') || isKeyword(name) { return fmt.sprint("_%", name); }
+    if name.len == 0 || (name[0] >= '0' && name[0] <= '9') { return fmt.sprint("_%", name); }
     return name;
 }
 
