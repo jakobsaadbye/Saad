@@ -7,7 +7,7 @@ use entities;
 import errors;
 
 // A new reader, with the token to log in with
-@web.endpoint
+@web.handler
 register :: (session: *Session, name: string, email: string) -> Registration {
     if email.indexOf("@") < 0 { throw errors.make("'%' isn't an email", email, kind: web.BadRequest); }
     if session.db.readers.where(r => r.email == email).exists() {
@@ -22,7 +22,7 @@ register :: (session: *Session, name: string, email: string) -> Registration {
 }
 
 // The reader who is logged in, and what they did
-@web.endpoint(.get)
+@web.handler
 me :: (session: *Session) -> Profile {
     id := loggedIn(session).id;
     profile := session.db.readers.where(r => r.id == id).select(r => Profile{

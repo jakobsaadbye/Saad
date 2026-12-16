@@ -1,6 +1,6 @@
 namespace api;
 
-// The API of the blog: endpoints at /v1/<name>, on the tables of db/
+// The API of the blog: handlers at /v1/<name>, on the tables of db/
 
 import web;
 import fmt;
@@ -24,7 +24,7 @@ startSession :: (session: *Session) {
     session.conn = pool.get();
     session.db   = database.open(session.conn);
 
-    header, given := session.request.header("Authorization");
+    header, given := session.base.request.header("Authorization");
     if given && header.startsWith("Bearer ") {
         token := header.slice(7);
         session.reader = session.db.readers.where(r => r.token == token).first();
@@ -36,12 +36,34 @@ finishSession :: (session: *Session) {
 }
 
 // The app, with a pool of connections to the database
-newApp :: (connectionString: string) -> *web.App {
+newApp :: (connectionString: string) -> *web.Router<Session> {
     pool = dbms.newPool(postgres.connect, connectionString, 8);
-    app := web.newApp<Session>("/v1");
-    app.onStart(startSession);
-    app.onFinish(finishSession);
-    return app;
+    root := web.newRouter(Session{});
+    root.onEnter(startSession);
+    root.onLeave(finishSession);
+
+    v1 := root.router("/v1");
+    v1.handle(.get, listCategories);
+    v1.handle(.get, getSeries);
+    v1.handle(.post, subscribe);
+    v1.handle(.get, authorStats);
+    v1.handle(.post, addComment);
+    v1.handle(.post, reportComment);
+    v1.handle(.get, openReports);
+    v1.handle(.post, resolveReport);
+    v1.handle(.get, listPosts);
+    v1.handle(.get, getPost);
+    v1.handle(.post, createPost);
+    v1.handle(.post, publishPost);
+    v1.handle(.get, feed);
+    v1.handle(.post, likePost);
+    v1.handle(.post, unlikePost);
+    v1.handle(.post, followAuthor);
+    v1.handle(.post, bookmarkPost);
+    v1.handle(.get, listBookmarks);
+    v1.handle(.post, register);
+    v1.handle(.get, me);
+    return root;
 }
 
 // The reader who is logged in

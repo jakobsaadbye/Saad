@@ -13,10 +13,10 @@ the endpoints, `dbms.sqlite` for the database, `jwt` for the tokens. No framewor
 
 ## The code
 
-`main.sd` is the whole program: five endpoints, e.g
+`main.sd` is the whole program: five handlers, e.g
 
 ```odin
-@web.endpoint(.get, path: "/posts/{id}")
+@web.handler   // root.handle(.get, getPost, path: "/posts/{id}")
 getPost :: (session: *Session, id: string) -> PostReply {
     post, found := db().queryOne<Post>(PostSql, postId(id));
     if !found { throw errors.make("post not found", kind: web.NotFound); }
@@ -26,7 +26,7 @@ getPost :: (session: *Session, id: string) -> PostReply {
 
 * A result is written as JSON by `web`, with snake_case names (`createdAt` is `created_at`), so `Post` is both the row
   a query reads and the object of the response.
-* `POST /posts` and `POST /posts/{id}/like` have `authorize: true`: the token is checked (HS256 only, the signature in
+* `POST /posts` and `POST /posts/{id}/like` are on a router whose `onEnter` checks the token (HS256 only, the signature in
   constant time, `exp` required) before the id or the body is read, so a request without a token is a 401 first.
 * The errors of the spec are thrown with kinds, e.g `web.BadRequest`, and the app gives the errors of `web` itself the
   messages of the spec, e.g `app.setMessage(web.MalformedJson, "malformed JSON body")`. Every error body is

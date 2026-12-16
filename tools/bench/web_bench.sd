@@ -22,7 +22,7 @@ Point :: struct {
     label: string;
 }
 
-@web.endpoint(.get)
+@web.handler
 double :: (session: *web.Session, x: int, y: int) -> Point {
     return Point{x * 2, y * 2, fmt.sprint("% and %", x, y)};
 }
@@ -110,8 +110,8 @@ serve :: (server: *http.Server) {
     server.serve();
 }
 
-serveApp :: (app: *web.App) {
-    app.server.serve();
+serveApp :: (root: *web.Router<web.Session>) {
+    root.app.server.serve();
 }
 
 main :: () {
@@ -131,11 +131,13 @@ main :: () {
     plain.join();
 
     // 2
-    app := web.newApp<web.Session>("/v1");
+    root := web.newRouter(web.Session{});
+    root.router("/v1").handle(.get, double);
+    app := root.app;
     app.server.log = false;
     app.server.readTimeout = 5000;
     app.server.listen("127.0.0.1:0");
-    serving := thread.spawn(serveApp, app);
+    serving := thread.spawn(serveApp, root);
     address = app.server.listener.addr.toString();
     call := "GET /v1/double?x=3&y=4 HTTP/1.1\r\nHost: bench\r\n\r\n";
     measure("web endpoint,      ", address, call, 4, 1);

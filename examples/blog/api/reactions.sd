@@ -7,7 +7,7 @@ import errors;
 // Likes, bookmarks and follows of the reader who is logged in
 
 // Likes a post, once. Gives how many like it
-@web.endpoint
+@web.handler
 likePost :: (session: *Session, slug: string) -> i64 {
     reader := loggedIn(session);
     post := publishedPost(session, slug);
@@ -20,7 +20,7 @@ likePost :: (session: *Session, slug: string) -> i64 {
     return post.likes().count();
 }
 
-@web.endpoint
+@web.handler
 unlikePost :: (session: *Session, slug: string) -> i64 {
     reader := loggedIn(session);
     post := publishedPost(session, slug);
@@ -33,7 +33,7 @@ unlikePost :: (session: *Session, slug: string) -> i64 {
 }
 
 // Follows an author. Gives how many follow them
-@web.endpoint
+@web.handler
 followAuthor :: (session: *Session, authorId: i64) -> i64 {
     reader := loggedIn(session);
     author := session.db.authors.get(authorId);
@@ -47,7 +47,7 @@ followAuthor :: (session: *Session, authorId: i64) -> i64 {
     return author.follows().count();
 }
 
-@web.endpoint
+@web.handler
 bookmarkPost :: (session: *Session, slug: string, note: ?string) -> i64 {
     reader := loggedIn(session);
     post := publishedPost(session, slug);
@@ -61,7 +61,7 @@ bookmarkPost :: (session: *Session, slug: string, note: ?string) -> i64 {
     return reader.bookmarks().count();
 }
 
-@web.endpoint(.get)
+@web.handler
 listBookmarks :: (session: *Session) -> [..]BookmarkView {
     reader := loggedIn(session);
     return reader.bookmarks()

@@ -7,7 +7,7 @@ import errors;
 
 // Categories, series, the newsletter and the numbers of the authors
 
-@web.endpoint(.get)
+@web.handler
 listCategories :: (session: *Session) -> [..]CategoryView {
     return session.db.categories
         .orderBy(c => c.name)
@@ -16,7 +16,7 @@ listCategories :: (session: *Session) -> [..]CategoryView {
 }
 
 // A series and its parts, in order
-@web.endpoint(.get)
+@web.handler
 getSeries :: (session: *Session, slug: string) -> SeriesView {
     series := session.db.series.where(s => s.slug == slug).first();
     if series == null { throw errors.make("No series has the slug '%'", slug, kind: web.NotFound); }
@@ -28,7 +28,7 @@ getSeries :: (session: *Session, slug: string) -> SeriesView {
     return view;
 }
 
-@web.endpoint
+@web.handler
 subscribe :: (session: *Session, email: string) -> string {
     if email.indexOf("@") < 0 { throw errors.make("'%' isn't an email", email, kind: web.BadRequest); }
     if session.db.subscribers.where(s => s.email == email).exists() {
@@ -40,7 +40,7 @@ subscribe :: (session: *Session, email: string) -> string {
     return "Check your inbox to confirm";
 }
 
-@web.endpoint(.get)
+@web.handler
 authorStats :: (session: *Session) -> [..]AuthorStats {
     return session.db.authors
         .orderBy(a => a.name)

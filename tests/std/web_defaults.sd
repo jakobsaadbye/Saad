@@ -1,4 +1,4 @@
-// A default of an endpoint must be known when compiling, as the router gives it when the parameter isn't sent
+// A default of a handler must be known when compiling, as web gives it when the parameter isn't sent
 
 import web;
 
@@ -8,10 +8,10 @@ Session :: struct {
 
 pageSize :: () -> int { return 20; }
 
-@web.endpoint(.get)
+@web.handler
 listPage :: (session: *Session, page := 1, size := pageSize()) -> int { return page * size; }
 
 main :: () {
-    app, err := web.newApp<Session>("/v1");
-    assert(app == null && err.message == "The default of the parameter size of the endpoint listPage must be known when compiling, e.g a number, a string or a constant");
+    problem := web.handlerProblem(web.functionOf(listPage), typeInfo<Session>().asStruct());
+    assert(problem == "The default of the parameter size of the handler listPage must be known when compiling, e.g a number, a string or a constant", problem);
 }

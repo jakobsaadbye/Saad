@@ -1,4 +1,4 @@
-// web: app.serveFiles answers the paths outside the prefix with the files of a folder, e.g a built single page app,
+// web: root.serveFiles answers the paths without a handler with the files of a folder, e.g a built single page app,
 // with ETags, a file.gz for a browser that takes gzip, and index.html for its own routes
 
 import web;
@@ -7,13 +7,13 @@ import thread;
 import fmt;
 import os;
 
-@web.endpoint(.get)
+@web.handler
 ping :: (session: *web.Session) -> string {
     return "pong";
 }
 
-run :: (app: *web.App) {
-    app.server.serve();
+run :: (root: *web.Router<web.Session>) {
+    root.app.server.serve();
 }
 
 header :: (response: *http.Response, name: string) -> string {
@@ -30,15 +30,18 @@ main :: () {
     os.writeFile(fmt.sprint("%/assets/logo.svg", folder) as os.Path, "<svg/>");
     os.writeFile("build/secret.txt", "outside");
 
-    app := web.newApp<web.Session>("/v1");
+    root := web.newRouter(web.Session{});
+    api := root.router("/v1");
+    api.handle(.get, ping);
+    app := root.app;
     app.server.workers = 1;
     app.server.log = false;
-    app.serveFiles(fmt.sprint("%/", folder));
+    root.serveFiles(fmt.sprint("%/", folder));
     assert(app.server.listen("127.0.0.1:0") == null);
     base := fmt.sprint("http://%", app.server.listener.addr.toString());
-    thread.spawn(run, app);
+    thread.spawn(run, root);
 
-    // The endpoints are as before
+    // The handlers are as before
     pong := http.get(fmt.sprint("%/v1/ping", base));
     assert(pong.status == 200 && pong.body == "\"pong\"", pong.body);
 
@@ -83,7 +86,7 @@ main :: () {
         assert(header(page, "Content-Type") == "text/html; charset=utf-8" && header(page, "Cache-Control") == "no-cache");
     }
 
-    // A file that isn't there, an endpoint that isn't there, and a path out of the folder are 404s
+    // A file that isn't there, a handler that isn't there, and a path out of the folder are 404s
     for path in ["/missing.png", "/v1/nope", "/v1", "/%2e%2e/secret.txt", "/assets/../../secret.txt"] {
         gone := http.get(fmt.sprint("%%", base, path));
         assert(gone.status == 404 && gone.body.indexOf("outside") < 0, path);

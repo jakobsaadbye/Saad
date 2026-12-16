@@ -527,121 +527,136 @@ router.handleFiles("/", "public");            // The files of a folder, for the 
 
 ## web
 
-Endpoints: a backend whose API is its functions. A function with `@web.endpoint` is called at the url of its name,
-with its parameters from the JSON of the request, and its result is the JSON of the response.
+Routers: a backend whose endpoints are functions. A request comes in at the root router, goes through the routers on
+its path, is answered by a handler, and goes back out the same way. A router has a path, routers inside it, handlers,
+and three hooks: `onEnter`, `onLeave` and `onError`. What a program does with them, e.g signing in, roles or logging,
+is the program's own code.
 
 ```odin
 import web;
 
 Session :: struct {
-    @embed base: web.Session;    // request, response and app
-    db: *blog.Db;                // What the program wants in each session
+    @embed base: web.Session;    // request, response, app, route and arguments
+    service: *Service;           // What lives as long as the program
+    db:      database.Database;  // What each request gets
+    user:    *User;
 }
 
-@web.endpoint(.get)
+@web.handler
 getPosts :: (session: *Session, authorId: int) -> [..]Post { ... }
 
-@web.endpoint                     // POST
+@web.handler
 createPost :: (session: *Session, post: Post) -> Post, error { ... }
 
 main :: () {
-    app := web.newApp<Session>("/v1");
-    app.onStart(openSession);     // Called with each new session, e.g to give it a database context
-    app.onFinish(closeSession);   // After the endpoint, also when it threw
-    app.listenAndServe(":8080");
+    root := web.newRouter(Session{service: &service});   // Each request's session starts as a copy of this
+    root.onEnter(openDatabase);                          // On the way in, e.g to give the session a connection
+    root.onLeave(closeDatabase);                         // On the way out, also when something threw
+    root.onError(writeError);                            // Every error no router inside handled
+
+    api := root.router("/api");
+    api.handle(.get, getPosts);                          // GET /api/getPosts?authorId=2
+
+    writers := api.router();                             // The same path, hooks of its own
+    writers.onEnter(signIn);                             // Throws web.Unauthorized: nothing inside runs
+    writers.handle(.post, createPost);                   // POST /api/createPost
+    writers.handle(.delete, deletePost, path: "/posts/{id}");
+
+    root.listenAndServe(":8080");
 }
 ```
 
 ```
-GET  /v1/getPosts?authorId=2                         -> [{"id": 1, ...}]
-POST /v1/createPost   {"post": {"title": "Hi"}}      -> {"id": 3, "title": "Hi"}
+GET  /api/getPosts?authorId=2                         -> [{"id": 1, ...}]
+POST /api/createPost   {"post": {"title": "Hi"}}      -> {"id": 3, "title": "Hi"}
 ```
 
-* The url is the prefix and the name of the function, so the names of endpoints must be unique: `newApp` gives an
-  error when two are the same, or when an endpoint doesn't take the session as its first parameter.
-* `newApp` also checks that the parameters can come from JSON and the results can be written as JSON, so a type that
-  can't, e.g a function, `any` as a parameter or a `*void`, is an error when the app starts, not at a request:
-  `The parameter job of the endpoint run can't come from JSON: Job.callback is a function`.
-* POST takes the parameters as the members of a JSON object in the body, and GET from the query (a string as it is,
-  other types as JSON, e.g `?ids=[1,2]`). A parameter that isn't there is a 400, unless it has a default, e.g
-  `page := 1`, or is an optional (`?int`). A default must be known when compiling, e.g a number, a string or a
-  constant: `newApp` gives an error for one that is computed, e.g `size := pageSize()`.
-* The result is JSON: the value, an array of the values when there are more, or `null`. A given or thrown error is
-  `{"error": message, "kind": kind}`, with the status of its kind: `web.BadRequest` 400, `web.Unauthorized` 401,
-  `web.Forbidden` 403, `web.NotFound` 404, `web.Conflict` 409, others 500. A 500 doesn't tell what went wrong, e.g
-  of a database: its message is "Internal Server Error", and the error is written to stderr (`app.server.log`).
-  `web.badRequest(format, args...)`, `web.unauthorized`, `web.forbidden`, `web.notFound` and `web.conflict` make
-  such an error, e.g `throw web.notFound("post % isn't there", id)`.
-* `session.response.status = 201` gives another status to a result.
+* `web.newRouter(template)` makes the root router of an app. `router(path := "")` makes one inside a router: its path
+  is added to its parent's, and its hooks run inside its parent's. A router has one of each hook: a second is an error.
+* `handle(method, function, path := "")` answers a method (`.get`, `.post`, `.put`, `.patch`, `.delete`) at the
+  router's path and the function's name, or at the path given. The function has an attribute, e.g `@web.handler`, so
+  web can read its parameters: any attribute does, e.g a program's own `@rpc`. Its first parameter is the router's
+  `*S`, its other parameters can come from JSON, and its results can be written as JSON. What is wrong stops the
+  program when it is added, not at a request, e.g `The parameter job of the handler run can't come from JSON:
+  Job.callback is a function`. `web.functionOf(f)` and `web.handlerProblem(f, sessionType)` are the checks.
+* The hooks take the router's `*S`, checked when compiling. For a request, the `onEnter`s run from the root to the
+  handler's router, then the handler, then the `onLeave`s the other way, for every router whose `onEnter` ran, also
+  when it threw.
+* An error, thrown or given, goes out the same way to the nearest router with an `onError`, its own `onEnter`'s
+  included. When the `onError` returns, the error is handled and it has written the response, e.g with
+  `web.writeError(session.base.response, err)`; when it throws, that error goes on outward. Without any, web writes
+  `{"error": message, "kind": kind}` with the status of its kind: `web.BadRequest` 400, `web.Unauthorized` 401,
+  `web.Forbidden` 403, `web.NotFound` 404, `web.Conflict` 409, others 500 (`web.statusOf(err)`). A 500 doesn't tell
+  what went wrong, e.g of a database: its message is "Internal Server Error", and the error is written to stderr
+  (`app.server.log`). `web.badRequest(format, args...)`, `web.unauthorized`, `web.forbidden`, `web.notFound` and
+  `web.conflict` make such an error, e.g `throw web.notFound("post % isn't there", id)`.
+* A path without a handler goes through the root, as every request: its `session.base.route` is null, and its error
+  is `web.NoRoute` (404). Another method at the path is `web.MethodNotAllowed` (405, with `Allow`).
+* GET takes the parameters from the query (a string as it is, other types as JSON, e.g `?ids=[1,2]`), the other
+  methods as the members of a JSON object in the body, and a `{segment}` of the path is the parameter of its name. A
+  parameter that isn't there is a 400, unless it has a default, e.g `page := 1`, or is an optional (`?int`). A default
+  must be known when compiling, e.g a number, a string or a constant. The errors of web itself have kinds of their
+  own: `web.MalformedJson`, `web.MissingParameter`, `web.InvalidParameter`.
+* The result is JSON: the value, an array of the values when there are more, or `null`. `session.response.status =
+  201` gives it another status.
+* `root.useJson(json.SnakeCase)`: `likeCount` is written as `like_count`, and a parameter `pageSize` is read from
+  `page_size`.
+* The session is new for each request, a copy of the template, so what lives as long as the program, e.g its settings
+  and a `dbms.Pool`, is reached through `session.service` and not through a global. Its `web.Session` is the
+  request's own: `route` is the handler it is for. The session is freed with the request: while it runs, the
+  allocator of the thread is the arena of the request, so what a handler allocates, also its result, is freed after
+  the response. Give what lives longer the heap, e.g `post.title.copy(mem.heap())`. A `dbms.Pool` gives each session
+  a connection (see `docs/dbms.md`).
+* `root.app.server` is the `http.Server`, e.g `root.app.server.workers` or `root.app.server.shutdown()`, and
+  `root.app.routes` every handler, e.g to print them or to make a TypeScript client of their names, parameters and
+  results.
+* It is built on `attributedFunctions()` and calls the handlers with a `reflect.Call` (see `docs/reflection.md`).
 
-### Paths, authorization and the messages of errors
+### A format of its own, e.g an RPC envelope
 
-An endpoint can have a path of its own, with `{segments}` that its parameters of the same name are read from, so an
-app can be a REST API:
+An `onEnter` can give the parameters itself in `session.base.arguments`, a JSON object read in place of the body or
+the query, and `onResult` writes the results of the handlers under a router itself. So a router can take a format of
+the program's own:
 
 ```odin
-@web.endpoint(.get, path: "/posts/{id}")
-getPost :: (session: *Session, id: i64) -> PostReply { ... }        // GET /posts/42
+// POST /rpc/createPost  {"method": "createPost", "params": {"post": {...}}}  ->  {"result": {...}}
+readEnvelope :: (session: *Session) {
+    body, err := json.parse(session.base.request.body);
+    if err != null { throw web.badRequest("The body isn't JSON"); }
+    if body.get("method").asString() != session.base.route.name { throw web.badRequest("The method isn't the path's"); }
+    session.base.arguments = body.get("params");
+}
 
-@web.endpoint(.post, path: "/posts/{id}/like", authorize: true)
-like :: (session: *Session, id: i64) -> Liked { ... }
+writeEnvelope :: (session: *Session, result: string) {
+    session.base.response.setHeader("Content-Type", "application/json");
+    session.base.response.write(sprint("{\"result\":%}", result));
+}
 
-app.useJson(json.SnakeCase);            // likeCount is written as like_count, and a parameter pageSize is read from page_size
-app.onAuthorize(checkToken);            // Before the parameters of an endpoint with authorize are read
-app.errorKinds = false;                 // {"error": message}
-app.setMessage(web.NoEndpoint, "not found");
-app.setMessage(web.InternalError, "internal server error");
+rpc := root.router("/rpc");
+rpc.onEnter(readEnvelope);
+rpc.onResult(writeEnvelope);
+rpc.handle(.post, createPost);
 ```
 
-* A path is matched segment by segment; an endpoint without one is at the prefix and its name, as before. Another
-  method at the path is a 405 with `Allow`, and no endpoint a 404.
-* With `authorize: true`, the hook of `app.onAuthorize` runs after `onStart` and before the parameters are read, so a
-  request without a token is a 401 even when its parameters are wrong. The hook throws, e.g `web.Unauthorized`, to
-  refuse it, and can put what it found in the session, e.g the user.
-* `app.onAuthorize(checkToken, everyEndpoint: true)` authorizes every endpoint but those marked `public: true`, e.g
-  the sign in, so an endpoint that is forgotten isn't open.
-* `role: "administrator"` on an endpoint authorizes it, and the hook reads the role from `session.endpoint.role`,
-  the endpoint called, so a check of a role isn't repeated in each endpoint that needs it.
-* The errors of the app itself have kinds of their own, so a program can give them its own messages with
-  `app.setMessage(kind, message)`: `web.MalformedJson` (the body isn't JSON), `web.MissingParameter`,
-  `web.InvalidParameter` (a parameter isn't of its type, e.g `abc` for an `i64`), `web.NoEndpoint` and
-  `web.MethodNotAllowed`, and `web.InternalError` for the message of every 500. Any kind can be given a message,
-  also the program's own.
-* `onStart` and `onFinish` run for every request that has an endpoint, also when its parameters are wrong.
-* `app.onError(hook)` is called with every error a request ends with, and the status it gives, e.g to log the 500s
-  with their trace:
+A handler whose result is a `web.File` answers with a file instead, also under a router with `onResult`:
 
-  ```odin
-  logError :: (session: *Session, err: error, status: int) {
-      if status >= 500 { print("% %\n", status, errors.describe(err)); }
-  }
-  app.onError(logError);
-  ```
+```odin
+@web.handler
+receipt :: (session: *Session, id: i64) -> web.File {
+    return web.File{name: "receipt.pdf", contentType: "application/pdf", data: pdfBytes(id)};
+}
+```
 
-  It sees thrown and returned errors, Panics, wrong parameters, and paths without an endpoint; for those the session
-  is null. With a hook, web doesn't print the 500s itself. It runs in the memory of the request, so what it keeps
-  goes on the heap.
-* An endpoint whose result is a `web.File` answers with a file instead of JSON, e.g an attachment:
+`data` is the bytes. `contentType` is `application/octet-stream` when empty. The browser saves the file under `name`,
+which can have any characters; `inline: true` shows it instead, e.g an image.
 
-  ```odin
-  @web.endpoint(.get)
-  receipt :: (session: *Session, id: i64) -> web.File {
-      return web.File{name: "kvittering.pdf", contentType: "application/pdf", data: pdfBytes(id)};
-  }
-  ```
+### Files
 
-  `data` is the bytes. `contentType` is `application/octet-stream` when empty. The browser saves the file under
-  `name`, which can have any characters; `inline: true` shows it instead, e.g an image. An error is JSON as always.
-* `app.startSessionsFrom(Session{service: &service})`: each new session starts as a copy of the template, before
-  `onStart`, so what lives as long as the program, e.g its settings and a `dbms.Pool`, is reached through
-  `session.service` and not through a global. Without a template a session starts as zeros. Its `web.Session` is
-  always the request's own.
-* The session is new for each request, and freed with it. While the endpoint runs, the allocator of the thread is the
-  arena of the request, so what it allocates, also its result, is freed after the response. Give what lives longer
-  the heap, e.g `post.title.copy(mem.heap())`. A `dbms.Pool` gives each session a connection (see `docs/dbms.md`).
-* `app.server` is the `http.Server`, e.g `app.server.workers` or `app.server.shutdown()`.
-* It is built on `attributedFunctions()` and calls the endpoints with a `reflect.Call` (see `docs/reflection.md`). A TypeScript client can be
-  made from the same: the names, parameters and results of the endpoints.
+`root.serveFiles(folder)` answers GET of the paths without a handler with the files of a folder, e.g the built site of
+a single page app. A path whose last segment has no `.` that isn't a file gets `index.html`, so the site routes it
+itself; no file is served under the path of a router with handlers, e.g `/api/nope` is a 404. A file whose name has a
+hash, e.g `main-AB12CD34.js`, is kept by the browser for a year, the others are `no-cache`. A file has an ETag, and a
+`file.gz` next to it is sent to a browser that takes gzip. Files are sent without a session: no hooks run for them.
 
 ## web.html
 

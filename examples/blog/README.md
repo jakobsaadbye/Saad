@@ -1,7 +1,8 @@
 # A blog backend with web and dbms
 
 A small backend in Saad: a blog with posts, comments, likes, follows, bookmarks, series, moderation and a newsletter.
-Its API is its functions: a function with `@web.endpoint` is called at `/v1/<name>` with JSON, and reads and writes
+Its API is its functions: a function with `@web.handler`, added to the router of `/v1` in `api/app.sd`, is called at
+`/v1/<name>` with JSON, and reads and writes
 Postgres through the tables that the generator wrote of the schema. It runs as a test in `tools/linux/dbtests.sh`.
 
 ```
@@ -79,10 +80,10 @@ Errors are `{"error": "...", "kind": "..."}`: 400 for a parameter that is missin
 
 ## How it fits together
 
-An endpoint is a function whose first parameter is the session of the request:
+A handler is a function whose first parameter is the session of the request:
 
 ```odin
-@web.endpoint(.get)
+@web.handler   // v1.handle(.get, getSeries) in api/app.sd
 getSeries :: (session: *Session, slug: string) -> SeriesView {
     series := session.db.series.where(s => s.slug == slug).first();
     if series == null { throw errors.make("No series has the slug '%'", slug, kind: web.NotFound); }

@@ -1,35 +1,47 @@
 namespace web;
 
-// Endpoints: a backend whose API is its functions, like a remote procedure call. A function with @web.endpoint is
-// called at the url of its name, with its parameters from the JSON of the request, and its result is the JSON of the
-// response, e.g
+// Routers: a backend whose endpoints are functions. A request comes in at the root router, goes through the routers on
+// its path, is answered by a handler, and goes back out the same way, e.g
 //
 //     Session :: struct {
 //         @embed base: web.Session;     // The request and the response
-//         db: *blog.Db;                // What the program wants in each session
+//         service: *Service;           // What lives as long as the program
+//         db:      database.Database;  // What each request gets
+//         user:    *User;
 //     }
 //
-//     @web.endpoint(.get)
-//     getPosts :: (session: *Session, authorId: int) -> [..]Post {
-//         return session.db.posts.where(p => p.authorId == authorId).all();
-//     }
+//     @web.handler
+//     getPosts :: (session: *Session, authorId: int) -> [..]Post { ... }
 //
-//     @web.endpoint
+//     @web.handler
 //     createPost :: (session: *Session, post: Post) -> Post, error { ... }
 //
-//     app := web.newApp<Session>("/v1");
-//     app.onStart(openSession);                   // e.g give the session its database context
-//     app.listenAndServe(":8080");
+//     root := web.newRouter(Session{service: &service});   // Each request's session starts as a copy of this
+//     root.onEnter(openDatabase);
+//     root.onLeave(closeDatabase);
 //
-//     GET  /v1/getPosts?authorId=2
-//     POST /v1/createPost   {"post": {"title": "..."}}
+//     api := root.router("/api");
+//     api.handle(.get, getPosts);                          // GET /api/getPosts?authorId=2
 //
-// * The url is the prefix and the name of the function, so the names of endpoints are unique
-// * POST takes the parameters as the members of a JSON object, and GET from the query, e.g ?authorId=2. A parameter that
-//   isn't there is a 400, unless it has a default, e.g 'page := 1', or is an optional
+//     writers := api.router();                             // The same path, its own hooks
+//     writers.onEnter(signIn);
+//     writers.handle(.post, createPost);                   // POST /api/createPost  {"post": {"title": "..."}}
+//     writers.handle(.delete, deletePost, path: "/posts/{id}");
+//
+//     root.listenAndServe(":8080");
+//
+// * The path of a handler is the path of its router and the name of the function, or the path it is given. A
+//   {segment} of a path is the parameter of that name
+// * GET takes the parameters from the query, e.g ?authorId=2, the other methods as the members of the JSON object of
+//   the body. A parameter that isn't there is a 400, unless it has a default, e.g 'page := 1', or is an optional
 // * The result is the JSON of the response: the value, an array of the values when there are more, or null for none
-// * An error, given or thrown, is {"error": message, "kind": kind} with a status from its kind, e.g web.NotFound is 404
 // * The first parameter is the session, a struct of the program that embeds web.Session. Each request gets a new one
+//
+// A router's hooks run around everything under it: onEnter on the way in, from the root to the router of the handler,
+// and onLeave on the way out, in the opposite order, for each router that was entered. An error, thrown or given,
+// goes out the same way to the nearest router with an onError. When it returns, the error is handled; when it throws,
+// that error goes on outward. Without any, the error is written as {"error": message, "kind": kind} with the status of
+// its kind (writeError), e.g web.NotFound is 404
 //
 // The memory of a request, e.g its texts and its session, is freed after the response. session.request.allocator
 // allocates from it
@@ -43,33 +55,24 @@ import errors;
 import io;
 import reflect;
 
-// The attribute of an endpoint: @web.endpoint for POST, @web.endpoint(.get) for GET. With a path, it is called at the
-// path instead of the url of its name, e.g @web.endpoint(.get, path: "/posts/{id}"), and a parameter with the name of a
-// {segment} is read from it.
-//
-// With authorize, the hook of app.onAuthorize runs first, before the parameters are read. A role is the program's own
-// text, e.g "administrator", which its hook reads from session.endpoint.role: an endpoint with one is authorized. When
-// the app authorizes every endpoint (app.onAuthorize(hook, everyEndpoint: true)), public: true is one that isn't, e.g
-// the sign in
+// The attribute of a function that can be a handler: router.handle finds the function by it. Any attribute does, e.g a
+// program's own @rpc, so this is for a function that has no other
 @attribute
-endpoint :: struct {
-    method:    Method = .post;
-    path:      string;
-    authorize: bool = false;
-    role:      string;
-    public:    bool = false;
-}
+handler :: struct {}
 
 Method :: enum {
-    post,
     get,
+    post,
+    put,
+    patch,
+    delete,
 }
 
 // A result that is a file instead of JSON, e.g an attachment to download:
 //
-//     @web.endpoint(.get)
-//     attachment :: (session: *Session, id: i64) -> web.File {
-//         return web.File{name: "kvittering.pdf", contentType: "application/pdf", data: bytes};
+//     @web.handler
+//     getAttachment :: (session: *Session, id: i64) -> web.File {
+//         return web.File{name: "receipt.pdf", contentType: "application/pdf", data: bytes};
 //     }
 File :: struct {
     name:        string;   // What the browser saves it as. Any characters: Content-Disposition gets an ASCII one and UTF-8
@@ -98,66 +101,172 @@ notFound :: (format: string, args: ...any) -> error { return errors.make(format,
 @fmt.FormatLike
 conflict :: (format: string, args: ...any) -> error { return errors.make(format, ...args, kind: Conflict); }
 
-// The kinds of the errors of the app itself, so their messages can be the program's own (app.setMessage)
-MalformedJson    :: ErrorKind{"web.MalformedJson"};      // 400: the body of a POST isn't JSON
+// The kinds of the errors of web itself
+MalformedJson    :: ErrorKind{"web.MalformedJson"};      // 400: the body isn't JSON
 MissingParameter :: ErrorKind{"web.MissingParameter"};   // 400: a parameter without a default isn't there
 InvalidParameter :: ErrorKind{"web.InvalidParameter"};   // 400: a parameter isn't of its type
-NoEndpoint       :: ErrorKind{"web.NoEndpoint"};         // 404: no endpoint is at the path
-MethodNotAllowed :: ErrorKind{"web.MethodNotAllowed"};   // 405: the endpoint is called with another method
-InternalError    :: ErrorKind{"web.InternalError"};      // 500: the message of every error that gives a 500
+NoRoute          :: ErrorKind{"web.NoRoute"};            // 404: no handler is at the path
+MethodNotAllowed :: ErrorKind{"web.MethodNotAllowed"};   // 405: the handler is at the path with another method
+InternalError    :: ErrorKind{"web.InternalError"};      // 500: what writeError tells of every error that gives a 500
 
 // What every session has. The session of a program embeds it: @embed base: web.Session;
 Session :: struct {
-    request:  *http.Request;
-    response: *http.ResponseWriter;
-    app:      *App;
-    endpoint: *Endpoint;   // The one called, e.g for its role in the hook of onAuthorize
+    request:   *http.Request;
+    response:  *http.ResponseWriter;
+    app:       *App;
+    route:     *Route;        // The handler the request is for, or null when there is none, e.g a 404
+    // The parameters, when an onEnter gives them, e.g from an envelope {"method": ..., "params": {...}}: a JSON
+    // object read in place of the body or the query. The {segments} of the path are read from the path still
+    arguments: ?json.Value;
 }
 
-// An endpoint of the app
-Endpoint :: struct {
-    name:      string;
-    method:    Method;
-    function:  *AttributedFunction;
-    path:      string;            // Its own path, e.g /posts/{id}, or empty for the prefix and its name
-    segments:  [..]string;        // Of the path, e.g ["posts", "{id}"]
-    authorize: bool;              // As marked, or with a role
-    role:      string;            // E.g "administrator", or empty
-    public:    bool;              // Not authorized also when the app authorizes every endpoint
-    names:     [..]string;        // The name of each parameter in JSON, in the style of app.jsonOptions
+// A handler at a path
+Route :: struct {
+    name:     string;              // Of the function, e.g createPost
+    method:   Method;
+    path:     string;              // E.g /api/createPost or /api/posts/{id}
+    segments: [..]string;          // Of the path, e.g ["api", "posts", "{id}"]
+    pattern:  bool;                // If a segment is a {segment}
+    function: *AttributedFunction;
+    names:    [..]string;          // The name of each parameter in JSON, in the style of app.jsonOptions
+    chain:    [..]*RouterNode;     // The routers from the root to its own
+    next:     *Route;              // Another one at the same path, with another method
 }
 
+// What the routers of an app share
 App :: struct {
-    server:    http.Server;       // First, as a request finds its app through its server. Its fields can be set, e.g workers
-    prefix:    string;            // Of the urls, e.g /v1
-    endpoints: [..]Endpoint;
+    server:       http.Server;     // First, as a request finds its app through its server. Its fields can be set, e.g workers
+    root:         *RouterNode;
+    routes:       [..]*Route;      // Every handler, in the order they were added
+    fixed:        Map<string, *Route>;    // The routes without a {segment}, by path
+    handlerPaths: [..]string;      // The paths of the routers with handlers, e.g /api: no file is served under them
 
     // How results are written and parameters read, e.g json.SnakeCase, so createdAt is created_at
     jsonOptions: json.Options;
-    // An error is {"error": message, "kind": kind}, or {"error": message} without
-    errorKinds:  bool = true;
-    messages:    Map<string, string>;  // The message of the errors of a kind, by the name of the kind (setMessage)
 
-    sessionType:   *TypeStruct;   // Of the session of the program
-    sessionOffset: int;           // Where its web.Session is in it
-    template:      *u8;           // What each new session starts as (startSessionsFrom), or null for zeros
-    start:         (session: *u8);
-    finish:        (session: *u8);
-    authorizer:    (session: *u8);
-    authorizeAll:  bool;          // Every endpoint that isn't public (onAuthorize)
-    errorHook:     (session: *u8, err: error, status: int);
+    sessionType:   *TypeStruct;    // Of the session of the program
+    sessionOffset: int;            // Where its web.Session is in it
+    template:      *u8;            // What each new session starts as
 
     files:    string;   // The folder of serveFiles, or empty
     fallback: string;   // Of a path in it that isn't a file, e.g index.html
 }
 
-// The app of the endpoints whose first parameter is a *S, with urls under the prefix, e.g "/v1". S is web.Session, or a
-// struct that embeds one. An error says what is wrong with an endpoint, e.g a name that two endpoints have
-newApp :: <S>(prefix: string) -> *App, error {
-    app := new(App);
-    app.prefix = prefix;
-    if app.prefix.endsWith("/") { app.prefix = app.prefix.slice(0, app.prefix.len - 1); }
+// A router, as web keeps it: what Router<S> is a handle of
+RouterNode :: struct {
+    app:    *App;
+    path:   string;                // From the root, e.g /api, or empty for the root
+    parent: *RouterNode;
+    depth:  int;                   // 0 for the root
+    enter:  *void;                 // (session: *S)
+    leave:  *void;                 // (session: *S)
+    failed: *void;                 // (session: *S, err: error)
+    result: *void;                 // (session: *S, result: string)
+}
 
+// A router whose handlers take a *S. Its hooks are checked against S when compiling
+Router :: struct <S> {
+    node: *RouterNode;
+    app:  *App;
+
+    // A router under this one, at its path and the path given, e.g api.router("/admin"). Its hooks run inside this one's
+    router :: * (path := "") -> *Router<S> {
+        if path.len > 0 && !path.startsWith("/") { panic(fmt.sprint("The path of a router must start with /, e.g /admin, not %", path)); }
+        if path.endsWith("/") { path = path.slice(0, path.len - 1); }
+        node := new(RouterNode);
+        node.app = self.app;
+        node.path = fmt.sprint("%%", self.node.path, path);
+        node.parent = self.node;
+        node.depth = self.node.depth + 1;
+        child := new(Router<S>);
+        child.node = node;
+        child.app = self.app;
+        return child;
+    }
+
+    // Called on the way in, before the routers inside it and the handler, e.g to sign the user in. It can throw, e.g
+    // web.Unauthorized: nothing inside it runs then
+    onEnter :: * (hook: (session: *S)) {
+        if self.node.enter != null { panic(fmt.sprint("The router % has an onEnter already", pathName(self.node))); }
+        self.node.enter = hook as *void;
+    }
+
+    // Called on the way out, for every request whose onEnter of this router was called, also when it or the handler
+    // threw, e.g to give a connection back
+    onLeave :: * (hook: (session: *S)) {
+        if self.node.leave != null { panic(fmt.sprint("The router % has an onLeave already", pathName(self.node))); }
+        self.node.leave = hook as *void;
+    }
+
+    // Called with an error of its onEnter, a router inside it or a handler, that no router inside it handled. It
+    // writes the response, e.g with web.writeError. When it throws, that error goes on to the routers outside it
+    onError :: * (hook: (session: *S, err: error)) {
+        if self.node.failed != null { panic(fmt.sprint("The router % has an onError already", pathName(self.node))); }
+        self.node.failed = hook as *void;
+    }
+
+    // Writes the results of the handlers under it, given as JSON, in place of web, e.g in an envelope:
+    //
+    //     writeResult :: (session: *Session, result: string) {
+    //         session.base.response.setHeader("Content-Type", "application/json");
+    //         session.base.response.write(fmt.sprint("{\"result\":%}", result));
+    //     }
+    //
+    // A web.File is written as a file still
+    onResult :: * (hook: (session: *S, result: string)) {
+        if self.node.result != null { panic(fmt.sprint("The router % has an onResult already", pathName(self.node))); }
+        self.node.result = hook as *void;
+    }
+
+    // The function answers requests of the method at the router's path and its name, or the path given, e.g
+    // api.handle(.get, getPost, path: "/posts/{id}"). The function has an attribute, e.g @web.handler, takes a *S first,
+    // and its other parameters and its results are JSON. What is wrong with it stops the program here
+    handle :: * (verb: Method, function: any, path := "") {
+        found := functionOf(function);
+        if found == null {
+            panic(fmt.sprint("A handler must have an attribute, e.g @web.handler, so web can read its parameters (%)", function.type.name));
+        }
+        problem := handlerProblem(found, self.app.sessionType);
+        if problem != "" { panic(problem); }
+        if path.len == 0 { path = fmt.sprint("/%", found.name); }
+        if !path.startsWith("/") { panic(fmt.sprint("The path of % must start with /, e.g /posts/{id}", found.name)); }
+        addRoute(self.app, self.node, verb, found, fmt.sprint("%%", self.node.path, path));
+    }
+
+    // How results are written and parameters read, for every router of the app, e.g root.useJson(json.SnakeCase):
+    // createdAt is written as created_at, and a parameter likeCount is read from like_count
+    useJson :: * (options: json.Options) {
+        self.app.jsonOptions = options;
+        for route in self.app.routes { nameParameters(route, options); }
+    }
+
+    // Answers GET of the paths that no handler is at with the files of a folder, e.g the built site of a single page app:
+    //
+    //     root.serveFiles("../site/dist");                 // /assets/main.js is ../site/dist/assets/main.js
+    //
+    // * A path whose last segment has no ., e.g /posts/42, that isn't a file gets the fallback, so the site routes it
+    //   itself. A path with a ., e.g /logo.png, that isn't a file is a 404
+    // * The fallback is sent with Cache-Control no-cache, so a new release is seen at once. A file whose name has a hash,
+    //   e.g main-AB12CD34.js, is never changed, so the browser keeps it for a year
+    // * A file has an ETag, and a file.gz next to it is sent to a browser that takes gzip (http.serveFile)
+    // * The files are sent without a session: no router's hooks run for them
+    // * No file is served under the path of a router with handlers, e.g /api/nope is a 404 and not the fallback
+    serveFiles :: * (folder: string, fallback := "index.html") {
+        self.app.files = folder;
+        if self.app.files.endsWith("/") { self.app.files = self.app.files.slice(0, self.app.files.len - 1); }
+        self.app.fallback = fallback;
+    }
+
+    listenAndServe :: * (address: string) -> error {
+        return self.app.server.listenAndServe(address);
+    }
+}
+
+// The root router of a new app. Each request's session starts as a copy of the template, e.g with what lives as long
+// as the program, so a handler reaches it through its session and not through a global. S is web.Session, or a
+// struct that embeds one; its web.Session is the request's own
+newRouter :: <S>(template: S) -> *Router<S> {
+    app := new(App);
     app.sessionType = typeInfo<S>().asStruct();
     if !app.sessionType.is<Session>() {
         found := false;
@@ -168,167 +277,109 @@ newApp :: <S>(prefix: string) -> *App, error {
             }
         }
         if !found {
-            return null, errors.make("The session % has no web.Session: give it a member '@embed base: web.Session;'", app.sessionType.name);
+            panic(fmt.sprint("The session % has no web.Session: give it a member '@embed base: web.Session;'", app.sessionType.name));
         }
     }
-
-    for f, i in attributedFunctions() {
-        marked: endpoint;
-        if !f.attribute(&marked) { continue; }
-        function := &attributedFunctions()[i];
-        first := f.parameters.count > 0 && f.parameters[0].type.kind == .pointer && f.parameters[0].type.pointee() == app.sessionType;
-        if !first {
-            return null, errors.make("The endpoint % must take a *% as its first parameter", f.name, app.sessionType.name);
-        }
-        for i in 1..f.parameters.count {
-            param := f.parameters[i];
-            problem := jsonProblem(param.type, true, 0);
-            if problem != "" {
-                return null, errors.make("The parameter % of the endpoint % can't come from JSON: %", param.name, f.name, problem);
-            }
-            if param.hasDefault && param.defaultValue == null {
-                return null, errors.make("The default of the parameter % of the endpoint % must be known when compiling, e.g a number, a string or a constant", param.name, f.name);
-            }
-        }
-        for result in f.results {
-            if isErrorType(result.type) { continue; }
-            problem := jsonProblem(result.type, false, 0);
-            if problem != "" {
-                return null, errors.make("The result of the endpoint % can't be written as JSON: %", f.name, problem);
-            }
-        }
-        added: Endpoint;
-        added.name      = f.name;
-        added.method    = marked.method;
-        added.function  = function;
-        added.path      = marked.path;
-        added.authorize = marked.authorize || marked.role.len > 0;
-        added.role      = marked.role;
-        added.public    = marked.public;
-        if added.public && added.authorize {
-            return null, errors.make("The endpoint % is public, so it can't have authorize or a role", f.name);
-        }
-        if added.path.len > 0 {
-            if !added.path.startsWith("/") { return null, errors.make("The path of the endpoint % must start with /, e.g /posts/{id}", f.name); }
-            for segment in added.path.split("/") {
-                if segment.len > 0 { added.segments.add(segment); }
-            }
-        }
-        for e in app.endpoints {
-            if e.path.len == 0 && added.path.len == 0 && e.name == f.name {
-                return null, errors.make("Two endpoints are named %: the name of an endpoint is its url, so it must be unique", f.name);
-            }
-            if e.path.len > 0 && e.path == added.path && e.method == added.method {
-                return null, errors.make("The endpoints % and % have the same method and path %", e.name, f.name, added.path);
-            }
-        }
-        app.endpoints.add(added);
-    }
-    app.useJson(app.jsonOptions);
-
-    app.server.handler = dispatch;
-    return app, null;
-}
-
-// A function that is called with each new session before its endpoint, e.g to give it a database context. It can
-// throw, e.g web.Unauthorized, and the endpoint isn't called then
-onStart :: method <S>(app: *App, hook: (session: *S)) {
-    address := hook as *void;
-    app.start = address as (session: *u8);
-}
-
-// Each new session starts as a copy of the template, before onStart, e.g with what lives as long as the program, so
-// that an endpoint reaches it through its session and not through a global:
-//
-//     service := Service{settings: settings, pool: pool};
-//     app.startSessionsFrom(Session{service: &service});
-//
-//     @web.endpoint(.get)
-//     health :: (session: *Session) -> Health { return Health{version: session.service.settings.version}; }
-//
-// Without one, a session starts as zeros. The web.Session of the template is not copied: each session gets its own
-startSessionsFrom :: method <S>(app: *App, template: S) {
-    if typeInfo<S>().asStruct() != app.sessionType {
-        panic(fmt.sprint("startSessionsFrom takes a % like the endpoints, not a %", app.sessionType.name, typeInfo<S>().name));
-    }
-    if app.template == null { app.template = mem.allocate(sizeof(S), mem.heap()) as *u8; }
+    app.template = mem.allocate(sizeof(S), mem.heap()) as *u8;
     mem.copy(app.template, &template, sizeof(S));
+    app.fixed.allocator = mem.heap();
+    app.root = new(RouterNode);
+    app.root.app = app;
+    app.server.handler = dispatch;
+    root := new(Router<S>);
+    root.node = app.root;
+    root.app = app;
+    return root;
 }
 
-// A function that is called with each session after its endpoint, also when the endpoint threw, e.g to save changes
-onFinish :: method <S>(app: *App, hook: (session: *S)) {
-    address := hook as *void;
-    app.finish = address as (session: *u8);
+// The function with attributes that the value is, e.g web.functionOf(getPosts), or null when it has none
+functionOf :: (function: any) -> *AttributedFunction {
+    if function.type.kind != .function { return null; }
+    address := *(function.data as **void);
+    for i in 0..attributedFunctions().count {
+        if attributedFunctions()[i].function == address { return &attributedFunctions()[i]; }
+    }
+    return null;
 }
 
-// How results are written and parameters read, e.g app.useJson(json.SnakeCase): createdAt is written as created_at,
-// and a parameter likeCount is read from like_count
-useJson :: method (app: *App, options: json.Options) {
-    app.jsonOptions = options;
-    for i in 0..app.endpoints.count {
-        e := app.endpoints.indexRef(i);
-        e.names.free();
-        e.names.allocator = mem.heap();
-        for p in e.function.parameters { e.names.add(json.styleName(p.name, options.names).copy(mem.heap())); }
+// What is wrong with a function as a handler of sessions of the type, or empty
+handlerProblem :: (f: *AttributedFunction, sessionType: *TypeStruct) -> string {
+    first := f.parameters.count > 0 && f.parameters[0].type.kind == .pointer && f.parameters[0].type.pointee() == sessionType;
+    if !first { return fmt.sprint("The handler % must take a *% as its first parameter, like its router", f.name, sessionType.name); }
+    for i in 1..f.parameters.count {
+        param := f.parameters[i];
+        problem := jsonProblem(param.type, true, 0);
+        if problem != "" { return fmt.sprint("The parameter % of the handler % can't come from JSON: %", param.name, f.name, problem); }
+        if param.hasDefault && param.defaultValue == null {
+            return fmt.sprint("The default of the parameter % of the handler % must be known when compiling, e.g a number, a string or a constant", param.name, f.name);
+        }
+    }
+    for result in f.results {
+        if isErrorType(result.type) { continue; }
+        problem := jsonProblem(result.type, false, 0);
+        if problem != "" { return fmt.sprint("The result of the handler % can't be written as JSON: %", f.name, problem); }
+    }
+    return "";
+}
+
+addRoute :: (app: *App, node: *RouterNode, verb: Method, f: *AttributedFunction, path: string) {
+    route := new(Route);
+    route.name = f.name;
+    route.method = verb;
+    route.path = path;
+    route.function = f;
+    route.segments.allocator = mem.heap();
+    for segment in path.split("/") {
+        if segment.len == 0 { continue; }
+        route.segments.add(segment);
+        if segment.len > 2 && segment[0] == '{' && segment[segment.len - 1] == '}' { route.pattern = true; }
+    }
+    route.chain.allocator = mem.heap();
+    at := node;
+    while at != null {
+        route.chain.add(at);   // From its own to the root, turned around below
+        at = at.parent;
+    }
+    count := route.chain.count as int;
+    for i in 0..(count / 2) {
+        swap := route.chain[i];
+        route.chain[i] = route.chain[count - 1 - i];
+        route.chain[count - 1 - i] = swap;
+    }
+    nameParameters(route, app.jsonOptions);
+
+    for other in app.routes {
+        if other.path == path && other.method == verb {
+            panic(fmt.sprint("The handlers % and % have the same method and path %", other.name, f.name, path));
+        }
+    }
+    app.routes.allocator = mem.heap();
+    app.routes.add(route);
+    if node.path.len > 0 && app.handlerPaths.indexOf(node.path) < 0 {
+        app.handlerPaths.allocator = mem.heap();
+        app.handlerPaths.add(node.path);
+    }
+    if !route.pattern {
+        first := app.fixed.tryGet(path);
+        if first == null { app.fixed.set(path, route); }
+        else {
+            last := first.value();
+            while last.next != null { last = last.next; }
+            last.next = route;
+        }
     }
 }
 
-// The message of the errors of a kind, in place of their own, e.g app.setMessage(web.NoEndpoint, "not found") or
-// app.setMessage(web.InternalError, "internal server error") for every 500
-setMessage :: method (app: *App, kind: ErrorKind, message: string) {
-    app.messages.allocator = mem.heap();
-    app.messages.set(kind.name.copy(mem.heap()), message.copy(mem.heap()));
+nameParameters :: (route: *Route, options: json.Options) {
+    route.names.free();
+    route.names.allocator = mem.heap();
+    for p in route.function.parameters { route.names.add(json.styleName(p.name, options.names).copy(mem.heap())); }
 }
 
-// A function that is called before the parameters of an endpoint with authorize or a role are read, e.g to check a
-// token. It throws when the request isn't allowed, e.g web.Unauthorized, and the endpoint isn't called then. Its
-// session has been given to onStart first. With everyEndpoint, it is called for every endpoint but the public ones, so
-// one that is forgotten isn't open:
-//
-//     app.onAuthorize(checkToken, everyEndpoint: true);
-//
-//     @web.endpoint(public: true)
-//     signIn :: (session: *Session, email: string) -> SignedIn { ... }
-//
-//     @web.endpoint(role: "administrator")             // checkToken reads session.endpoint.role
-//     deleteUser :: (session: *Session, id: i64) { ... }
-onAuthorize :: method <S>(app: *App, hook: (session: *S), everyEndpoint := false) {
-    address := hook as *void;
-    app.authorizer = address as (session: *u8);
-    app.authorizeAll = everyEndpoint;
-}
-
-// A hook for every error a request ends with: thrown, returned, a Panic, or a wrong parameter, with the status it
-// gives, e.g to log it with errors.describe(err). With it, web doesn't print the errors that give a 500 itself. The
-// session is null when there is none yet, e.g for a path without an endpoint. The hook mustn't throw. It runs in the
-// memory of the request, like the endpoint, so what it keeps after the request goes on the heap
-//
-//     logError :: (session: *Session, err: error, status: int) {
-//         if status >= 500 { print("%\n", errors.describe(err)); }
-//     }
-//     app.onError(logError);
-onError :: method <S>(app: *App, hook: (session: *S, err: error, status: int)) {
-    address := hook as *void;
-    app.errorHook = address as (session: *u8, err: error, status: int);
-}
-
-// Answers GET of the paths outside the prefix with the files of a folder, e.g the built site of a single page app:
-//
-//     app.serveFiles("../site/dist");                 // /assets/main.js is ../site/dist/assets/main.js
-//
-// * A path whose last segment has no ., e.g /henvendelser/SK-0142, that isn't a file gets the fallback, so the site
-//   routes it itself. A path with a ., e.g /logo.png, that isn't a file is a 404
-// * The fallback is sent with Cache-Control no-cache, so a new release is seen at once. A file whose name has a hash,
-//   e.g main-AB12CD34.js, is never changed, so the browser keeps it for a year
-// * A file has an ETag, and a file.gz next to it is sent to a browser that takes gzip (http.serveFile)
-serveFiles :: method (app: *App, folder: string, fallback := "index.html") {
-    app.files = folder;
-    if app.files.endsWith("/") { app.files = app.files.slice(0, app.files.len - 1); }
-    app.fallback = fallback;
-}
-
-listenAndServe :: method (app: *App, address: string) -> error {
-    return app.server.listenAndServe(address);
+// The path of a router for a message, e.g /api, or / for the root
+pathName :: (node: *RouterNode) -> string {
+    if node.path.len == 0 { return "/"; }
+    return node.path;
 }
 
 //
@@ -340,71 +391,76 @@ statusOf :: (err: error) -> int {
     if err.is(BadRequest) || err.is(json.DecodeError) || err.is(MalformedJson) || err.is(MissingParameter) || err.is(InvalidParameter) { return 400; }
     if err.is(Unauthorized) { return 401; }
     if err.is(Forbidden)    { return 403; }
-    if err.is(NotFound) || err.is(NoEndpoint) { return 404; }
+    if err.is(NotFound) || err.is(NoRoute) { return 404; }
     if err.is(MethodNotAllowed) { return 405; }
     if err.is(Conflict)     { return 409; }
     return 500;
 }
 
-// The error as JSON: {"error": message, "kind": kind}, or without the kind. The message of a 500 isn't told, as it can
-// be what went wrong inside, e.g of the database: it is written to stderr instead (server.log)
-respondWith :: (app: *App, w: *http.ResponseWriter, err: error, session: *u8 = null) {
+// The error as {"error": message, "kind": kind}, with the status of its kind. The message of a 500 isn't told, as it
+// can be what went wrong inside, e.g of the database: it is "Internal Server Error"
+writeError :: (w: *http.ResponseWriter, err: error) {
     status := statusOf(err);
     message := err.message;
-    if app.errorHook != null {
-        app.errorHook(session, err, status);
-    }
-    if status == 500 {
-        if app.server.log && app.errorHook == null { io.writeError(fmt.sprint("web: %: %\n", err.kind.name, err.message)); }
-        message = app.messages.get(InternalError.name, "Internal Server Error");
-    }
-    message = app.messages.get(err.kind.name, message);
+    if status == 500 { message = "Internal Server Error"; }
     w.status = status;
     w.body.clear();
     w.setHeader("Content-Type", "application/json");
     w.write("{\"error\":");
     w.write(json.encode(message));
-    if app.errorKinds {
-        w.write(",\"kind\":");
-        w.write(json.encode(err.kind.name));
-    }
+    w.write(",\"kind\":");
+    w.write(json.encode(err.kind.name));
     w.write("}");
 }
 
-// The endpoint of the request, and the values of the {segments} of its path. Null and the error when there is none
-findEndpoint :: (app: *App, r: *http.Request, values: *[..]http.Header) -> *Endpoint, error {
-    name := "";
-    if r.path.startsWith(app.prefix) && r.path.len > app.prefix.len && r.path[app.prefix.len] == '/' {
-        name = r.path.slice(app.prefix.len + 1);
-    }
+// The route of the request, and the values of the {segments} of its path. Null and the error when there is none
+findRoute :: (app: *App, r: *http.Request, values: *[..]http.Header) -> *Route, error {
     isGet := r.method == "GET" || r.method == "HEAD";
-    otherMethod: *Endpoint;
-    for i in 0..app.endpoints.count {
-        e := app.endpoints.indexRef(i);
-        matches := false;
-        if e.path.len == 0 {
-            matches = name.len > 0 && e.name == name;
-        } else {
-            values.clear();
-            matches = matchPath(e, r.path, values);
+    otherMethod: *Route;
+    fixed := app.fixed.tryGet(r.path);
+    if fixed != null {
+        at := fixed.value();
+        while at != null {
+            if methodMatches(at.method, r.method, isGet) { return at, null; }
+            otherMethod = at;
+            at = at.next;
         }
-        if !matches { continue; }
-        if (e.method == .get) == isGet && (e.method == .get || r.method == "POST") { return e, null; }
-        otherMethod = e;
     }
+    for route in app.routes {
+        if !route.pattern { continue; }
+        values.clear();
+        if !matchPath(route, r.path, values) { continue; }
+        if methodMatches(route.method, r.method, isGet) { return route, null; }
+        otherMethod = route;
+    }
+    values.clear();
     if otherMethod != null {
-        wanted := "POST";
-        if otherMethod.method == .get { wanted = "GET"; }
-        r.values.clear();
-        return otherMethod, errors.make("% is called with %", otherMethod.name, wanted, kind: MethodNotAllowed);
+        return otherMethod, errors.make("% is called with %", otherMethod.name, methodName(otherMethod.method), kind: MethodNotAllowed);
     }
-    return null, errors.make("There is no endpoint at %", r.path, kind: NoEndpoint);
+    return null, errors.make("There is no handler at %", r.path, kind: NoRoute);
 }
 
-// If the path is the path of the endpoint, with the values of its {segments}
-matchPath :: (e: *Endpoint, path: string, values: *[..]http.Header) -> bool {
+methodMatches :: (verb: Method, requested: string, isGet: bool) -> bool {
+    if verb == .get { return isGet; }
+    return requested == methodName(verb);
+}
+
+// E.g GET
+methodName :: (verb: Method) -> string {
+    switch verb {
+        case .get    { return "GET"; }
+        case .post   { return "POST"; }
+        case .put    { return "PUT"; }
+        case .patch  { return "PATCH"; }
+        case .delete { return "DELETE"; }
+    }
+    return "";
+}
+
+// If the path is the path of the route, with the values of its {segments}
+matchPath :: (route: *Route, path: string, values: *[..]http.Header) -> bool {
     at := 0;
-    for segment in e.segments {
+    for segment in route.segments {
         while at < path.len && path[at] == '/' { at += 1; }
         if at >= path.len { return false; }
         end := at;
@@ -426,56 +482,82 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
     app := r.server as *App;   // The server is the first member of the app
 
     r.values.allocator = r.allocator;
-    target, notFound := findEndpoint(app, r, &r.values);
-    if notFound != null {
-        if notFound.is(NoEndpoint) && serveFromFolder(app, w, r) { return; }
-        if notFound.is(MethodNotAllowed) {
-            wanted := "POST";
-            if target.method == .get { wanted = "GET"; }
-            w.setHeader("Allow", wanted);
-        }
-        respondWith(app, w, notFound);
-        return;
-    }
-
-    // The call of the endpoint, in the memory of the request
-    f := target.function;
-    call := f.newCall(&r.arena);
+    route, missing := findRoute(app, r, &r.values);
+    if missing != null && missing.is(NoRoute) && serveFromFolder(app, w, r) { return; }
+    if missing != null && missing.is(MethodNotAllowed) { w.setHeader("Allow", methodName(route.method)); }
 
     // A new session, with the request and the response
     session := r.arena.allocate(app.sessionType.size) as *u8;
-    if app.template != null {
-        mem.copy(session, app.template, app.sessionType.size);
-    } else {
-        mem.set(session, 0, app.sessionType.size);
-    }
+    mem.copy(session, app.template, app.sessionType.size);
     base := (&session[app.sessionOffset]) as *Session;
+    mem.set(base as *u8, 0, sizeof(Session));
     base.request  = r;
     base.response = w;
     base.app      = app;
-    base.endpoint = target;
-    call.setFrom(0, &session);   // The first parameter is a *Session of the app, whose type web doesn't know
 
+    // The routers it goes through: only the root without a route
+    chain: []*RouterNode = [app.root];
+    if missing == null {
+        base.route = route;
+        chain = route.chain;
+    }
+
+    // In, from the root to the route's router, and the handler
+    entered := 0;
+    failure: error;
     try {
-        if app.start != null { app.start(session); }
-        authorize := target.authorize || (app.authorizeAll && !target.public);
-        if authorize && app.authorizer != null { app.authorizer(session); }
-        err := readArguments(app, target, r, &call);
-        if err != null { throw err; }
-        call.invoke();
+        for node in chain {
+            entered += 1;
+            if node.enter != null { enter := node.enter as (session: *u8); enter(session); }
+        }
+        if missing != null { throw missing; }
+        callHandler(app, route, session, base);
     } catch (thrown) {
-        if app.finish != null { app.finish(session); }
-        respondWith(app, w, thrown, session);
-        return;
+        failure = thrown;
     }
-    if app.finish != null { app.finish(session); }
 
-    // The results: an error that is given, and the values
-    given := call.error();
-    if given != null {
-        respondWith(app, w, given, session);
-        return;
+    // Out, from the route's router to the root: the error to the nearest onError
+    level := entered - 1;
+    while level >= 0 {
+        node := chain[level];
+        if failure != null && node.failed != null {
+            try {
+                failed := node.failed as (session: *u8, err: error);
+                failed(session, failure);
+                failure = null;
+            } catch (again) {
+                failure = again;
+            }
+        }
+        if node.leave != null {
+            try {
+                leave := node.leave as (session: *u8);
+                leave(session);
+            } catch (inLeave) {
+                if failure == null { failure = inLeave; }
+            }
+        }
+        level -= 1;
     }
+    if failure != null {
+        if statusOf(failure) == 500 && app.server.log { io.writeError(fmt.sprint("web: %: %\n", failure.kind.name, failure.message)); }
+        writeError(w, failure);
+    }
+}
+
+// Reads the parameters, calls the handler and writes its results. Throws the error it gives
+callHandler :: (app: *App, route: *Route, session: *u8, base: *Session) {
+    r := base.request;
+    w := base.response;
+    f := route.function;
+    call := f.newCall(&r.arena);   // In the memory of the request
+    call.setFrom(0, &session);     // The first parameter is a *Session of the app, whose type web doesn't know
+    err := readArguments(app, route, base, &call);
+    if err != null { throw err; }
+    call.invoke();
+
+    given := call.error();
+    if given != null { throw given; }
     values: [..]any;
     values.allocator = r.allocator;
     for result, i in f.results {
@@ -485,25 +567,41 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
         writeFile(w, values[0].data as *File);
         return;
     }
-    w.setHeader("Content-Type", "application/json");
-    if values.count == 0 {
-        w.write("null");
-    } else if values.count == 1 {
-        w.write(json.encodeAt(values[0], app.jsonOptions));
-    } else {
-        w.write("[");
+    text := "null";
+    if values.count == 1 {
+        text = json.encodeAt(values[0], app.jsonOptions);
+    } else if values.count > 1 {
+        sb := fmt.newStringBuilder();
+        sb.addString("[");
         for v, i in values {
-            if i > 0 { w.write(","); }
-            w.write(json.encodeAt(v, app.jsonOptions));
+            if i > 0 { sb.addString(","); }
+            sb.addString(json.encodeAt(v, app.jsonOptions));
         }
-        w.write("]");
+        sb.addString("]");
+        text = sb.toString();
     }
+    // The nearest router that writes results itself
+    level := route.chain.count as int - 1;
+    while level >= 0 {
+        node := route.chain[level];
+        if node.result != null {
+            write := node.result as (session: *u8, result: string);
+            write(session, text);
+            return;
+        }
+        level -= 1;
+    }
+    w.setHeader("Content-Type", "application/json");
+    w.write(text);
 }
 
-// A file of the folder of serveFiles, or its fallback. false when there is none, or the path is the prefix's
+// A file of the folder of serveFiles, or its fallback. false when there is none, or the path is under a router with
+// handlers, e.g /api/nope
 serveFromFolder :: (app: *App, w: *http.ResponseWriter, r: *http.Request) -> bool {
     if app.files.len == 0 || (r.method != "GET" && r.method != "HEAD") { return false; }
-    if r.path == app.prefix || r.path.startsWith(fmt.sprint("%/", app.prefix)) { return false; }
+    for under in app.handlerPaths {
+        if r.path == under || (r.path.startsWith(under) && r.path[under.len] == '/') { return false; }
+    }
     path, ok := http.fileOfPath(app.files, r.path, 0, &r.arena);
     if ok && http.serveFile(w, r, path, cacheControlOf(path)) { return true; }
     last := r.path.slice(r.path.lastIndexOf("/") + 1);
@@ -640,13 +738,18 @@ isErrorType :: (type: *Type) -> bool {
     return type.is<error>();
 }
 
-// The parameters after the session: the members of the JSON object of the body for POST, or the query for GET, and the
-// {segments} of the path of the endpoint. One that isn't there is an error, unless it has a default or is an optional
-readArguments :: (app: *App, e: *Endpoint, r: *http.Request, call: *reflect.Call) -> error {
-    f := e.function;
+// The parameters after the session: the members of the JSON object of the body, or the query for GET, or the
+// arguments an onEnter gave, and the {segments} of the path. One that isn't there is an error, unless it has a default or
+// is an optional
+readArguments :: (app: *App, route: *Route, base: *Session, call: *reflect.Call) -> error {
+    f := route.function;
+    r := base.request;
     body: json.Value;
-    isGet := r.method == "GET" || r.method == "HEAD";
-    if !isGet && f.parameters.count > 1 {
+    fromQuery := (r.method == "GET" || r.method == "HEAD") && base.arguments == null;
+    if base.arguments != null {
+        body = base.arguments.value();
+        if body.kind != .object { return errors.make("The parameters are a JSON object, e.g {\"id\": 1}", kind: BadRequest); }
+    } else if !fromQuery && f.parameters.count > 1 {
         text := r.body;
         if text.len == 0 { text = "{}"; }
         parsed, err := json.parse(text);
@@ -657,13 +760,13 @@ readArguments :: (app: *App, e: *Endpoint, r: *http.Request, call: *reflect.Call
 
     for i in 1..f.parameters.count {
         p := f.parameters[i];
-        name := e.names[i];
+        name := route.names[i];
         argument := call.argument(i);   // Where its argument is, read into from the text or the JSON
         value: json.Value;
         given := false;
         text, inPath := pathValue(r, p.name);
         found := inPath;
-        if !inPath && isGet { text, found = r.queryValue(name); }
+        if !inPath && fromQuery { text, found = r.queryValue(name); }
         if found {
             // A text is as it is, also for a ?string. Other types are JSON, e.g 2, true or [1, 2]
             given = true;
@@ -675,7 +778,7 @@ readArguments :: (app: *App, e: *Endpoint, r: *http.Request, call: *reflect.Call
             parsed, err := json.parse(text);
             if err != null { return errors.make("%: '%' isn't a value of type %", name, text, p.type.name, kind: InvalidParameter); }
             value = parsed;
-        } else if !isGet {
+        } else if !fromQuery {
             given = body.has(name);
             if given { value = body.get(name); }
         }

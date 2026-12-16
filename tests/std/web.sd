@@ -1,4 +1,5 @@
-// web: endpoints are functions, called at the url of their name, with their parameters from JSON or the query
+// web: handlers at the paths of their routers, with their parameters from JSON or the query, and the hooks of the
+// routers around them
 
 import web;
 import net.http;
@@ -14,15 +15,12 @@ Post :: struct {
     title:    string;
 }
 
-// What the endpoints share: a store of posts
+// What the handlers share: a store of posts, and what the hooks did, in order
 Store :: struct {
     mutex: thread.Mutex;
     posts: [..]Post;
+    trace: [..]string;
 }
-
-store: Store;
-finished := 0;
-finishMutex: thread.Mutex;
 
 Session :: struct {
     @embed base: web.Session;
@@ -30,22 +28,56 @@ Session :: struct {
     user:  string;
 }
 
-startSession :: (session: *Session) {
-    session.store = &store;
-    user, given := session.request.header("Authorization");
+note :: (session: *Session, text: string) {
+    session.store.mutex.lock();
+    session.store.trace.add(text.copy(mem.heap()));
+    session.store.mutex.unlock();
+}
+
+enterRoot :: (session: *Session) {
+    note(session, "enter root");
+    user, given := session.base.request.header("Authorization");
     if given { session.user = user; }
 }
+leaveRoot :: (session: *Session) { note(session, "leave root"); }
 
-finishSession :: (session: *Session) {
-    finishMutex.lock();
-    finished += 1;
-    finishMutex.unlock();
+// The writers: signed in, or a 401
+enterWriters :: (session: *Session) {
+    note(session, "enter writers");
+    if session.user == "" { throw web.unauthorized("Sign in first"); }
+}
+leaveWriters :: (session: *Session) { note(session, "leave writers"); }
+
+// The admins: an error of theirs is handled here, as a 403 of their own
+enterAdmins :: (session: *Session) {
+    note(session, "enter admins");
+    if session.user != "ada" { throw web.forbidden("Only ada"); }
+}
+failedAdmins :: (session: *Session, err: error) {
+    note(session, fmt.sprint("admins failed: %", err.message));
+    w := session.base.response;
+    w.status = 403;
+    w.setHeader("Content-Type", "application/json");
+    w.write("{\"denied\":true}");
 }
 
-@web.endpoint(.get)
+// The envelope: {"method": ..., "params": {...}} in, {"result": ...} out
+enterEnvelope :: (session: *Session) {
+    body, err := json.parse(session.base.request.body);
+    if err != null { throw web.badRequest("The body isn't JSON"); }
+    if body.get("method").asString() != session.base.route.name { throw web.badRequest("The method isn't the path's"); }
+    session.base.arguments = body.get("params");
+}
+writeEnvelope :: (session: *Session, result: string) {
+    session.base.response.setHeader("Content-Type", "application/json");
+    session.base.response.write(fmt.sprint("{\"result\":%}", result));
+}
+
+@web.handler
 getPosts :: (session: *Session, authorId: int) -> [..]Post {
-    result: [..]Post;   // In the arena of the request, as everything the endpoint allocates
-    assert(mem.allocator() == session.request.allocator);
+    note(session, "getPosts");
+    result: [..]Post;   // In the arena of the request, as everything the handler allocates
+    assert(mem.allocator() == session.base.request.allocator);
     session.store.mutex.lock();
     for p in session.store.posts {
         if p.authorId == authorId { result.add(p); }
@@ -54,12 +86,13 @@ getPosts :: (session: *Session, authorId: int) -> [..]Post {
     return result;
 }
 
-@web.endpoint
+@web.handler
 createPost :: (session: *Session, post: Post) -> Post, error {
+    note(session, "createPost");
     session.store.mutex.lock();
     defer session.store.mutex.unlock();
     for p in session.store.posts {
-        if p.title == post.title { return post, errors.make("A post has that title", kind: web.Conflict); }
+        if p.title == post.title { return post, web.conflict("A post has that title"); }
     }
     post.id = session.store.posts.count as int + 1;
     post.title = post.title.copy(mem.heap());   // The store lives longer than the request
@@ -67,150 +100,202 @@ createPost :: (session: *Session, post: Post) -> Post, error {
     return post, null;
 }
 
-@web.endpoint(.get)
+@web.handler
 getPost :: (session: *Session, id: int) -> Post {
     session.store.mutex.lock();
     defer session.store.mutex.unlock();
     for p in session.store.posts {
         if p.id == id { return p; }
     }
-    throw errors.make("No post has the id %", id, kind: web.NotFound);
+    throw web.notFound("No post has the id %", id);
     none: Post;
     return none;
 }
 
-@web.endpoint(.get)
-whoami :: (session: *Session) -> string {
-    if session.user == "" { throw errors.make("Log in first", kind: web.Unauthorized); }
-    return session.user;
+@web.handler
+deletePost :: (session: *Session, id: int) {
+    note(session, "deletePost");
 }
 
-@web.endpoint(.get)
+@web.handler
 search :: (session: *Session, word: string, limit: ?int) -> string, int {
     return word, limit ?? 10;
 }
 
 // Parameters with defaults can be left out
-@web.endpoint(.get)
+@web.handler
 listPage :: (session: *Session, page := 1, size: i64 = 20, order := "newest", drafts := false) -> string {
     return fmt.sprint("% % % %", page, size, order, drafts);
 }
 
-@web.endpoint
-clear :: (session: *Session) {
-    session.store.mutex.lock();
-    session.store.posts.clear();
-    session.store.mutex.unlock();
-}
-
-@web.endpoint(.get)
+@web.handler
 crash :: (session: *Session) -> int {
     xs := [1, 2];
     i := 5;
     return xs[i];   // A Panic, which isn't told to the client
 }
 
-run :: (app: *web.App) {
-    app.server.serve();
+@web.handler
+add :: (session: *Session, a: int, b: int) -> int { return a + b; }
+
+run :: (root: *web.Router<Session>) {
+    root.app.server.serve();
+}
+
+// The trace since the last call, joined by ", "
+traced :: (store: *Store) -> string {
+    store.mutex.lock();
+    defer store.mutex.unlock();
+    text := fmt.newStringBuilder();
+    for t, i in store.trace {
+        if i > 0 { text.addString(", "); }
+        text.addString(t);
+    }
+    store.trace.clear();
+    return text.toString();
 }
 
 main :: () {
+    store: Store;
     store.posts.allocator = mem.heap();
-    app := web.newApp<Session>("/v1");
-    app.onStart(startSession);
-    app.onFinish(finishSession);
-    app.server.workers = 2;
-    app.server.log = false;
-    assert(app.endpoints.count == 8);
-    assert(app.server.listen("127.0.0.1:0") == null);
-    base := fmt.sprint("http://%/v1", app.server.listener.addr.toString());
-    serving := thread.spawn(run, app);
+    store.trace.allocator = mem.heap();
 
-    // POST: the parameters are the members of a JSON object
-    response := http.post(fmt.sprint("%/createPost", base), "application/json", "{\"post\": {\"authorId\": 7, \"title\": \"Hello\"}}");
+    root := web.newRouter(Session{store: &store});
+    root.onEnter(enterRoot);
+    root.onLeave(leaveRoot);
+
+    api := root.router("/api");
+    api.handle(.get, getPosts);
+    api.handle(.get, getPost, path: "/posts/{id}");
+    api.handle(.get, search);
+    api.handle(.get, listPage);
+    api.handle(.get, crash);
+
+    writers := api.router();
+    writers.onEnter(enterWriters);
+    writers.onLeave(leaveWriters);
+    writers.handle(.post, createPost);
+
+    admins := writers.router("/admin");
+    admins.onEnter(enterAdmins);
+    admins.onError(failedAdmins);
+    admins.handle(.delete, deletePost, path: "/posts/{id}");
+
+    rpc := root.router("/rpc");
+    rpc.onEnter(enterEnvelope);
+    rpc.onResult(writeEnvelope);
+    rpc.handle(.post, add);
+
+    assert(root.app.routes.count == 8);
+    root.app.server.workers = 2;
+    root.app.server.log = false;
+    assert(root.app.server.listen("127.0.0.1:0") == null);
+    base := fmt.sprint("http://%", root.app.server.listener.addr.toString());
+    serving := thread.spawn(run, root);
+    signedIn := [http.Header{"Authorization", "bob"}];
+
+    // In and out of the routers, in order
+    response := http.request("POST", fmt.sprint("%/api/createPost", base), signedIn, "{\"post\": {\"authorId\": 7, \"title\": \"Hello\"}}");
     assert(response.status == 200 && response.body == "{\"id\":1,\"authorId\":7,\"title\":\"Hello\"}");
     kind, _ := response.header("Content-Type");
     assert(kind == "application/json");
     response.free();
-    response = http.post(fmt.sprint("%/createPost", base), "application/json", "{\"post\": {\"authorId\": 8, \"title\": \"Other\"}}");
+    assert(traced(&store) == "enter root, enter writers, createPost, leave writers, leave root");
+
+    // An onEnter that throws: nothing inside it runs, its own onLeave and the ones outside it do
+    response = http.post(fmt.sprint("%/api/createPost", base), "application/json", "{\"post\": {\"authorId\": 8, \"title\": \"Other\"}}");
+    assert(response.status == 401 && response.body == "{\"error\":\"Sign in first\",\"kind\":\"web.Unauthorized\"}");
     response.free();
+    assert(traced(&store) == "enter root, enter writers, leave writers, leave root");
+    response = http.request("POST", fmt.sprint("%/api/createPost", base), signedIn, "{\"post\": {\"authorId\": 8, \"title\": \"Other\"}}");
+    response.free();
+    traced(&store);
 
     // An error that is given has the status of its kind
-    response = http.post(fmt.sprint("%/createPost", base), "application/json", "{\"post\": {\"authorId\": 7, \"title\": \"Hello\"}}");
+    response = http.request("POST", fmt.sprint("%/api/createPost", base), signedIn, "{\"post\": {\"authorId\": 7, \"title\": \"Hello\"}}");
     assert(response.status == 409 && response.body == "{\"error\":\"A post has that title\",\"kind\":\"web.Conflict\"}");
     response.free();
+    traced(&store);
 
-    // GET: the parameters are in the query
-    response = http.get(fmt.sprint("%/getPosts?authorId=7", base));
+    // An onError handles the errors inside its router, its own onEnter's too
+    response = http.request("DELETE", fmt.sprint("%/api/admin/posts/1", base), signedIn);
+    assert(response.status == 403 && response.body == "{\"denied\":true}");
+    response.free();
+    assert(traced(&store) == "enter root, enter writers, enter admins, admins failed: Only ada, leave writers, leave root");
+    response = http.request("DELETE", fmt.sprint("%/api/admin/posts/1", base), [http.Header{"Authorization", "ada"}]);
+    assert(response.status == 200 && response.body == "null");
+    response.free();
+    assert(traced(&store) == "enter root, enter writers, enter admins, deletePost, leave writers, leave root");
+
+    // GET: the parameters are in the query, or a {segment} of the path
+    response = http.get(fmt.sprint("%/api/getPosts?authorId=7", base));
     posts, err := json.decode<[..]Post>(response.body);
     assert(response.status == 200 && err == null && posts.count == 1 && posts[0].title == "Hello");
     response.free();
-    response = http.get(fmt.sprint("%/getPost?id=2", base));
+    response = http.get(fmt.sprint("%/api/posts/2", base));
     assert(response.body == "{\"id\":2,\"authorId\":8,\"title\":\"Other\"}");
     response.free();
-
-    // A thrown error, and the session that onStart gave
-    response = http.get(fmt.sprint("%/getPost?id=99", base));
+    response = http.get(fmt.sprint("%/api/posts/99", base));
     assert(response.status == 404 && response.body.indexOf("No post has the id 99") > 0);
-    response.free();
-    response = http.get(fmt.sprint("%/whoami", base));
-    assert(response.status == 401);
-    response.free();
-    response = http.request("GET", fmt.sprint("%/whoami", base), [http.Header{"Authorization", "ada"}]);
-    assert(response.status == 200 && response.body == "\"ada\"");
     response.free();
 
     // An optional parameter can be left out, and more results are an array
-    response = http.get(fmt.sprint("%/search?word=saad+lang", base));
+    response = http.get(fmt.sprint("%/api/search?word=saad+lang", base));
     assert(response.body == "[\"saad lang\",10]");
     response.free();
-    response = http.get(fmt.sprint("%/search?word=x&limit=3", base));
+    response = http.get(fmt.sprint("%/api/search?word=x&limit=3", base));
     assert(response.body == "[\"x\",3]");
     response.free();
 
     // Defaults
-    response = http.get(fmt.sprint("%/listPage", base));
+    response = http.get(fmt.sprint("%/api/listPage", base));
     assert(response.status == 200 && response.body == "\"1 20 newest false\"");
     response.free();
-    response = http.get(fmt.sprint("%/listPage?page=3&drafts=true", base));
+    response = http.get(fmt.sprint("%/api/listPage?page=3&drafts=true", base));
     assert(response.body == "\"3 20 newest true\"");
     response.free();
 
-    // Parameters that are missing or of the wrong type, urls that aren't endpoints, and the wrong method
-    response = http.get(fmt.sprint("%/getPosts", base));
+    // The parameters an onEnter gives, and a router that writes the results itself
+    response = http.post(fmt.sprint("%/rpc/add", base), "application/json", "{\"method\": \"add\", \"params\": {\"a\": 2, \"b\": 3}}");
+    assert(response.status == 200 && response.body == "{\"result\":5}");
+    response.free();
+    response = http.post(fmt.sprint("%/rpc/add", base), "application/json", "{\"method\": \"sub\", \"params\": {}}");
+    assert(response.status == 400);
+    response.free();
+    response = http.post(fmt.sprint("%/rpc/add", base), "application/json", "{\"method\": \"add\", \"params\": {\"a\": 2}}");
+    assert(response.status == 400 && response.body.indexOf("The parameter b is missing") > 0);
+    response.free();
+    traced(&store);
+
+    // Parameters that are missing or of the wrong type, paths without a handler, and the wrong method
+    response = http.get(fmt.sprint("%/api/getPosts", base));
     assert(response.status == 400 && response.body.indexOf("The parameter authorId is missing") > 0);
     response.free();
-    response = http.get(fmt.sprint("%/getPosts?authorId=seven", base));
+    response = http.get(fmt.sprint("%/api/getPosts?authorId=seven", base));
     assert(response.status == 400);
     response.free();
-    response = http.post(fmt.sprint("%/createPost", base), "application/json", "{\"post\": {\"authorId\": \"x\"}}");
+    response = http.request("POST", fmt.sprint("%/api/createPost", base), signedIn, "{\"post\": {\"authorId\": \"x\"}}");
     assert(response.status == 400 && response.body.indexOf("authorId") > 0);
     response.free();
-    response = http.post(fmt.sprint("%/createPost", base), "application/json", "not json");
+    response = http.request("POST", fmt.sprint("%/api/createPost", base), signedIn, "not json");
     assert(response.status == 400);
     response.free();
+    traced(&store);
     response = http.get(fmt.sprint("%/nothing", base));
-    assert(response.status == 404);
+    assert(response.status == 404 && response.body == "{\"error\":\"There is no handler at /nothing\",\"kind\":\"web.NoRoute\"}");
     response.free();
-    response = http.get(fmt.sprint("%/createPost", base));
+    assert(traced(&store) == "enter root, leave root");   // Through the root, as every request
+    response = http.get(fmt.sprint("%/api/createPost", base));
     allow, _ := response.header("Allow");
     assert(response.status == 405 && allow == "POST");
     response.free();
 
     // A panic is a 500, without what went wrong, and the server goes on
-    response = http.get(fmt.sprint("%/crash", base));
+    response = http.get(fmt.sprint("%/api/crash", base));
     assert(response.status == 500 && response.body == "{\"error\":\"Internal Server Error\",\"kind\":\"Panic\"}");
     response.free();
 
-    // No result is null
-    response = http.post(fmt.sprint("%/clear", base), "application/json", "");
-    assert(response.status == 200 && response.body == "null" && store.posts.count == 0);
-    response.free();
-
-    app.server.shutdown();
+    root.app.server.shutdown();
     serving.join();
-    finishMutex.lock();
-    assert(finished == 18);   // Every session that was started: of the endpoints that were called, also the ones that threw, and of the 4 with bad parameters
-    finishMutex.unlock();
     fmt.print("web ok");
 }
