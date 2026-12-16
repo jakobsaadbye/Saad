@@ -444,6 +444,9 @@ err2 := db.saveChanges();
   makes, and the ones with a computed default) is in `open`.
 * The column `created_at` is the member `createdAt`. A column that is a keyword gets a `_`, e.g `"for"` is `for_`.
   Only a column that the snake case of its member isn't, e.g `"Type"`, gets `@dbms.Column(name: "Type")`.
+* A Postgres enum is a Saad enum with its labels as the values, e.g `('new', 'ownOnly')` is `enum { new, ownOnly }`: a
+  keyword is a value as it is. Give the labels camelCase names; a character that can't be in a name becomes `_`, and that
+  label isn't written back the same.
 * A default that is a constant becomes the default of the member, e.g `role: Role = .guest`, so a struct literal
   has the values the database would give. Identity columns, `GENERATED ALWAYS` columns and a key with a
   computed default (`nextval(...)` of a serial) are `generated`. Other columns with a computed default (`now()`,

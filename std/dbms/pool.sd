@@ -1,7 +1,7 @@
 namespace dbms;
 
 // A pool of connections, for a server that answers requests on many threads. A connection is used by one thread at a
-// time: a request takes one with get() and gives it back with put(), e.g in the onStart and onFinish of web:
+// time: a request takes one with get() and gives it back with put(), e.g in the onEnter and onLeave of a web router:
 //
 //     pool := dbms.newPool(postgres.connect, "host=localhost dbname=blog", 8);
 //

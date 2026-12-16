@@ -4,11 +4,18 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
-* `web`: `app.onAuthorize(hook, everyEndpoint: true)` authorizes every endpoint but those marked
-  `@web.endpoint(public: true)`, so one that is forgotten isn't open. `@web.endpoint(role: "administrator")` authorizes
-  an endpoint with a role of the program's own, which the hook reads from `session.endpoint`, the endpoint called.
-  `web.badRequest(format, args...)`, `web.unauthorized`, `web.forbidden`, `web.notFound` and `web.conflict` make the
-  errors of those statuses
+* `web` is routers: `web.newRouter(template)` is the root of an app, `router(path)` a router inside one, and
+  `handle(method, function, path := "")` a handler at its path and name, or the path given. Each router has an
+  `onEnter`, an `onLeave` and an `onError`: the onEnters run from the root in, the onLeaves back out, and an error goes
+  out to the nearest onError. Signing in, roles and the format of errors are the program's own hooks. `onResult` and
+  `session.base.arguments` let a router take a format of its own, e.g an RPC envelope. `Method` has `.put`, `.patch`
+  and `.delete`. `web.badRequest(format, args...)`, `web.unauthorized`, `web.forbidden`, `web.notFound` and
+  `web.conflict` make the errors of those statuses. **Breaking**: `@web.endpoint`, `newApp`, `onStart`, `onFinish`,
+  `onAuthorize`, `startSessionsFrom`, `setMessage` and `errorKinds` are gone. A handler is marked `@web.handler` and
+  added with `handle`; `onStart`/`onFinish` are the root's `onEnter`/`onLeave`, `startSessionsFrom` the template of
+  `newRouter`, and `setMessage` the root's `onError`. `web.NoEndpoint` is `web.NoRoute`
+* `dbms.postgres.EntityGenerator` keeps an enum label that is a keyword as it is, e.g `.new`, instead of `._new`, which
+  wasn't the label when written back.
 * `net`: TLS on Windows trusts the root certificates of Windows. A DLL of OpenSSL, e.g of PostgreSQL, has none of its own,
   so every https request failed with `unable to get local issuer certificate`
 * A function of C as a value: `extern (...) -> T`, e.g of `GetProcAddress` or `dlsym`. A call through it is a call of C.

@@ -1,4 +1,4 @@
-// web.newApp checks that the parameters of the endpoints can come from JSON, and their results can be written as JSON
+// web checks that the parameters of the handlers can come from JSON, and their results can be written as JSON
 
 import web;
 
@@ -14,10 +14,10 @@ Job :: struct {
 // Lists, optionals, slices and structs that point to themselves are fine
 Node :: struct { title: string; tags: [..]string; next: *Node; }
 
-@web.endpoint
+@web.handler
 fine :: (session: *Session, ids: []i64, names: ?[..]string, at: Node) -> [..]Node, error { return [at], null; }
 
-@web.endpoint
+@web.handler
 takesFunction :: (session: *Session, job: Job) {}
 
 problemOf :: (value: any, reading: bool) -> string {
@@ -25,8 +25,10 @@ problemOf :: (value: any, reading: bool) -> string {
 }
 
 main :: () {
-    app, err := web.newApp<Session>("/v1");
-    assert(app == null && err.message == "The parameter job of the endpoint takesFunction can't come from JSON: Job.run is a function");
+    sessionType := typeInfo<Session>().asStruct();
+    assert(web.handlerProblem(web.functionOf(fine), sessionType) == "");
+    problem := web.handlerProblem(web.functionOf(takesFunction), sessionType);
+    assert(problem == "The parameter job of the handler takesFunction can't come from JSON: Job.run is a function", problem);
 
     // What can and can't be JSON
     node: Node;

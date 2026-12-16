@@ -29,8 +29,8 @@ call :: (verb: string, path: string, body := "", token := "") -> string {
     return response.body;
 }
 
-serve :: (app: *web.App) {
-    app.server.serve();
+serve :: (root: *web.Router<api.Session>) {
+    root.app.server.serve();
 }
 
 @cli.Options(about: "Starts the blog with the posts to start with, and calls its API")
@@ -55,11 +55,12 @@ main :: () {
     api.seed(&db);
     conn.close();
 
-    app := api.newApp(connectionString);
+    root := api.newApp(connectionString);
+    app := root.app;
     app.server.log = false;
     app.server.listen("127.0.0.1:0");
     base = sprint("http://%/v1", app.server.listener.addr.toString());
-    server := thread.spawn(serve, app);
+    server := thread.spawn(serve, root);
 
     print("Reading\n");
     call("GET", "/listCategories");

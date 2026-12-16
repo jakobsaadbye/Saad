@@ -5,7 +5,7 @@ import fmt;
 use entities;
 import errors;
 
-@web.endpoint
+@web.handler
 addComment :: (session: *Session, slug: string, body: string) -> CommentView {
     reader := loggedIn(session);
     post := publishedPost(session, slug);
@@ -20,7 +20,7 @@ addComment :: (session: *Session, slug: string, body: string) -> CommentView {
 }
 
 // Reports a comment to the moderators
-@web.endpoint
+@web.handler
 reportComment :: (session: *Session, commentId: i64, reason: string) -> i64 {
     reader := loggedIn(session);
     if session.db.comments.get(commentId) == null { throw errors.make("No comment has that id", kind: web.NotFound); }
@@ -33,7 +33,7 @@ reportComment :: (session: *Session, commentId: i64, reason: string) -> i64 {
 }
 
 // The reports that wait for an author
-@web.endpoint(.get)
+@web.handler
 openReports :: (session: *Session) -> [..]ReportView {
     loggedInAuthor(session);
     return session.db.reports
@@ -44,7 +44,7 @@ openReports :: (session: *Session) -> [..]ReportView {
 }
 
 // Removes the comment, or keeps it
-@web.endpoint
+@web.handler
 resolveReport :: (session: *Session, reportId: i64, removeComment: bool) -> ReportView {
     loggedInAuthor(session);
     report := session.db.reports.get(reportId);

@@ -1,4 +1,4 @@
-// web.newApp tells what is wrong with an endpoint, e.g a first parameter that isn't the session
+// web tells what is wrong with a handler, e.g a first parameter that isn't the session, or one without an attribute
 
 import web;
 
@@ -6,16 +6,22 @@ Session :: struct {
     @embed base: web.Session;
 }
 
-@web.endpoint
+@web.handler
 wrong :: (id: int) -> int { return id; }
 
-NoBase :: struct { id: int; }
+unmarked :: (session: *Session) -> int { return 1; }
+
+@web.handler
+fine :: (session: *Session) -> int { return 1; }
 
 main :: () {
-    app, err := web.newApp<Session>("/v1");
-    assert(app == null && err != null);
-    assert(err.message == "The endpoint wrong must take a *Session as its first parameter");
+    sessionType := typeInfo<Session>().asStruct();
+    problem := web.handlerProblem(web.functionOf(wrong), sessionType);
+    assert(problem == "The handler wrong must take a *Session as its first parameter, like its router", problem);
+    assert(web.handlerProblem(web.functionOf(fine), sessionType) == "");
 
-    _, err = web.newApp<NoBase>("/v1");
-    assert(err != null && err.message.startsWith("The session NoBase has no web.Session"));
+    // Only a function with an attribute can be a handler: web reads its parameters from it
+    assert(web.functionOf(unmarked) == null);
+    assert(web.functionOf(fine).name == "fine");
+    assert(web.functionOf(5) == null);
 }

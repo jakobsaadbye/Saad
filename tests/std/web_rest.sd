@@ -1,5 +1,5 @@
-// web: endpoints at paths of their own with {segments}, authorize before the parameters, the messages and kinds of
-// errors, and names in snake_case
+// web: handlers at paths of their own with {segments}, a router whose onEnter signs in before the parameters are read,
+// errors in the program's own format, and names in snake_case
 import web;
 import net.http;
 import encodings.json;
@@ -28,60 +28,79 @@ Liked :: struct {
 
 likes := 0;
 
-@web.endpoint(.get, path: "/posts/{id}")
+@web.handler
 getPost :: (session: *Session, id: string) -> PostReply {
     if id == "0" { throw errors.make("invalid post id", kind: web.BadRequest); }
     if id == "404" { throw errors.make("post not found", kind: web.NotFound); }
     return PostReply{Post{id: 7, body: id, likeCount: 3}};
 }
 
-@web.endpoint(.post, path: "/posts", authorize: true)
+@web.handler
 createPost :: (session: *Session, body: string) -> PostReply {
-    session.response.status = 201;
+    session.base.response.status = 201;
     return PostReply{Post{id: 8, body: sprint("% by %", body, session.user)}};
 }
 
-@web.endpoint(.post, path: "/posts/{id}/like", authorize: true)
+@web.handler
 like :: (session: *Session, id: i64) -> Liked {
     likes += 1;
     return Liked{liked: true, alreadyLiked: likes > 1, postId: id};
 }
 
-@web.endpoint(.get, path: "/crash")
+@web.handler
 crash :: (session: *Session) -> int {
     throw errors.make("the database is gone: secret details");
     return 0;
 }
 
-// The old style next to the new: at the prefix and the name
-@web.endpoint(.get)
+// At the path of its router and its name
+@web.handler
 echo :: (session: *Session, pageSize: int) -> int { return pageSize; }
 
 authorize :: (session: *Session) {
-    token, given := session.request.header("Authorization");
+    token, given := session.base.request.header("Authorization");
     if !given || token != "Bearer good" { throw errors.make("missing bearer token", kind: web.Unauthorized); }
     session.user = "ada";
 }
 
-serveApp :: (app: *web.App) {
-    app.server.serve();
+// The errors as the program wants them: {"error": message}, with its own messages for some
+writeError :: (session: *Session, err: error) {
+    message := err.message;
+    if err.is(web.NoRoute) { message = "not found"; }
+    if err.is(web.MalformedJson) { message = "malformed JSON body"; }
+    if err.is(web.MissingParameter) || err.is(web.InvalidParameter) { message = "body is required"; }
+    status := web.statusOf(err);
+    if status == 500 { message = "internal server error"; }
+    w := session.base.response;
+    w.status = status;
+    w.body.clear();
+    w.setHeader("Content-Type", "application/json");
+    w.write(sprint("{\"error\":%}", json.encode(message)));
+}
+
+serveApp :: (root: *web.Router<Session>) {
+    root.app.server.serve();
 }
 
 main :: () {
-    app := web.newApp<Session>("/v1");
-    app.useJson(json.SnakeCase);
-    app.errorKinds = false;
-    app.setMessage(web.NoEndpoint, "not found");
-    app.setMessage(web.MalformedJson, "malformed JSON body");
-    app.setMessage(web.MissingParameter, "body is required");
-    app.setMessage(web.InvalidParameter, "body is required");
-    app.setMessage(web.InternalError, "internal server error");
-    app.onAuthorize(authorize);
+    root := web.newRouter(Session{});
+    root.useJson(json.SnakeCase);
+    root.onError(writeError);
+    root.handle(.get, getPost, path: "/posts/{id}");
+    root.handle(.get, crash, path: "/crash");
+    root.router("/v1").handle(.get, echo);
+
+    writers := root.router();
+    writers.onEnter(authorize);
+    writers.handle(.post, createPost, path: "/posts");
+    writers.handle(.post, like, path: "/posts/{id}/like");
+
+    app := root.app;
     app.server.workers = 1;
     app.server.log = false;
     assert(app.server.listen("127.0.0.1:0") == null);
     base := sprint("http://%", app.server.listener.addr.toString());
-    serving := thread.spawn(serveApp, app);
+    serving := thread.spawn(serveApp, root);
 
     // A path with a {segment}, a result in snake_case
     response := http.get(sprint("%/posts/42", base));
@@ -93,7 +112,7 @@ main :: () {
     response = http.get(sprint("%/posts/404", base));
     assert(response.status == 404 && response.body == "{\"error\":\"post not found\"}");
 
-    // No endpoint, another method
+    // No handler, another method
     response = http.get(sprint("%/nope", base));
     assert(response.status == 404 && response.body == "{\"error\":\"not found\"}");
     response = http.get(sprint("%/posts/1/like/more", base));
@@ -102,7 +121,7 @@ main :: () {
     allow, _ := response.header("Allow");
     assert(response.status == 405 && allow == "POST");
 
-    // authorize runs before the parameters are read: no token is a 401 also with a bad id or body
+    // The onEnter runs before the parameters are read: no token is a 401 also with a bad id or body
     auth: [..]http.Header;
     auth.add(http.Header{"Authorization", "Bearer good"});
     auth.add(http.Header{"Content-Type", "application/json"});
