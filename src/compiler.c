@@ -1159,9 +1159,10 @@ bool compile_program(CompilerConfig *config, const char *main_path, bool output_
     // asks about a file of it. That folder was scanned above
     unscanned_project_dir = NULL;
     if (!is_in_stdlib(config, main_path)) {
+        char *project = config->project_path ? config->project_path : get_absolute_path(directory_of(main_path));   // The compiler changes its folder while parsing
         bool lazy = !config->check_only && !program_index.enabled;
-        if (lazy) unscanned_project_dir = get_absolute_path(directory_of(main_path));   // The compiler changes its folder while parsing
-        else      scan_namespaces(config, &parser, directory_of(main_path), false, 0);
+        if (lazy) unscanned_project_dir = project;
+        else      scan_namespaces(config, &parser, project, false, 0);
     }
     if (!parse_all_files(config, &parser, main_path, &parsed_files) || !link_imports(&parser, parsed_files)) {
         cleanup();

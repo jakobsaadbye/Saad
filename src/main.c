@@ -40,6 +40,7 @@ typedef struct Command {
     { "--elf",       "Write build/out.o for Linux (tools/linux)" }, \
     { "--dump",      "Write the IR and the registers to build/out.ir and out.regalloc.txt" }, \
     { "--out <file>", "Write the program there instead of build/out.exe (or build/out.o), e.g for tests that build at once" }, \
+    { "--project <folder>", "Import the namespaces of that folder instead of the folder of the main file, e.g for a tool in scripts/" }, \
     { "--threads <n>", "Parse the files on n threads: as many as the computer has processors when not given" }
 
 // Add new commands here
@@ -183,6 +184,15 @@ bool parse_options(CompilerConfig *config, int argc, char const *argv[], int fir
         if (strcmp(option, "--out") == 0 && i + 1 < argc) {
             // Made absolute now, as the compiler changes its directory to the one of the main file
             config->output_path = absolute_output_path(argv[++i]);
+            continue;
+        }
+        if (strcmp(option, "--project") == 0 && i + 1 < argc) {
+            // Made absolute now, as the compiler changes its directory to the one of the main file
+            config->project_path = get_absolute_path(argv[++i]);
+            if (!config->project_path) {
+                printf("Error: --project takes a folder that is there, e.g --project ..\n\n");
+                return false;
+            }
             continue;
         }
         if (strcmp(option, "--overlay") == 0 && i + 1 < argc) {

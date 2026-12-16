@@ -1,0 +1,4 @@
+// A namespace of the project, which a tool in scripts/ imports with --project (runtests.sh)
+namespace lib;
+
+answer :: () -> int { return 42; }
