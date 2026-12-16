@@ -593,7 +593,7 @@ POST /api/createPost   {"post": {"title": "Hi"}}      -> {"id": 3, "title": "Hi"
 * A path without a handler goes through the root, as every request: its `session.base.route` is null, and its error
   is `web.NoRoute` (404). Another method at the path is `web.MethodNotAllowed` (405, with `Allow`).
 * GET takes the parameters from the query (a string as it is, other types as JSON, e.g `?ids=[1,2]`), the other
-  methods as the members of a JSON object in the body, and a `{segment}` of the path is the parameter of its name. A
+  methods as the members of a JSON object in the body, and a `{segment}` of the path is the parameter of its name, `%XX` decoded (`/files/12%3Aab` is `12:ab`). A
   parameter that isn't there is a 400, unless it has a default, e.g `page := 1`, or is an optional (`?int`). A default
   must be known when compiling, e.g a number, a string or a constant. The errors of web itself have kinds of their
   own: `web.MalformedJson`, `web.MissingParameter`, `web.InvalidParameter`.

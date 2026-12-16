@@ -47,6 +47,7 @@ namespace web;
 // allocates from it
 
 import net.http;
+import allocators;
 import encodings.json;
 import time;
 import fmt;
@@ -429,7 +430,7 @@ findRoute :: (app: *App, r: *http.Request, values: *[..]http.Header) -> *Route, 
     for route in app.routes {
         if !route.pattern { continue; }
         values.clear();
-        if !matchPath(route, r.path, values) { continue; }
+        if !matchPath(route, r.path, values, &r.arena) { continue; }
         if methodMatches(route.method, r.method, isGet) { return route, null; }
         otherMethod = route;
     }
@@ -457,8 +458,8 @@ methodName :: (verb: Method) -> string {
     return "";
 }
 
-// If the path is the path of the route, with the values of its {segments}
-matchPath :: (route: *Route, path: string, values: *[..]http.Header) -> bool {
+// If the path is the path of the route, with the values of its {segments}, %XX decoded, e.g 12%3Aab is 12:ab
+matchPath :: (route: *Route, path: string, values: *[..]http.Header, arena: *allocators.Arena) -> bool {
     at := 0;
     for segment in route.segments {
         while at < path.len && path[at] == '/' { at += 1; }
@@ -467,7 +468,7 @@ matchPath :: (route: *Route, path: string, values: *[..]http.Header) -> bool {
         while end < path.len && path[end] != '/' { end += 1; }
         part := path.slice(at, end);
         if segment.len > 2 && segment[0] == '{' && segment[segment.len - 1] == '}' {
-            values.add(http.Header{segment.slice(1, segment.len - 1), part});
+            values.add(http.Header{segment.slice(1, segment.len - 1), http.decodeUrl(part, arena)});
         } else if part != segment {
             return false;
         }
