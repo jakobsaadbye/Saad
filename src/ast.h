@@ -1144,6 +1144,7 @@ typedef struct CompilerConfig {
     int                opt_level;          // The -O of LLVM with --llvm, 2 when it isn't given
     char              *caller_directory;   // Where saad was started. 'saad run' runs the program there
     char              *output_path;        // The program to write: --out, absolute. NULL for ./build/out.exe (or out.o)
+    char              *project_path;       // The folder whose namespaces a program imports: --project, absolute. NULL for the folder of the main file
     int                program_argc;       // The arguments after '--' of 'saad run main.sd -- a b', for the program
     const char       **program_argv;
     bool               program_failed;     // 'saad run': the program was made and ran, and ended with an exit code that isn't 0

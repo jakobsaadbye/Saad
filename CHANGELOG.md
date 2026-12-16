@@ -4,6 +4,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `saad build --project <folder>` imports the namespaces of that folder instead of the folder of the main file, e.g for a
+  tool in `scripts/` that uses the program beside it.
 * `web`: the value of a `{segment}` of a path is `%XX` decoded, e.g `/files/12%3Aab` gives `12:ab`, as `http`'s
   routes already did.
 * `web` is routers: `web.newRouter(template)` is the root of an app, `router(path)` a router inside one, and

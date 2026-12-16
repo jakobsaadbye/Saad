@@ -127,6 +127,18 @@ for f in tests/should_fail/*.sd; do
     fi
 done
 
+# --project: a tool in a folder of its own imports the namespaces of the project beside it
+printf "%-56s " "--project tests/project"
+if ./bin/saad build tests/project/scripts/tool.sd --elf --project tests/project > /dev/null 2>&1 &&
+   [ "$(bash "$HERE/run.sh" tests/project/scripts/build/out.o 2>&1)" = "42" ] &&
+   ! ./bin/saad build tests/project/scripts/tool.sd --elf > /dev/null 2>&1; then
+    echo "${GREEN}OK${RESET}"
+    passed=$((passed + 1))
+else
+    echo "${RED}FAILED${RESET}"
+    failed=$((failed + 1))
+fi
+
 # 'saad index' must know every name of tests/index.sd (needs python3)
 if command -v python3 > /dev/null; then
     printf "%-56s " "saad index tests/index.sd"

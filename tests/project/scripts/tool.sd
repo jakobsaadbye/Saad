@@ -1,0 +1,5 @@
+// Built with --project tests/project: the namespaces of the project, not only of scripts/
+import lib;
+use fmt;
+
+main :: () { print("%", lib.answer()); }

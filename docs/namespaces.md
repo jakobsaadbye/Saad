@@ -24,6 +24,9 @@ Before parsing, the compiler scans the folder of the main file (and every folder
 folders and `build`) and `std/` for files that start with `namespace`. Only the namespaces a program
 imports or names are parsed.
 
+`--project <folder>` scans that folder instead of the folder of the main file, e.g for a tool in `scripts/` that
+imports the namespaces of the program beside it: `saad build scripts/tool.sd --project .`.
+
 ## Imports
 
 ```odin
