@@ -4,6 +4,8 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `web`: the value of a `{segment}` of a path is `%XX` decoded, e.g `/files/12%3Aab` gives `12:ab`, as `http`'s
+  routes already did.
 * `web` is routers: `web.newRouter(template)` is the root of an app, `router(path)` a router inside one, and
   `handle(method, function, path := "")` a handler at its path and name, or the path given. Each router has an
   `onEnter`, an `onLeave` and an `onError`: the onEnters run from the root in, the onLeaves back out, and an error goes

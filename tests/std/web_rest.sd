@@ -111,6 +111,8 @@ main :: () {
     assert(response.status == 400 && response.body == "{\"error\":\"invalid post id\"}");
     response = http.get(sprint("%/posts/404", base));
     assert(response.status == 404 && response.body == "{\"error\":\"post not found\"}");
+    response = http.get(sprint("%/posts/12\%3Aab\%20c", base));   // A {segment} is %XX decoded
+    assert(response.status == 200 && response.body == "{\"post\":{\"id\":7,\"body\":\"12:ab c\",\"like_count\":3}}");
 
     // No handler, another method
     response = http.get(sprint("%/nope", base));
