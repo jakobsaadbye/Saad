@@ -570,6 +570,8 @@ POST /v1/createPost   {"post": {"title": "Hi"}}      -> {"id": 3, "title": "Hi"}
   `{"error": message, "kind": kind}`, with the status of its kind: `web.BadRequest` 400, `web.Unauthorized` 401,
   `web.Forbidden` 403, `web.NotFound` 404, `web.Conflict` 409, others 500. A 500 doesn't tell what went wrong, e.g
   of a database: its message is "Internal Server Error", and the error is written to stderr (`app.server.log`).
+  `web.badRequest(format, args...)`, `web.unauthorized`, `web.forbidden`, `web.notFound` and `web.conflict` make
+  such an error, e.g `throw web.notFound("post % isn't there", id)`.
 * `session.response.status = 201` gives another status to a result.
 
 ### Paths, authorization and the messages of errors
@@ -596,6 +598,10 @@ app.setMessage(web.InternalError, "internal server error");
 * With `authorize: true`, the hook of `app.onAuthorize` runs after `onStart` and before the parameters are read, so a
   request without a token is a 401 even when its parameters are wrong. The hook throws, e.g `web.Unauthorized`, to
   refuse it, and can put what it found in the session, e.g the user.
+* `app.onAuthorize(checkToken, everyEndpoint: true)` authorizes every endpoint but those marked `public: true`, e.g
+  the sign in, so an endpoint that is forgotten isn't open.
+* `role: "administrator"` on an endpoint authorizes it, and the hook reads the role from `session.endpoint.role`,
+  the endpoint called, so a check of a role isn't repeated in each endpoint that needs it.
 * The errors of the app itself have kinds of their own, so a program can give them its own messages with
   `app.setMessage(kind, message)`: `web.MalformedJson` (the body isn't JSON), `web.MissingParameter`,
   `web.InvalidParameter` (a parameter isn't of its type, e.g `abc` for an `i64`), `web.NoEndpoint` and

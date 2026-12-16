@@ -45,12 +45,19 @@ import reflect;
 
 // The attribute of an endpoint: @web.endpoint for POST, @web.endpoint(.get) for GET. With a path, it is called at the
 // path instead of the url of its name, e.g @web.endpoint(.get, path: "/posts/{id}"), and a parameter with the name of a
-// {segment} is read from it. With authorize, the hook of app.onAuthorize runs first, before the parameters are read
+// {segment} is read from it.
+//
+// With authorize, the hook of app.onAuthorize runs first, before the parameters are read. A role is the program's own
+// text, e.g "administrator", which its hook reads from session.endpoint.role: an endpoint with one is authorized. When
+// the app authorizes every endpoint (app.onAuthorize(hook, everyEndpoint: true)), public: true is one that isn't, e.g
+// the sign in
 @attribute
 endpoint :: struct {
     method:    Method = .post;
     path:      string;
     authorize: bool = false;
+    role:      string;
+    public:    bool = false;
 }
 
 Method :: enum {
@@ -78,6 +85,19 @@ Forbidden    :: ErrorKind{"web.Forbidden"};      // 403
 NotFound     :: ErrorKind{"web.NotFound"};       // 404
 Conflict     :: ErrorKind{"web.Conflict"};       // 409
 
+// An error of each of those kinds, with its message, e.g throw web.notFound("post % isn't there", id). The same as
+// errors.make(..., kind: web.NotFound)
+@fmt.FormatLike
+badRequest :: (format: string, args: ...any) -> error { return errors.make(format, ...args, kind: BadRequest); }
+@fmt.FormatLike
+unauthorized :: (format: string, args: ...any) -> error { return errors.make(format, ...args, kind: Unauthorized); }
+@fmt.FormatLike
+forbidden :: (format: string, args: ...any) -> error { return errors.make(format, ...args, kind: Forbidden); }
+@fmt.FormatLike
+notFound :: (format: string, args: ...any) -> error { return errors.make(format, ...args, kind: NotFound); }
+@fmt.FormatLike
+conflict :: (format: string, args: ...any) -> error { return errors.make(format, ...args, kind: Conflict); }
+
 // The kinds of the errors of the app itself, so their messages can be the program's own (app.setMessage)
 MalformedJson    :: ErrorKind{"web.MalformedJson"};      // 400: the body of a POST isn't JSON
 MissingParameter :: ErrorKind{"web.MissingParameter"};   // 400: a parameter without a default isn't there
@@ -91,6 +111,7 @@ Session :: struct {
     request:  *http.Request;
     response: *http.ResponseWriter;
     app:      *App;
+    endpoint: *Endpoint;   // The one called, e.g for its role in the hook of onAuthorize
 }
 
 // An endpoint of the app
@@ -100,7 +121,9 @@ Endpoint :: struct {
     function:  *AttributedFunction;
     path:      string;            // Its own path, e.g /posts/{id}, or empty for the prefix and its name
     segments:  [..]string;        // Of the path, e.g ["posts", "{id}"]
-    authorize: bool;
+    authorize: bool;              // As marked, or with a role
+    role:      string;            // E.g "administrator", or empty
+    public:    bool;              // Not authorized also when the app authorizes every endpoint
     names:     [..]string;        // The name of each parameter in JSON, in the style of app.jsonOptions
 }
 
@@ -121,6 +144,7 @@ App :: struct {
     start:         (session: *u8);
     finish:        (session: *u8);
     authorizer:    (session: *u8);
+    authorizeAll:  bool;          // Every endpoint that isn't public (onAuthorize)
     errorHook:     (session: *u8, err: error, status: int);
 
     files:    string;   // The folder of serveFiles, or empty
@@ -178,7 +202,12 @@ newApp :: <S>(prefix: string) -> *App, error {
         added.method    = marked.method;
         added.function  = function;
         added.path      = marked.path;
-        added.authorize = marked.authorize;
+        added.authorize = marked.authorize || marked.role.len > 0;
+        added.role      = marked.role;
+        added.public    = marked.public;
+        if added.public && added.authorize {
+            return null, errors.make("The endpoint % is public, so it can't have authorize or a role", f.name);
+        }
         if added.path.len > 0 {
             if !added.path.startsWith("/") { return null, errors.make("The path of the endpoint % must start with /, e.g /posts/{id}", f.name); }
             for segment in added.path.split("/") {
@@ -251,12 +280,22 @@ setMessage :: method (app: *App, kind: ErrorKind, message: string) {
     app.messages.set(kind.name.copy(mem.heap()), message.copy(mem.heap()));
 }
 
-// A function that is called before the parameters of an endpoint with authorize are read, e.g to check a token. It
-// throws when the request isn't allowed, e.g web.Unauthorized, and the endpoint isn't called then. Its session has
-// been given to onStart first
-onAuthorize :: method <S>(app: *App, hook: (session: *S)) {
+// A function that is called before the parameters of an endpoint with authorize or a role are read, e.g to check a
+// token. It throws when the request isn't allowed, e.g web.Unauthorized, and the endpoint isn't called then. Its
+// session has been given to onStart first. With everyEndpoint, it is called for every endpoint but the public ones, so
+// one that is forgotten isn't open:
+//
+//     app.onAuthorize(checkToken, everyEndpoint: true);
+//
+//     @web.endpoint(public: true)
+//     signIn :: (session: *Session, email: string) -> SignedIn { ... }
+//
+//     @web.endpoint(role: "administrator")             // checkToken reads session.endpoint.role
+//     deleteUser :: (session: *Session, id: i64) { ... }
+onAuthorize :: method <S>(app: *App, hook: (session: *S), everyEndpoint := false) {
     address := hook as *void;
     app.authorizer = address as (session: *u8);
+    app.authorizeAll = everyEndpoint;
 }
 
 // A hook for every error a request ends with: thrown, returned, a Panic, or a wrong parameter, with the status it
@@ -414,11 +453,13 @@ dispatch :: (w: *http.ResponseWriter, r: *http.Request) {
     base.request  = r;
     base.response = w;
     base.app      = app;
+    base.endpoint = target;
     call.setFrom(0, &session);   // The first parameter is a *Session of the app, whose type web doesn't know
 
     try {
         if app.start != null { app.start(session); }
-        if target.authorize && app.authorizer != null { app.authorizer(session); }
+        authorize := target.authorize || (app.authorizeAll && !target.public);
+        if authorize && app.authorizer != null { app.authorizer(session); }
         err := readArguments(app, target, r, &call);
         if err != null { throw err; }
         call.invoke();

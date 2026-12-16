@@ -4,6 +4,11 @@ What changed in each version of Saad: the language, the compiler, the standard l
 
 ## Unreleased
 
+* `web`: `app.onAuthorize(hook, everyEndpoint: true)` authorizes every endpoint but those marked
+  `@web.endpoint(public: true)`, so one that is forgotten isn't open. `@web.endpoint(role: "administrator")` authorizes
+  an endpoint with a role of the program's own, which the hook reads from `session.endpoint`, the endpoint called.
+  `web.badRequest(format, args...)`, `web.unauthorized`, `web.forbidden`, `web.notFound` and `web.conflict` make the
+  errors of those statuses
 * `net`: TLS on Windows trusts the root certificates of Windows. A DLL of OpenSSL, e.g of PostgreSQL, has none of its own,
   so every https request failed with `unable to get local issuer certificate`
 * A function of C as a value: `extern (...) -> T`, e.g of `GetProcAddress` or `dlsym`. A call through it is a call of C.
