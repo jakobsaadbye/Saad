@@ -2,7 +2,7 @@
 // arena, which is cleared after the response, so the next request that reads the cache gets a Panic, and a 500,
 // instead of the data of another request. tools/linux/runtests.sh builds the tests of this folder with --check-memory
 
-import net.http;
+import http;
 import thread;
 import fmt;
 import mem;

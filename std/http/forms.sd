@@ -1,4 +1,4 @@
-namespace net.http;
+namespace http;
 
 // What a request of a browser has besides its path: the values of a form, cookies and the user of basic auth, e.g
 //

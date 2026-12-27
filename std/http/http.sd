@@ -1,8 +1,8 @@
-namespace net.http;
+namespace http;
 
 // HTTP/1.1 on top of net: a server with a router (Router) and a client, like Go's net/http, e.g
 //
-//     import net.http;
+//     import http;
 //
 //     hello :: (w: *http.ResponseWriter, r: *http.Request) {
 //         w.write(fmt.sprint("hello %", r.pathValue("name")));

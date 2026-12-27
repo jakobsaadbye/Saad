@@ -2,7 +2,7 @@
 // with ETags, a file.gz for a browser that takes gzip, and index.html for its own routes
 
 import web;
-import net.http;
+import http;
 import thread;
 import fmt;
 import os;

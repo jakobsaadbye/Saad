@@ -1,4 +1,4 @@
-namespace net.http;
+namespace http;
 
 // Files of a folder, e.g the images, scripts and stylesheets of a site:
 //

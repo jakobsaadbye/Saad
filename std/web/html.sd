@@ -46,7 +46,7 @@ import fmt;
 import mem;
 import os;
 import thread;
-import net.http;
+import http;
 import io;
 import errors;
 

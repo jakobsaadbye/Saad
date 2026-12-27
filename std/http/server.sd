@@ -1,4 +1,4 @@
-namespace net.http;
+namespace http;
 
 // The server: a Router routes each request to a handler, and a Server runs the handlers on a pool of threads, e.g
 //

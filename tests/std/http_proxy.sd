@@ -1,10 +1,10 @@
-// net.http through a proxy: http_proxy sends a request to the proxy with its whole url, and its user and password in
+// http through a proxy: http_proxy sends a request to the proxy with its whole url, and its user and password in
 // Proxy-Authorization; no_proxy and useProxies = false go straight to the host. The proxy is a small one on a thread,
 // which forwards each request and remembers what it got. (https through a proxy, with CONNECT, is in
 // tools/linux/check_tls.sh, which has a certificate)
 
 import net;
-import net.http;
+import http;
 import thread;
 import bytes;
 import base64;

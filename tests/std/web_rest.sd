@@ -1,7 +1,7 @@
 // web: handlers at paths of their own with {segments}, a router whose onEnter signs in before the parameters are read,
 // errors in the program's own format, and names in snake_case
 import web;
-import net.http;
+import http;
 import encodings.json;
 import errors;
 import thread;

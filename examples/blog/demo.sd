@@ -8,7 +8,7 @@
 import cli;
 import api;
 import web;
-import net.http;
+import http;
 import dbms.postgres;
 import database;
 import thread;

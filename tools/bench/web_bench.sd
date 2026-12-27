@@ -1,14 +1,14 @@
-// A load test of net.http and web: clients on threads send requests over keep-alive connections, one after the other,
+// A load test of http and web: clients on threads send requests over keep-alive connections, one after the other,
 // for a while, and it prints the requests per second and the slowest request. Run it with
 //
 //     saad run tools/bench/web_bench.sd
 //
-// 1. A handler of net.http that answers a short text
+// 1. A handler of http that answers a short text
 // 2. A web endpoint with a parameter and a JSON answer
 // 3. The endpoint again, while many connections are open and idle, as browsers keep them
 
 import net;
-import net.http;
+import http;
 import web;
 import thread;
 import time;
