@@ -1206,11 +1206,14 @@ importLine :: (text: *source.Text) -> int {
     return after;
 }
 
-// The edit that adds 'import name;' to the file, for additionalTextEdits
+// The edit that adds 'import name;' to the file, for additionalTextEdits. With a blank line after it when code is next,
+// like saad fmt has
 importEdit :: (text: *source.Text, name: string) -> string {
     line := importLine(text);
+    next := if line < text.lines.count then text.line(line).trim() else "";
+    ending := if next == "" then "\n" else "\n\n";
     return fmt.sprint("[{\"range\":{\"start\":{\"line\":%,\"character\":0},\"end\":{\"line\":%,\"character\":0}},\"newText\":%}]",
-        line, line, json.encode(fmt.sprint("import %;\n", name)));
+        line, line, json.encode(fmt.sprint("import %;%", name, ending)));
 }
 
 // The CompletionItemKind of LSP

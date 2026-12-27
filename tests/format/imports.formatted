@@ -1,0 +1,11 @@
+namespace game;
+import fmt;
+// Files
+import os;  // e.g readFile
+use fmt;
+
+// Starts the game
+main :: () {
+    use os;
+    print("hi");
+}

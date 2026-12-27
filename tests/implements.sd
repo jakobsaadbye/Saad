@@ -1,6 +1,7 @@
 // @implements: a type gets the methods with a body of the interfaces it implements, its own winning, also of a generic
 // interface, a method with type parameters of its own, an extend block and a primitive
 use fmt;
+
 Countable :: interface {
     count :: () -> int;
     twice :: () -> int { return self.count() * 2; }
