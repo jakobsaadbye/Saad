@@ -46,7 +46,7 @@ namespace web;
 // The memory of a request, e.g its texts and its session, is freed after the response. session.request.allocator
 // allocates from it
 
-import net.http;
+import http;
 import allocators;
 import encodings.json;
 import time;

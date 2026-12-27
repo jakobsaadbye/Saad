@@ -2,7 +2,7 @@
 //
 //     https_get https://localhost:4433/
 
-import net.http;
+import http;
 import fmt;
 import os;
 

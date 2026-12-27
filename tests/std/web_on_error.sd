@@ -1,7 +1,7 @@
 // web: the root's onError sees every error a request ends with, and errors.describe gives it with its trace
 
 import web;
-import net.http;
+import http;
 import thread;
 import fmt;
 import errors;

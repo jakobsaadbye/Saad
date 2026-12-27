@@ -1,7 +1,7 @@
-// net.http: a server with a Router on a thread, the client, and raw requests for keep-alive, chunks and bad requests
+// http: a server with a Router on a thread, the client, and raw requests for keep-alive, chunks and bad requests
 
 import net;
-import net.http;
+import http;
 import thread;
 import bytes;
 import fmt;

@@ -6,7 +6,7 @@
 //     import geometry as g;     use it as g.area(...)
 //     use geometry;             use its names without the prefix: area(...)
 //
-// The standard library is namespaces too: fmt, os, json, time, net.http, ...
+// The standard library is namespaces too: fmt, os, json, time, http, ...
 
 import geometry;
 import geometry as g;

@@ -1,7 +1,7 @@
 // web: a handler whose result is a web.File answers with its bytes, its type and its name, instead of JSON
 
 import web;
-import net.http;
+import http;
 import thread;
 import fmt;
 import errors;

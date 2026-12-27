@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks https of net.http (TLS with OpenSSL) against a local 'openssl s_server' with a certificate of its own:
+# Checks https of http (TLS with OpenSSL) against a local 'openssl s_server' with a certificate of its own:
 # a request when the certificate is trusted, and an error when it isn't, or when it is of another host.
 #
 #   tools/linux/check_tls.sh

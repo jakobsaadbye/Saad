@@ -526,6 +526,18 @@ def main():
     check(labels == ["camel", "kebab", "snake"], f"the values of the optional enum naming: {labels}")
     client.notify("textDocument/didClose", {"textDocument": {"uri": attr_uri}})
 
+    print("an import that is added has a blank line before the code")
+    for before, line, new_text in [("", 0, "import fmt;\n\n"), ("import os;\n", 1, "import fmt;\n\n"), ("import os;\n\n", 1, "import fmt;\n")]:
+        added_path = os.path.join(tempfile.mkdtemp(), "added.sd")
+        added_text = before + "main :: () {\n    fmt.pri\n}\n"
+        open(added_path, "w").write(added_text)
+        added_uri = uri_of(added_path)
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": added_uri, "languageId": "saad", "version": 1, "text": added_text}})
+        m = client.request("textDocument/completion", {"textDocument": {"uri": added_uri}, "position": {"line": before.count("\n") + 1, "character": 11}})
+        edits = next((i.get("additionalTextEdits") for i in m["result"] or [] if i["label"] == "print"), None)
+        check(edits == [{"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 0}}, "newText": new_text}], f"the import of fmt after {before!r}: {edits}")
+        client.notify("textDocument/didClose", {"textDocument": {"uri": added_uri}})
+
     print("formatting")
     check(caps.get("documentFormattingProvider") is True, "capability documentFormattingProvider")
     fmt_path = os.path.join(tempfile.mkdtemp(), "messy.sd")

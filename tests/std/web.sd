@@ -2,7 +2,7 @@
 // routers around them
 
 import web;
-import net.http;
+import http;
 import thread;
 import encodings.json;
 import fmt;

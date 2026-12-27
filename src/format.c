@@ -8,6 +8,7 @@
 // The rules:
 // * Lines are kept where they are. Two blank lines or more become one, and blank lines after a { at the end of a
 //   line, before a } at the start of a line and at the start and end of the file go away.
+// * There is a blank line between the imports at the top of the file and what comes after them.
 // * Indentation is 4 spaces for each level. A line inside brackets that were opened on an earlier line is one
 //   level deeper (brackets opened on the same line count once). A line that goes on with the statement of the line
 //   before, as that line doesn't end with ; { } or , is one level deeper too.
@@ -334,6 +335,14 @@ static bool format_scan(Formatter *f, Lexer *lexer, const char *text) {
     return true;
 }
 
+static bool is_import_token(TokenType type) { return type == TOKEN_IMPORT || type == TOKEN_USE; }
+
+// Whether the code from this element on, after its comments, is something else than another import
+static bool imports_end_at(Formatter *f, int i) {
+    while (i < f->count && f->elements[i].kind == FORMAT_COMMENT) i++;
+    return i < f->count && !is_import_token(f->elements[i].type);
+}
+
 // Writes the elements into lines, with their indentation and the spaces between the tokens
 static void format_lines(Formatter *f) {
     FormatLine *line = NULL;
@@ -347,6 +356,7 @@ static void format_lines(Formatter *f) {
     bool line_starts_with_attribute = false;
     int  line_bracket_count = 0;           // Brackets open at the start of the line
     int  tokens_on_line = 0;
+    TokenType statement = TOKEN_NONE;      // The first token of the last statement outside of brackets, e.g import
     bool first_is_identifier = false;
     bool first_is_arm = false;
     bool only_names = false;               // The line has only names and commas so far, e.g x, y
@@ -358,7 +368,9 @@ static void format_lines(Formatter *f) {
         bool new_line = line == NULL || e->newlines > 0;
 
         if (new_line) {
-            if (line != NULL && e->newlines >= 2) {
+            bool after_imports = line != NULL && !line->comment_only && f->bracket_count == 0 && is_import_token(statement) &&
+                                 last_code->type == ';' && imports_end_at(f, i);
+            if (line != NULL && (e->newlines >= 2 || after_imports)) {
                 // One blank line at most, and none after { or before }
                 bool after_opener = last_code && last_code->type == '{' && tokens_on_line > 0 && prev == last_code;
                 bool before_closer = e->kind == FORMAT_TOKEN && e->type == '}';
@@ -417,6 +429,7 @@ static void format_lines(Formatter *f) {
         }
 
         // A token
+        if (f->bracket_count == 0 && (last_code == NULL || last_code->type == ';' || last_code->type == '}')) statement = e->type;
         bool cur_compare = false;
         bool binary = is_ambiguous_operator(e->type) && prev != NULL && prev->kind == FORMAT_TOKEN &&
                       (ends_operand(prev) || (prev->type == ']' && (e->type == '+' || e->type == '-')));

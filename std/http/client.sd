@@ -1,4 +1,4 @@
-namespace net.http;
+namespace http;
 
 // The client: a request, and the response to it, e.g
 //

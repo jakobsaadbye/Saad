@@ -2,7 +2,7 @@
 // as long as the program through their session, without a global
 
 import web;
-import net.http;
+import http;
 import thread;
 import fmt;
 

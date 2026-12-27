@@ -1,6 +1,6 @@
-// net.http for sites: form values, cookies, basic auth, the files of a folder. And base64, os.listDirectory and random.secureBytes
+// http for sites: form values, cookies, basic auth, the files of a folder. And base64, os.listDirectory and random.secureBytes
 
-import net.http;
+import http;
 import thread;
 import fmt;
 import os;

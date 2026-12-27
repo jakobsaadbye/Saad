@@ -1,6 +1,7 @@
 // invoke() of attributedFunctions(): a function called with its arguments in a block, without knowing its type
 
 import fmt;
+
 @attribute
 Call :: struct {}
 Point :: struct { x: int; y: int; z: int; }
